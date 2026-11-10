@@ -125,7 +125,7 @@ function rootSiteFilename(pathname: string): string | undefined {
   const match = /^\/([a-z0-9][a-z0-9._-]*\.(?:atom|css|csv|json|md|rss|txt|webmanifest|xml|ya?ml))$/u
     .exec(pathname);
   const filename = match?.[1];
-  return filename && filename !== "search.json" && filename !== "favicon.ico"
+  return filename && filename !== "favicon.ico"
     ? filename
     : undefined;
 }

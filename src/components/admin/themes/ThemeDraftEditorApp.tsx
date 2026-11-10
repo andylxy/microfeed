@@ -8,18 +8,15 @@ import ThemeBundleEditor, {
 } from "@/components/admin/code-editor/ThemeBundleEditor";
 import AdminDialog from "@/components/admin/shared/AdminDialog";
 import AdminHelpLabel from "@/components/admin/shared/AdminHelpLabel";
-import AdminRadioGroup from "@/components/admin/shared/AdminRadioGroup";
 import ThemePreviewDialog from "@/components/admin/themes/ThemePreviewDialog";
 import {Button} from "@/components/ui/button";
 import {Input} from "@/components/ui/input";
 import {Textarea} from "@/components/ui/textarea";
 import {ADMIN_URLS} from "@/shared/StringUtils";
 import {
-  DEFAULT_THEME_SEARCH_ITEM_DESTINATION,
   THEME_DESCRIPTION_MAX_LENGTH,
   type ThemeDraft,
   type ThemeManifestV1,
-  type ThemeSearchItemDestination,
 } from "@/shared/themes/ThemeContract";
 
 interface Props {
@@ -28,9 +25,7 @@ interface Props {
 }
 
 type ThemeFieldKey = "author" | "description" | "license" | "microfeed" | "name" | "packageId" | "version";
-type ThemeManifestUpdates = Partial<Record<ThemeFieldKey, string>> & {
-  searchItemDestination?: ThemeSearchItemDestination;
-};
+type ThemeManifestUpdates = Partial<Record<ThemeFieldKey, string>>;
 
 const THEME_FIELD_KEYS: Record<ThemeFieldKey, {descKey: string; labelKey: string}> = {
   author: {descKey: "themes.fieldAuthorDesc", labelKey: "themes.fieldAuthorLabel"},
@@ -202,50 +197,6 @@ export default function ThemeDraftEditorApp({
             <Input aria-labelledby="theme-microfeed-label" id="theme-compatibility" value={draft.manifest.microfeed} onChange={(event) => updateManifest({microfeed: event.target.value})} />
           </div>
         </div>
-        {draft.manifest.formatVersion === 2 && (
-          <div className="mt-5 border-t pt-4">
-            <h3 className="text-sm font-semibold">{t("themes.searchResultLinksTitle")}</h3>
-            <p className="mt-1 mb-4 text-sm text-muted-foreground">
-              {t("themes.searchResultLinksDesc")}
-            </p>
-            <AdminRadioGroup
-              alignment="start"
-              ariaLabel={t("themes.searchDestAria")}
-              name="search-item-destination"
-              value={draft.manifest.searchItemDestination ?? DEFAULT_THEME_SEARCH_ITEM_DESTINATION}
-              onValueChange={(value) => updateManifest({
-                searchItemDestination: value as ThemeSearchItemDestination,
-              })}
-              variant="cards"
-              options={[
-                {
-                  description: t("themes.searchDestWebDesc", {
-                    jsonfeed: "items[]._microfeed.web_url",
-                    rss: "<item><link>",
-                  }),
-                  label: t("themes.searchDestWebLabel"),
-                  value: "web",
-                },
-                {
-                  description: t("themes.searchDestUrlDesc", {
-                    jsonfeed: "items[].url",
-                    rss: "<item><link>",
-                  }),
-                  label: t("themes.searchDestUrlLabel"),
-                  value: "url",
-                },
-                {
-                  description: t("themes.searchDestAttachmentDesc", {
-                    jsonfeed: "items[].attachments[0].url",
-                    rss: "<item><enclosure url=\"…\">",
-                  }),
-                  label: t("themes.searchDestAttachmentLabel"),
-                  value: "attachment",
-                },
-              ]}
-            />
-          </div>
-        )}
       </details>
     </section>
     <section className="min-w-0 rounded-[14px] border bg-card p-5 shadow-xs"><ThemeBundleEditor bundle={draft.bundle} links={themeEditorLinks} onChange={(bundle) => {setDraft({...draft, bundle}); setChanged(true);}} /></section>

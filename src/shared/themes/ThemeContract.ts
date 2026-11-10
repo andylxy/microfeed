@@ -4,12 +4,6 @@ import {AppError} from "../errors";
 export const THEME_FORMAT_VERSION_V1 = 1 as const;
 export const THEME_FORMAT_VERSION_V2 = 2 as const;
 export const THEME_FORMAT_VERSION = THEME_FORMAT_VERSION_V2;
-export const THEME_SEARCH_ITEM_DESTINATIONS = [
-  "web",
-  "url",
-  "attachment",
-] as const;
-export const DEFAULT_THEME_SEARCH_ITEM_DESTINATION = "web" as const;
 export const THEME_MAX_TEMPLATE_BYTES = 128 * 1024;
 export const THEME_MAX_PREVIEW_FIXTURE_BYTES = 128 * 1024;
 export const THEME_MAX_TEXT_BYTES = 512 * 1024;
@@ -67,7 +61,6 @@ export const THEME_FILE_KEYS_V1 = [
 export const THEME_FILE_KEYS = [
   ...THEME_FILE_KEYS_V1,
   "webPage",
-  "webSearch",
   "webCategory",
   "webHome",
 ] as const;
@@ -137,13 +130,8 @@ export const themeManifestV2Schema = themeManifestBaseSchema.extend({
     webCategory: themePathSchema.optional(),
     webHome: themePathSchema.optional(),
     webPage: themePathSchema,
-    // 公开搜索已退役（ADR-0051）：模板可选，不带的新主题与带旧模板的主题都通过。
-    webSearch: themePathSchema.optional(),
   }),
   formatVersion: z.literal(THEME_FORMAT_VERSION_V2),
-  searchItemDestination: z.enum(THEME_SEARCH_ITEM_DESTINATIONS).optional().meta({
-    description: "Where item results in public Search link. Use web for the local microfeed item page (JSON Feed items[]._microfeed.web_url and the RSS item link fallback), url for JSON Feed items[].url and the RSS item link, or attachment for JSON Feed items[].attachments[0].url and the RSS enclosure URL. Missing selected values fall back to the local item page.",
-  }),
 });
 
 const storedThemeManifestFormatV1Schema = storedThemeManifestBaseSchema.extend({
@@ -156,13 +144,8 @@ const storedThemeManifestV2Schema = storedThemeManifestBaseSchema.extend({
     webCategory: themePathSchema.optional(),
     webHome: themePathSchema.optional(),
     webPage: themePathSchema,
-    // 同 themeManifestV2Schema：webSearch 可选（ADR-0051）。
-    webSearch: themePathSchema.optional(),
   }),
   formatVersion: z.literal(THEME_FORMAT_VERSION_V2),
-  searchItemDestination: z.enum(THEME_SEARCH_ITEM_DESTINATIONS).optional().meta({
-    description: "Where item results in public Search link. Use web for the local microfeed item page (JSON Feed items[]._microfeed.web_url and the RSS item link fallback), url for JSON Feed items[].url and the RSS item link, or attachment for JSON Feed items[].attachments[0].url and the RSS enclosure URL. Missing selected values fall back to the local item page.",
-  }),
 });
 
 // Compatibility export retained for theme-kit and management callers. It now
@@ -194,7 +177,6 @@ export const themeBundleV1Schema = z.object({
   webHeader: z.string(),
   webItem: z.string(),
   webPage: z.string().optional(),
-  webSearch: z.string().optional(),
   webCategory: z.string().optional(),
   webHome: z.string().optional(),
 });
@@ -328,24 +310,6 @@ const themePageSchema = z.object({
   description: "The current standalone Page. This object is available only while rendering the Page template, including the editable special 404 Page when it handles a missing URL.",
 });
 
-const themeSearchHighlightSegmentSchema = z.object({
-  matched: z.boolean(),
-  text: z.string(),
-});
-
-const themeSearchResultSchema = z.object({
-  content_text: z.string().optional(),
-  date_published: z.string().optional(),
-  highlights: z.object({
-    content_text: z.array(themeSearchHighlightSegmentSchema).optional(),
-    title: z.array(themeSearchHighlightSegmentSchema).optional(),
-  }).optional(),
-  id: z.string().optional(),
-  title: z.string(),
-  type: z.enum(["item", "page"]),
-  url: z.string(),
-}).loose();
-
 export const themeContextSchema = z.object({
   _microfeed: themeFeedExtraSchema.optional(),
   _theme: themeRuntimeMetadataSchema,
@@ -363,16 +327,6 @@ export const themeContextSchema = z.object({
     description: "Ordered website navigation entries available to every public HTML theme slot. This array contains only Published Pages whose Show in navigation setting is enabled, in the order chosen in Admin. Draft and Unlisted Pages and the special 404 Page never appear. Navigation is website-only and does not add Pages to RSS or JSON Feed.",
   }),
   page: themePageSchema.optional(),
-  search: z.object({
-    query: z.string().meta({
-      description: "Representative query string used by theme-kit preview.",
-    }),
-    results: z.array(themeSearchResultSchema).meta({
-      description: "Representative results built from the preview fixture.",
-    }),
-  }).loose().optional().meta({
-    description: "Preview-only Search state. The live site has no Search slot since public search was retired (ADR-0051, migration 0151); theme-kit preview still builds this object so a package's webSearch template can be rendered offline.",
-  }),
   language: z.string().optional(),
   next_url: z.string().optional(),
   site_title: z.string().optional().meta({
@@ -427,8 +381,6 @@ export const themeDraftSchema = z.object({
 
 export type ThemeManifestV1 = z.infer<typeof themeManifestV1Schema>;
 export type ThemePreviewFixture = z.infer<typeof themePreviewFixtureSchema>;
-export type ThemeSearchItemDestination =
-  typeof THEME_SEARCH_ITEM_DESTINATIONS[number];
 export type ThemeBundleV1 = z.infer<typeof themeBundleV1Schema>;
 export type ThemeContext = z.infer<typeof themeContextSchema>;
 export type ThemeDraft = z.infer<typeof themeDraftSchema>;

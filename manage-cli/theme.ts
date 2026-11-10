@@ -140,7 +140,6 @@ const CANONICAL_THEME_FILES_V1 = {
 const CANONICAL_THEME_FILES_V2 = {
   ...CANONICAL_THEME_FILES_V1,
   webPage: "web-page.mustache",
-  webSearch: "web-search.mustache",
 };
 
 function flagString(flags: Flags, name: string): string | undefined {
@@ -416,10 +415,6 @@ export function initializedThemeManifest(
     packageId,
     ...(source.manifest.previewFixture
       ? {previewFixture: source.manifest.previewFixture}
-      : {}),
-    ...(source.manifest.formatVersion === 2 &&
-        source.manifest.searchItemDestination
-      ? {searchItemDestination: source.manifest.searchItemDestination}
       : {}),
     version: overrides.version ?? "0.1.0",
   });

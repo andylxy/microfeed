@@ -360,7 +360,6 @@ const themeExample = {
       webHeader: "header.html",
       webItem: "item.html",
       webPage: "page.html",
-      webSearch: "search.html",
     },
     formatVersion: 2,
     license: "AGPL-3.0",

@@ -141,7 +141,7 @@ describe("versioned theme storage", () => {
       id: "bundled-default-v2",
       packageId: "microfeed.default",
       sourceKind: "bundled",
-      version: "1.1.18",
+      version: "1.1.19",
     });
     expect(loaded.content.themeMigrationCompleted).toBe(true);
   });
@@ -201,17 +201,14 @@ describe("versioned theme storage", () => {
       version: "https://jsonfeed.org/version/1.1",
     };
     source.bundle.webPage = "<main>{{page.title}}</main>";
-    source.bundle.webSearch = "<main>{{#search.results}}{{title}}{{/search.results}}</main>";
     source.manifest = {
       ...source.manifest,
       files: {
         ...source.manifest.files,
         webPage: "page.mustache",
-        webSearch: "search.mustache",
       },
       formatVersion: 2,
       previewFixture: "fixtures/preview.json",
-      searchItemDestination: "web",
     };
     const installed = await store.installVersion({
       ...source,
@@ -255,7 +252,6 @@ describe("versioned theme storage", () => {
       manifest: {
         ...draft.manifest,
         description: "x".repeat(280),
-        searchItemDestination: "url",
         version: "1.1.0",
       },
     });
@@ -263,13 +259,11 @@ describe("versioned theme storage", () => {
       throw new Error("Expected the saved draft to remain format v2.");
     }
     expect(saved.manifest.description).toHaveLength(280);
-    expect(saved.manifest.searchItemDestination).toBe("url");
     expect((await store.listDrafts()).some(({id}) => id === draft.id)).toBe(true);
     const published = await store.publishDraft(saved.id);
     if (published.manifest.formatVersion !== 2) {
       throw new Error("Expected the published theme to remain format v2.");
     }
-    expect(published.manifest.searchItemDestination).toBe("url");
     expect(published.previewFixture).toEqual(previewFixture);
     expect((await store.getState()).activeThemeId).toBeNull();
     expect(await store.getDraft(saved.id)).toBeNull();
@@ -379,7 +373,7 @@ describe("versioned theme storage", () => {
     });
     expect(searched.builtInGroups[0]).toMatchObject({
       catalogKey: "default",
-      currentVersion: "1.1.18",
+      currentVersion: "1.1.19",
       packageId: "microfeed.default",
       source: "bundled:default",
     });
@@ -580,18 +574,14 @@ describe("versioned theme storage", () => {
     const store = new ThemeStore(env.FEED_DB);
     const source = packageData(`worker.management.${crypto.randomUUID()}`);
     source.bundle.webPage = "<main>Page preview</main>";
-    source.bundle.webSearch =
-      '<main>Search preview {{#search.results}}<span class="preview-result">{{title}}</span>{{/search.results}}</main>';
     source.manifest = {
       ...source.manifest,
       files: {
         ...source.manifest.files,
         webPage: "page.mustache",
-        webSearch: "search.mustache",
       },
       formatVersion: 2,
       previewFixture: "fixtures/preview.json",
-      searchItemDestination: "url",
     };
     source.bundle.webHeader = "<script>document.body.dataset.theme='ran'</script>";
     const previewFixture = {
@@ -656,21 +646,6 @@ describe("versioned theme storage", () => {
     );
     const previewHtml = await preview.text();
     expect(previewHtml).toContain("document.body.dataset.theme='ran'");
-    expect(previewHtml).toContain("data-microfeed-search-dialog");
-    expect(previewHtml).toContain("data-microfeed-search-preview-results");
-    expect(previewHtml).toContain(
-      'data-microfeed-search-results-context="popup"',
-    );
-    expect(previewHtml).toContain("mf-public-search-result__domain");
-    expect(previewHtml).toContain('"date_published":');
-    expect(previewHtml).toContain(
-      '"url":"https://fixture.example/preview-result"',
-    );
-    expect(previewHtml).toContain(
-      "Live search is unavailable in preview. Showing preview results instead.",
-    );
-    expect(previewHtml).toContain("event.metaKey || event.ctrlKey");
-    expect(previewHtml).toContain("dialog.showModal()");
 
     const sitePreview = await themePreviewResponse(
       env,
@@ -707,28 +682,6 @@ describe("versioned theme storage", () => {
       withoutFixture,
     );
     expect(missingFixture.status).toBe(400);
-
-    const searchPreview = await themePreviewResponse(
-      env,
-      new Request(
-        "http://localhost:4321/admin/ajax/themes/id/preview?view=search",
-      ),
-      theme,
-    );
-    const searchPreviewHtml = await searchPreview.text();
-    expect(searchPreviewHtml).toContain('class="preview-result"');
-    expect(searchPreviewHtml).toContain("Theme-specific fixture preview");
-    expect(searchPreviewHtml).toContain("About");
-    const siteSearchPreview = await themePreviewResponse(
-      env,
-      new Request(
-        "http://localhost:4321/admin/ajax/themes/id/preview?view=search&data=site",
-      ),
-      theme,
-    );
-    expect(await siteSearchPreview.text()).toContain(
-      "Theme preview search destination",
-    );
 
     source.bundle.rssStylesheet = [
       '<xsl:stylesheet xmlns:xsl="http://www.w3.org/1999/XSL/Transform" version="1.0">',

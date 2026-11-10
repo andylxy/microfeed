@@ -61,7 +61,7 @@ export function resolveSiteTitle(publicFeed: Record<string, unknown>): string {
 }
 
 export function parseThemeBundle(bundle: ThemeBundleV1): void {
-  const keys = bundle.webPage !== undefined || bundle.webSearch !== undefined
+  const keys = bundle.webPage !== undefined
     ? THEME_FILE_KEYS
     : THEME_FILE_KEYS_V1;
   for (const key of keys) {

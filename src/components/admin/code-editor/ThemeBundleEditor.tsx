@@ -18,7 +18,6 @@ const FILE_LABELS: Record<ThemeFileKey, string> = {
   webHeader: i18n.t("codeEditor.files.webHeader"),
   webItem: i18n.t("codeEditor.files.webItem"),
   webPage: i18n.t("codeEditor.files.webPage"),
-  webSearch: i18n.t("codeEditor.files.webSearch"),
   webHome: i18n.t("codeEditor.files.webHome"),
 };
 
@@ -26,7 +25,6 @@ export const THEME_EDITOR_FILE_KEYS: readonly ThemeFileKey[] = [
   "webFeed",
   "webItem",
   "webPage",
-  "webSearch",
   "webHome",
   "webHeader",
   "webBodyStart",
@@ -88,11 +86,6 @@ export const THEME_FILE_HELP: Record<ThemeFileKey, ThemeFileHelp> = {
     description: i18n.t("codeEditor.help.webPageDesc"),
     exampleLabel: i18n.t("codeEditor.help.webPageLabel"),
     exampleUrlKey: "webPageUrl",
-  },
-  webSearch: {
-    description: i18n.t("codeEditor.help.webSearchDesc"),
-    exampleLabel: i18n.t("codeEditor.help.webSearchLabel"),
-    // 公开搜索页已下线，没有可指的真实地址；此处留空，编辑器就不渲染示例链接。
   },
   webHome: {
     description: i18n.t("codeEditor.help.webHomeDesc"),

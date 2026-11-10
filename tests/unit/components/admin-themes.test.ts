@@ -71,25 +71,19 @@ describe("Admin versioned themes", () => {
     );
   });
 
-  it("offers v2 search destinations without exposing raw manifest editing", async () => {
+  it("omits retired public-search fields without exposing raw manifest editing", async () => {
     const draftEditor = await source(
       "components/admin/themes/ThemeDraftEditorApp.tsx",
     );
     expect(draftEditor).toContain("draft.manifest.formatVersion === 2");
-    expect(draftEditor).toContain("DEFAULT_THEME_SEARCH_ITEM_DESTINATION");
-    expect(draftEditor).toContain("searchItemDestination");
-    expect(draftEditor).toContain('value: "web"');
-    expect(draftEditor).toContain('value: "url"');
-    expect(draftEditor).toContain('value: "attachment"');
-    expect(draftEditor).toContain('label: t("themes.searchDestAttachmentLabel")');
-    expect(draftEditor).not.toMatch(/searchDest\w*Main/u);
-    expect(draftEditor).toContain("AdminRadioGroup");
+    // searchItemDestination and its controls were retired with public search
+    // (ADR-0051). They must not appear in the v2 draft editor.
+    expect(draftEditor).not.toContain("DEFAULT_THEME_SEARCH_ITEM_DESTINATION");
+    expect(draftEditor).not.toContain("searchItemDestination");
+    expect(draftEditor).not.toContain("AdminRadioGroup");
+    expect(draftEditor).not.toContain("themes.searchResultLinksTitle");
+    expect(draftEditor).not.toContain('value: "attachment"');
     expect(draftEditor).not.toContain("JSON.stringify(draft.manifest");
-    const detailsStart = draftEditor.indexOf('<details className="mt-5');
-    const detailsEnd = draftEditor.indexOf("</details>", detailsStart);
-    const searchLinks = draftEditor.indexOf("themes.searchResultLinksTitle");
-    expect(searchLinks).toBeGreaterThan(detailsStart);
-    expect(searchLinks).toBeLessThan(detailsEnd);
   });
 
   it("separates Built-in groups from quota-scoped Custom versions", async () => {
@@ -218,13 +212,11 @@ describe("Admin versioned themes", () => {
       "webHeader",
       "webItem",
       "webPage",
-      "webSearch",
     ]) {
       expect(themeEditor).toContain(`${key}: {`);
     }
     expect(themeEditor).toContain('i18n.t("codeEditor.help.webItemDesc")');
     expect(themeEditor).toContain('i18n.t("codeEditor.help.webPageDesc")');
-    expect(themeEditor).toContain('i18n.t("codeEditor.help.webSearchDesc")');
     expect(themeEditor).toContain('i18n.t("codeEditor.help.webHeaderDesc")');
     expect(themeEditor).toContain('i18n.t("codeEditor.help.webBodyStartDesc")');
     expect(themeEditor).toContain('i18n.t("codeEditor.help.webBodyEndDesc")');
@@ -240,7 +232,6 @@ describe("Admin versioned themes", () => {
       '"webFeed",',
       '"webItem",',
       '"webPage",',
-      '"webSearch",',
       '"webHeader",',
       '"webBodyStart",',
       '"webBodyEnd",',

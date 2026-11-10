@@ -54,13 +54,11 @@ import {SITE_FILE_TEMPLATE_COLLECTION_LIMIT} from "@/shared/SiteFiles";
 import type {
   ThemeBundleV1,
   ThemeManifestV1,
-  ThemeSearchItemDestination,
 } from "@/shared/themes/ThemeContract";
 
 const ORIGIN = "https://feed.example.com";
 
 function v2Theme(
-  searchItemDestination?: ThemeSearchItemDestination,
   suffix = "",
 ): {bundle: ThemeBundleV1; manifest: ThemeManifestV1} {
   return {
@@ -74,7 +72,6 @@ function v2Theme(
       webItem: "<main>{{items.0.title}}</main>",
       webPage:
         "<main>{{page.title}}{{#page.is_not_found_page}} (404){{/page.is_not_found_page}}</main>",
-      webSearch: "<main>Search</main>",
     },
     manifest: {
       assets: [],
@@ -87,14 +84,12 @@ function v2Theme(
         webHeader: "header.mustache",
         webItem: "item.mustache",
         webPage: "page.mustache",
-        webSearch: "search.mustache",
       },
       formatVersion: 2,
       license: "MIT",
       microfeed: "*",
       name: "Test v2",
       packageId: `tests.pages-v2${suffix ? `.${suffix}` : ""}`,
-      ...(searchItemDestination ? {searchItemDestination} : {}),
       version: "1.0.0",
     },
   };
@@ -108,11 +103,10 @@ async function database(pathname = "/"): Promise<FeedDb> {
 }
 
 async function activateV2(
-  searchItemDestination?: ThemeSearchItemDestination,
   suffix = "",
 ): Promise<void> {
   const store = new ThemeStore(env.FEED_DB);
-  const theme = v2Theme(searchItemDestination, suffix);
+  const theme = v2Theme(suffix);
   const installed = await store.installVersion({
     ...theme,
     id: `tests-pages-v2${suffix ? `-${suffix}` : ""}`,
@@ -124,7 +118,7 @@ async function activateV2(
 async function activateV1(): Promise<void> {
   const store = new ThemeStore(env.FEED_DB);
   const source = v2Theme();
-  const {webPage: _webPage, webSearch: _webSearch, ...bundle} = source.bundle;
+  const {webPage: _webPage, ...bundle} = source.bundle;
   const files = {
     rssStylesheet: source.manifest.files.rssStylesheet,
     webBodyEnd: source.manifest.files.webBodyEnd,
@@ -191,9 +185,6 @@ beforeEach(async () => {
       "UPDATE site_files SET mode = 'generated', draft_content = '', " +
         "published_content = NULL, published_rendered_content = NULL, " +
         "enabled = 1 WHERE generator IS NOT NULL",
-    ),
-    env.FEED_DB.prepare(
-      "DELETE FROM items WHERE id LIKE 'search-destination%'",
     ),
     env.FEED_DB.prepare(
       "UPDATE theme_state SET active_theme_id = NULL, previous_theme_id = NULL",

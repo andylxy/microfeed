@@ -116,10 +116,8 @@ function validateThemePackageWithSchema(
     if (typeof template !== "string") {
       // webCategory / webHome are optional: themes published before the
       // novel-cms work do not ship a genre page or a home page, and they must
-      // keep validating unchanged. webSearch is optional since public search
-      // was retired (ADR-0051); themes that still ship the template keep
-      // validating unchanged too.
-      if (key !== "webCategory" && key !== "webHome" && key !== "webSearch") {
+      // keep validating unchanged.
+      if (key !== "webCategory" && key !== "webHome") {
         diagnostics.push(`bundle.${key}: A format v2 theme must provide this template.`);
       }
       continue;
@@ -150,7 +148,7 @@ function validateThemePackageWithSchema(
     diagnostics.push("bundle.assets: Asset paths must be unique.");
   }
   const templatePaths = new Set(Object.values(manifest.files));
-  const templateCount = fileKeys.length === 6 ? "six" : "eight";
+  const templateCount = fileKeys.length === 6 ? "six" : String(fileKeys.length);
   for (const path of manifestAssets) {
     if (templatePaths.has(path)) {
       diagnostics.push(

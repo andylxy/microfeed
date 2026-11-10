@@ -9,7 +9,6 @@ const TEMPLATE_FILENAMES = [
   "web-feed.mustache",
   "web-item.mustache",
   "web-page.mustache",
-  "web-search.mustache",
   "web-header.mustache",
   "web-body-start.mustache",
   "web-body-end.mustache",
@@ -84,7 +83,6 @@ export async function buildInlineTheme({
     ["web-feed.mustache", sources.get("web-feed.mustache")],
     ["web-item.mustache", sources.get("web-item.mustache")],
     ["web-page.mustache", sources.get("web-page.mustache")],
-    ["web-search.mustache", sources.get("web-search.mustache")],
     ["web-body-start.mustache", sources.get("web-body-start.mustache")],
     [
       "rss-stylesheet.xsl",

@@ -1,6 +1,6 @@
 ---
 title: Theme contract and rendering
-description: Understand the manifest, render slots, Mustache context, Pages, navigation, retired search compatibility, schemas, fixtures, and package limits.
+description: Understand the manifest, render slots, Mustache context, Pages, navigation, public search removal, schemas, fixtures, and package limits.
 ---
 
 The generated schemas in each theme repository are the exact contract for its
@@ -10,20 +10,22 @@ theme code.
 ## Format versions and slots
 
 Format v1 themes have six slots and remain compatible with feed and item
-pages. Format v2 adds standalone Pages for a seventh renderable slot;
-`webSearch` is still accepted from existing packages but has no renderer since
-public search was retired (ADR-0051, migration 0151):
+pages. Format v2 adds standalone Pages for a seventh renderable slot, plus two
+optional slots for the novel CMS. `webSearch` is gone: it is not part of the
+contract, and packages that still declare it have the key dropped during
+validation (ADR-0051, migration 0151):
 
 | Slot | Purpose |
 | --- | --- |
 | `webFeed` | Render the public feed home page. |
 | `webItem` | Render one item page. |
 | `webPage` | Render a standalone Page, including the editable default 404 Page. |
-| `webSearch` | Accepted and validated for backward compatibility; never rendered. |
 | `webHeader` | Insert markup before `</head>`. |
 | `webBodyStart` | Insert markup immediately after `<body>`. |
 | `webBodyEnd` | Insert markup immediately before `</body>`. |
 | `rssStylesheet` | Provide the complete RSS XSL stylesheet. |
+| `webCategory` | Optional. Render one category page for the novel CMS. |
+| `webHome` | Optional. Render the novel CMS home page. |
 
 An active format v1 theme prevents a Page from becoming Published or Unlisted.
 It does not block Page drafts. Use format v2 for Pages and navigation.
@@ -46,21 +48,6 @@ survives installation, Admin-derived drafts, publication, `theme init`, and
 `theme export`. Admin drafts inherit it but cannot edit it. Themes without a
 declared fixture continue previewing current-site data.
 
-A format v2 manifest may also declare `searchItemDestination`, kept for
-backward compatibility with packages written while public search existed. The
-live site no longer has a search surface to consume it; `theme-kit` preview and
-the theme editor still read it, so the field stays valid:
-
-| Value | Item destination and feed field |
-| --- | --- |
-| `web` | The local microfeed item page from JSON Feed `items[]._microfeed.web_url`. RSS uses it as `<item><link>` only when Item URL is empty. |
-| `url` | The custom Item URL from JSON Feed `items[].url` and RSS `<item><link>`. |
-| `attachment` | The media attachment from JSON Feed `items[].attachments[0].url` and RSS `<item><enclosure url="…">`. |
-
-Omission is equivalent to `web`. When the selected custom value is missing,
-microfeed falls back to the local item page; Page results always keep their
-local Page URL.
-
 The render context begins with the public JSON Feed and adds:
 
 - `current_year`;
@@ -69,10 +56,6 @@ The render context begins with the public JSON Feed and adds:
 - `_theme.asset_base_url`;
 - `navigation_pages` on public HTML views; and
 - `page` on the Page slot.
-
-`search` is preview-only. `theme-kit` still builds it from the fixture so a
-package's `webSearch` template can be rendered offline, but no live route ever
-produces it.
 
 On item pages, use `items.0`. The `item` alias remains available only for
 compatibility with older themes.
@@ -103,20 +86,18 @@ The `webPage` slot also renders the protected default 404 Page. Check
 `page.is_not_found_page` only when the theme needs distinct 404 styling; the
 ordinary Page structure should otherwise work unchanged.
 
-## Public search was retired
+## Public search was removed
 
 Site-wide public search is gone (ADR-0051, migration 0151). There is no
 `/search/` route and no `/search.json`: requests to those paths land on the 404
 Page. Admin search is unaffected and does not involve themes.
 
-Two pieces of the theme contract survive only as compatibility surface:
-
-- `webSearch` in `theme.json` is still accepted and validated so that packages
-  written while public search existed keep installing. The slot has no renderer
-  and its template is never executed.
-- `searchItemDestination` in a format v2 manifest is still read by `theme-kit`
-  preview and the theme editor, so the field stays valid, but no live surface
-  consumes it.
+The theme contract carries no search surface at all. `webSearch` is not a
+declared slot, `searchItemDestination` is not a declared manifest field, and
+the `search` render context does not exist. The manifest schema is a plain
+object schema, so a package written while public search existed has any
+leftover keys dropped during validation. Update such a package to drop the
+keys and bump its semantic version.
 
 A theme should therefore not ship a search form, a `data-microfeed-search-open`
 control, or any `mf-public-search*` styling. The `data-microfeed-search-*`

@@ -175,23 +175,19 @@ describe("theme repository initialization", () => {
       bundle: {
         ...source.bundle,
         webPage: "<main>{{page.title}}</main>",
-        webSearch: "<main>{{#search.results}}{{title}}{{/search.results}}</main>",
       },
       manifest: {
         ...source.manifest,
         files: {
           ...source.manifest.files,
           webPage: "source/page.mustache",
-          webSearch: "source/search.mustache",
         },
         formatVersion: 2,
-        searchItemDestination: "attachment",
       },
     }, "/tmp/my-theme");
     if (initializedV2.formatVersion !== 2) {
       throw new Error("Expected initialized format-v2 manifest.");
     }
-    expect(initializedV2.searchItemDestination).toBe("attachment");
 
     await expect(theme.themeCommand({
       action: "install",
@@ -278,13 +274,13 @@ describe("theme repository initialization", () => {
       packageId: "microfeed.default",
       sourceKind: "bundled",
       sourcePath: "bundled:default",
-      version: "1.1.18",
+      version: "1.1.19",
     });
     expect(stored.get("microfeed.default")).toMatchObject({
       package_id: "microfeed.default",
       source_kind: "bundled",
       source_path: "bundled:default",
-      version: "1.1.18",
+      version: "1.1.19",
     });
     expect([...stored.keys()]).toEqual(BUNDLED_THEME_CATALOG.map(
       ({packageId}) => packageId,
@@ -427,7 +423,7 @@ describe("theme repository initialization", () => {
       expect(stored.get("microfeed.default")).toMatchObject({
         package_id: "microfeed.default",
         source_kind: "bundled",
-        version: "1.1.18",
+        version: "1.1.19",
       });
       expect(queries.filter((sql) => sql.includes("INSERT INTO themes")))
         .toHaveLength(BUNDLED_THEME_CATALOG.length);
@@ -457,14 +453,12 @@ describe("theme repository initialization", () => {
         files: {
           ...manifest.files,
           webPage: "source/page.mustache",
-          webSearch: "source/search.mustache",
         },
         formatVersion: 2 as const,
       };
       const v2Bundle = {
         ...bundle,
         webPage: "page {{page.title}}",
-        webSearch: "search {{search.query}}",
       };
       vi.stubGlobal("fetch", vi.fn(async (
         _input: URL | RequestInfo,
@@ -576,14 +570,12 @@ describe("theme repository initialization", () => {
       files: {
         ...manifest.files,
         webPage: "source/page.mustache",
-        webSearch: "source/search.mustache",
       },
       formatVersion: 2 as const,
     };
     const v2Bundle = {
       ...bundle,
       webPage: "page {{page.title}}",
-      webSearch: "search {{search.query}}",
     };
     const stored = new Map<string, Record<string, unknown>>();
     const pruned: string[] = [];
@@ -1237,7 +1229,7 @@ describe("theme repository initialization", () => {
           manifest_json: JSON.stringify({
             ...manifest,
             packageId: "microfeed.default",
-            version: "1.1.18",
+            version: "1.1.19",
           }),
           name: "microfeed default",
           origin_theme_id: null,
@@ -1248,7 +1240,7 @@ describe("theme repository initialization", () => {
           source_path: "bundled:default",
           source_ref: null,
           source_url: null,
-          version: "1.1.18",
+          version: "1.1.19",
         }]);
       }
       throw new Error(`Unexpected D1 query: ${request.sql}`);

@@ -23,25 +23,24 @@ describe("bundled theme packages", () => {
   });
 
   it("renders one shared navigation and footer around every web view", async () => {
-    const [bodyStart, bodyEnd, feed, item, page, search, sourceStyles] = await Promise.all([
+    const [bodyStart, bodyEnd, feed, item, page, sourceStyles] = await Promise.all([
       readFile(path.join(root, "themes/default/web-body-start.mustache"), "utf8"),
       readFile(path.join(root, "themes/default/web-body-end.mustache"), "utf8"),
       readFile(path.join(root, "themes/default/web-feed.mustache"), "utf8"),
       readFile(path.join(root, "themes/default/web-item.mustache"), "utf8"),
       readFile(path.join(root, "themes/default/web-page.mustache"), "utf8"),
-      readFile(path.join(root, "themes/default/web-search.mustache"), "utf8"),
       readFile(path.join(root, "themes/default/src/theme.css"), "utf8"),
     ]);
     expect(bodyStart).toContain("Shared navigation rendered immediately after <body>");
     expect(occurrences(bodyStart, 'class="mf-site-nav"')).toBe(1);
-    expect(occurrences(bodyStart, 'class="mf-site-search"')).toBe(1);
-    expect(occurrences(bodyStart, 'class="mf-search-icon-button"')).toBe(1);
-    expect(occurrences(bodyStart, "data-microfeed-search-open")).toBe(2);
+    expect(bodyStart).not.toContain('class="mf-site-search"');
+    expect(bodyStart).not.toContain('class="mf-search-icon-button"');
+    expect(bodyStart).not.toContain("data-microfeed-search-open");
     expect(occurrences(bodyStart, 'class="mf-nav-overflow"')).toBe(1);
     expect(bodyEnd).toContain("<footer");
     expect(bodyEnd).toContain('class="mf-footer-link"');
     expect(bodyEnd).toContain("<script>");
-    for (const template of [feed, item, page, search]) {
+    for (const template of [feed, item, page]) {
       expect(template).not.toContain('class="mf-site-nav"');
       expect(template).not.toContain("data-microfeed-search-open");
       const document = `${bodyStart}${template}${bodyEnd}`;
@@ -60,42 +59,38 @@ describe("bundled theme packages", () => {
     expect(sourceStyles).not.toMatch(/footer\s*\{[^}]*position:\s*fixed/gu);
   });
 
-  it("uses responsive search and collapses Page links into a mobile menu", async () => {
-    const [bodyStart, feed, item, page, search, sourceStyles, sourceScript] = await Promise.all([
+  it("collapses Page links into a mobile menu without public-search markup", async () => {
+    const [bodyStart, feed, item, page, sourceStyles, sourceScript] = await Promise.all([
       readFile(path.join(root, "themes/default/web-body-start.mustache"), "utf8"),
       readFile(path.join(root, "themes/default/web-feed.mustache"), "utf8"),
       readFile(path.join(root, "themes/default/web-item.mustache"), "utf8"),
       readFile(path.join(root, "themes/default/web-page.mustache"), "utf8"),
-      readFile(path.join(root, "themes/default/web-search.mustache"), "utf8"),
       readFile(path.join(root, "themes/default/src/theme.css"), "utf8"),
       readFile(path.join(root, "themes/default/src/main.ts"), "utf8"),
     ]);
 
-    for (const template of [feed, item, page, search]) {
+    for (const template of [feed, item, page]) {
       expect(template).not.toContain('class="mf-site-search"');
       expect(template).not.toContain('class="mf-search-icon-button"');
       expect(template).not.toContain("data-microfeed-nav-overflow");
       expect(template).not.toContain('href="/">Home</a>');
     }
-    expect(bodyStart).toContain('class="mf-site-search"');
-    expect(bodyStart).toContain('type="search"');
-    expect(bodyStart).toContain('class="mf-search-icon-button"');
+    // Public search was retired (ADR-0051): no trigger, input, or modal markup.
+    expect(bodyStart).not.toContain('class="mf-site-search"');
+    expect(bodyStart).not.toContain('class="mf-search-icon-button"');
+    expect(bodyStart).not.toContain('type="search"');
+    expect(bodyStart).not.toContain("data-microfeed-search-open");
+    expect(bodyStart).not.toContain('aria-haspopup="dialog"');
+    expect(bodyStart).not.toContain("data-microfeed-search-input");
+    expect(bodyStart).not.toContain("data-microfeed-search-results");
+    // The mobile navigation still collapses Page links into an overflow menu.
     expect(bodyStart).toContain("data-microfeed-nav-overflow");
     expect(bodyStart).toContain('class="mf-nav-overflow-menu-icon"');
     expect(bodyStart.indexOf('class="mf-site-brand"'))
       .toBeLessThan(bodyStart.indexOf('class="mf-nav-links"'));
     expect(bodyStart.indexOf('class="mf-nav-links"'))
-      .toBeLessThan(bodyStart.indexOf('class="mf-site-search"'));
-    expect(bodyStart.indexOf('class="mf-site-search"'))
       .toBeLessThan(bodyStart.indexOf('class="mf-theme-menu"'));
-    expect(bodyStart).toContain("readonly");
-    expect(bodyStart).toContain('aria-haspopup="dialog"');
-    expect(bodyStart).toContain('aria-controls="microfeed-search-dialog"');
-    expect(bodyStart).toContain("data-microfeed-search-open");
-    expect(bodyStart).not.toContain("data-microfeed-search-input");
-    expect(bodyStart).not.toContain("data-microfeed-search-results");
-    expect(feed).not.toContain('class="mf-back-link"');
-    for (const template of [item, page, search]) {
+    for (const template of [item, page]) {
       expect(template).toContain('class="mf-back-link"');
       expect(template).toContain('<div class="icon-arrow-left">{{title}}</div>');
     }
@@ -105,32 +100,14 @@ describe("bundled theme packages", () => {
     expect(sourceScript).toContain("for (const link of links) menu.append(link)");
     expect(sourceScript).toContain("for (const link of links.slice(0, 2))");
     expect(sourceScript).toContain("for (const link of links.slice(2))");
-    expect(sourceStyles).toMatch(/\.mf-site-search\s*\{[\s\S]*?display:\s*grid;/u);
-    expect(sourceStyles).toMatch(/\.mf-site-search\s*\{[\s\S]*?width:\s*min\(13\.5rem, 38vw\);/u);
-    expect(sourceStyles).toMatch(/\.mf-site-search input\[type="search"\]\s*\{[\s\S]*?font-size:\s*0\.875rem;/u);
+    expect(sourceStyles).not.toMatch(/\.mf-site-search\s*\{/u);
+    expect(sourceStyles).not.toMatch(/\.mf-search-icon-button\s*\{/u);
+    expect(sourceStyles).not.toMatch(/\.mf-search-page-results\s*\{/u);
+    expect(sourceStyles).not.toMatch(/html \.mf-public-search\s*\{/u);
     expect(sourceStyles).toMatch(/\.mf-site-nav\s*\{[\s\S]*?justify-content:\s*space-between;/u);
-    expect(sourceStyles).toMatch(/\.mf-site-search\s*\{[\s\S]*?margin-left:\s*auto;/u);
-    expect(sourceStyles).not.toMatch(/\.mf-nav-links\s*\{[^}]*margin-left:\s*auto;/u);
-    expect(sourceStyles).toMatch(/@media only screen and \(max-width: 768px\)[\s\S]*?\.mf-site-search\s*\{\s*display:\s*none;/u);
-    expect(sourceStyles).toMatch(/@media only screen and \(max-width: 768px\)[\s\S]*?\.mf-search-icon-button\s*\{[\s\S]*?display:\s*inline-flex;/u);
     expect(sourceStyles).toMatch(/@media only screen and \(max-width: 768px\)[\s\S]*?\.mf-nav-links > a\s*\{[\s\S]*?display:\s*none;/u);
     expect(sourceStyles).toMatch(/@media only screen and \(max-width: 768px\)[\s\S]*?\.mf-nav-overflow-menu-icon\s*\{[\s\S]*?display:\s*block;/u);
-    expect(sourceStyles).toMatch(/html \.mf-public-search\s*\{[\s\S]*?position:\s*fixed;[\s\S]*?margin:\s*auto;/u);
     expect(sourceStyles).toMatch(/\.mf-nav-overflow summary:hover\s*\{[\s\S]*?opacity:\s*65%;/u);
-    expect(search).toContain('class="mf-visually-hidden"');
-    expect(search).toContain('class="mf-search-control"');
-    expect(search).toContain('name="q"');
-    expect(search).toContain('<button type="submit">');
-    expect(search).toContain('<span>Search</span>');
-    const searchFormStart = search.indexOf('<form action="/search/"');
-    const searchFormEnd = search.indexOf("</form>", searchFormStart);
-    const searchResults = search.indexOf("data-microfeed-search-results");
-    expect(searchResults).toBeGreaterThan(searchFormStart);
-    expect(searchResults).toBeLessThan(searchFormEnd);
-    expect(search).toContain("data-microfeed-search-details");
-    expect(sourceStyles).toMatch(/\.mf-search-page-results\s*\{[\s\S]*?margin-top:\s*1\.25rem;/u);
-    expect(sourceStyles).toMatch(/\.mf-search-page-results \.mf-public-search-result__details\s*\{[\s\S]*?-webkit-line-clamp:\s*2;/u);
-    expect(sourceStyles).toMatch(/\.mf-search-page-results \.mf-public-search-result__details mark\s*\{[\s\S]*?background:\s*color-mix\(/u);
   });
 
   it("keeps a consistent gap between every rendered rich-text block", async () => {
@@ -186,11 +163,11 @@ describe("bundled theme packages", () => {
     ]);
     expect(modern).toMatchObject({
       assets: [],
-      description: "A minimalist, responsive feed for text, audio, video, images, documents, standalone Pages, and search.",
+      description: "A minimalist, responsive feed for text, audio, video, images, documents, and standalone Pages.",
       formatVersion: 2,
       packageId: "microfeed.default",
       previewFixture: "fixtures/editorial.json",
-      version: "1.1.18",
+      version: "1.1.19",
     });
     expect(fixture.items[0]).toMatchObject({
       _microfeed: {is_audio: true},

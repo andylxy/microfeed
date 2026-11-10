@@ -157,7 +157,7 @@ function buildRuntimeHtml(data: Record<string, TcmPopoverEntry>): string {
 .mf-tcm-head { display: flex; align-items: baseline; gap: .5em; padding: 1rem 1.25rem .5rem; flex: 0 0 auto; }
 .mf-tcm-head h2 { margin: 0; font-size: 1.1em; }
 .mf-tcm-meta { color: var(--mf-muted, #6b6b6b); font-size: .8em; }
-/* 右上角关闭键复用项目的圆形图标按钮（同 PublicSearch 的关闭键）：
+/* 右上角关闭键复用项目的圆形图标按钮：
    内联 SVG 画 X，不用原生 × 字符。 */
 .mf-tcm-close {
   margin-left: auto; display: inline-flex; align-items: center; justify-content: center;

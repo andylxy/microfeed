@@ -151,18 +151,8 @@ describe("@microfeed/theme-kit package loading", () => {
     ]));
     expect(contextSchema.properties?.page?.properties)
       .toHaveProperty("meta_description");
-    expect(contextSchema.properties?.search?.description)
-      .toContain("microfeed owns the public endpoint");
-    expect(
-      contextSchema.properties?.search?.properties?.results?.items?.properties,
-    ).toMatchObject({
-      content_text: expect.any(Object),
-      date_published: expect.any(Object),
-      highlights: expect.any(Object),
-      title: expect.any(Object),
-      type: expect.any(Object),
-      url: expect.any(Object),
-    });
+    // search was retired from the render context with public search (ADR-0051).
+    expect(contextSchema.properties?.search).toBeUndefined();
   });
 
   it("gives new theme repositories a complete public-site implementation", async () => {
@@ -170,37 +160,25 @@ describe("@microfeed/theme-kit package loading", () => {
       "../../packages/theme-kit/assets/starter/",
       import.meta.url,
     );
-    const [bodyStart, search, header, fixture] = await Promise.all([
+    const [bodyStart, header, fixture] = await Promise.all([
       readFile(new URL("web-body-start.mustache", starter), "utf8"),
-      readFile(new URL("web-search.mustache", starter), "utf8"),
       readFile(new URL("web-header.mustache", starter), "utf8"),
       readFile(new URL("fixtures/custom.json", starter), "utf8").then(JSON.parse),
     ]);
 
     expect(bodyStart).toContain("{{#navigation_pages}}");
     expect(bodyStart).toContain("data-microfeed-nav-item");
-    expect(bodyStart).toContain("data-microfeed-search-open");
-    expect(search).toContain('action="/search/"');
-    expect(search).toContain('method="get"');
-    expect(search).toContain('name="q"');
-    expect(search).toContain("data-microfeed-search-input");
-    expect(search).toContain("data-microfeed-search-results");
-    expect(search).toContain("data-microfeed-search-details");
+    expect(bodyStart).not.toContain("data-microfeed-search-open");
     expect(header).toContain("--mf-accent:");
     expect(header).toContain("--mf-background:");
-    expect(header).toContain("-webkit-line-clamp: 2");
     expect(fixture.items).toHaveLength(2);
 
     const theme = await loadThemePackage(fileURLToPath(starter));
     const feedHtml = standaloneThemePreviewDocument(theme, fixture, "feed");
-    const searchHtml = standaloneThemePreviewDocument(theme, fixture, "search");
     for (const label of ["About", "Contact", "Projects"]) {
       expect(feedHtml).toContain(`>${label}</a>`);
     }
-    expect(feedHtml).toContain("data-microfeed-search-dialog");
-    expect(searchHtml).toContain("data-microfeed-search-details");
-    expect(searchHtml).toContain('"type":"item"');
-    expect(searchHtml).toContain('"type":"page"');
+    expect(feedHtml).not.toContain("data-microfeed-search-dialog");
   });
 
   it("keeps every bundled theme-development skill copy synchronized", async () => {
@@ -311,44 +289,6 @@ describe("@microfeed/theme-kit package loading", () => {
       ok: true,
       packageId: "microfeed.default",
     });
-  });
-
-  it("injects the shared public search component into standalone previews", async () => {
-    const theme = await loadThemePackage(
-      path.join(repositoryRoot, "themes/default"),
-    );
-    if (theme.manifest.formatVersion !== 2) {
-      throw new Error("The bundled default theme must use format v2.");
-    }
-    theme.manifest.searchItemDestination = "url";
-    const html = standaloneThemePreviewDocument(theme, {
-      home_page_url: "https://example.test/",
-      items: [{
-        _microfeed: {web_url: "https://example.test/i/searchable/"},
-        attachments: [{url: "https://example.test/media/searchable.mp3"}],
-        content_text: "A searchable preview excerpt.",
-        date_published: "2026-08-13T10:00:00.000Z",
-        id: "searchable",
-        title: "Searchable preview item",
-        url: "https://publisher.example/searchable",
-      }],
-      title: "Search preview fixture",
-      version: "https://jsonfeed.org/version/1.1",
-    }, "feed");
-
-    expect(html).toContain("data-microfeed-search-open");
-    expect(html).toContain("data-microfeed-search-dialog");
-    expect(html).toContain("data-microfeed-search-results-context=\"popup\"");
-    expect(html).toContain("mf-public-search-result__domain");
-    expect(html).toContain("data-microfeed-search-result-type");
-    expect(html).toContain(
-      "Live search is unavailable in preview. Showing preview results instead.",
-    );
-    expect(html).toContain('"title":"Searchable preview item"');
-    expect(html).toContain('"date_published":"2026-08-13T10:00:00.000Z"');
-    expect(html).toContain('"url":"https://publisher.example/searchable"');
-    expect(html).toContain("lockBackgroundScroll(scrollPosition)");
-    expect(html).toContain("(event.metaKey || event.ctrlKey)");
   });
 
   it("bundles the default theme color menu into standalone previews", async () => {

@@ -3,10 +3,10 @@
   "formatVersion": 2,
   "packageId": "microfeed.default",
   "name": "microfeed default",
-  "version": "1.1.18",
+  "version": "1.1.19",
   "author": "microfeed",
   "license": "AGPL-3.0",
-  "description": "A minimalist, responsive feed for text, audio, video, images, documents, standalone Pages, and search.",
+  "description": "A minimalist, responsive feed for text, audio, video, images, documents, and standalone Pages.",
   "previewFixture": "fixtures/editorial.json",
   "microfeed": "*",
   "files": {
@@ -17,8 +17,7 @@
     "webFeed": "web-feed.mustache",
     "webHeader": "web-header.mustache",
     "webItem": "web-item.mustache",
-    "webPage": "web-page.mustache",
-    "webSearch": "web-search.mustache"
+    "webPage": "web-page.mustache"
   },
   "assets": []
 }

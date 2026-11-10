@@ -59,7 +59,6 @@ describe("Built-in theme catalog", () => {
     expect(bundledThemeCatalogEntryBySource("bundled:curation")?.manifest)
       .toMatchObject({
         packageId: "microfeed.curation",
-        searchItemDestination: "attachment",
       });
     expect(bundledThemeCatalogEntryBySource("bundled:changelog")?.packageId)
       .toBe("microfeed.changelog");
