@@ -986,7 +986,7 @@ html:has(.fq-header){
 }.fq-nav a.active{
   color: var(--mf-brand) !important;
   font-weight: 600 !important;
-}so a plain 100% is enough — and it avoids the
+}/* Use 100% instead of 100vw so a plain 100% is enough — and it avoids the
  * horizontal scrollbar that 100vw causes once a vertical scrollbar exists. */
 .mf-book-detail-page, .mf-library-page, .mf-reader-page, .mf-volume-page{
   box-sizing: border-box !important;
