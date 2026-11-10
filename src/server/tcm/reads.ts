@@ -1,28 +1,36 @@
 /**
  * Read functions backing the mobile-app endpoints (`/api/AppBookRequest/*`).
  *
- * Spec: `.scratch/tcm-import/spec.md` §6 (response shapes match the legacy
- * .NET backend field-for-field, with every id value being a current-project
- * 11-char id) and §16.3 (every query below is index-backed — no SCAN items).
+ * Spec: `.scratch/tcm-import/spec.md` §6（响应形状与旧 .NET 后端逐字段一致）与
+ * §16.3（每条查询都走索引）。**id 值不是本项目 11 位 id**：条文行用 `receipt_no`
+ * 数字串、方剂用源主键数值串、名词用 1-based 下标（App 侧 `int` 反序列化要求），
+ * 只有章行沿用 `book_chapter.id` —— 逐接口对照见方案 §6。
+ *
+ * 数据源（ADR-0074，2026-11-10 切换）：全部读独立模块表——`book_info` /
+ * `book_chapter(+body)` / `fang_yao(+body)` / `ming_ci` / `zhong_yao` / `yao_alia`，
+ * 不再查 `items` / `channels` / `ext_category`。正文字段一律取表里的原始字节
+ * （`section_text` / `fang_text` 存的就是 netcore 的 SectionText / FangText），
+ * 因此没有 HTML 反转、没有换行归一。
  *
  * All endpoints are anonymous reads (the legacy actions were the app's own
  * contract); the middleware whitelists the `/api/AppBookRequest/` namespace.
  *
  * Marker text (`$u{桂枝}`) is returned RAW in `text`-like fields: the app
  * renders markers itself from the `GetTipsStyleConfig` catalogue; the PC web
- * shows them literally too (user decision 2026-09-28). The bodies stored in
- * `data.description` are `<p>`-wrapped, so `rawParagraphText()` reverses that
- * deterministic wrapping.
+ * shows them literally too (user decision 2026-09-28).
  */
 
-import {MEMBER_BOOK_STATUS} from "@/shared/Constants";
 import {DEFAULT_SMALL_FONT_SCALE} from "@/shared/TcmMarkers";
 import {ZHONG_YAO_LIST_SPLIT_PATTERN as ALIAS_SPLIT_PATTERN} from "@/shared/ZhongYao";
-import {TCM_CHAPTER_ORDER_SQL} from "./ordering";
-import {JINGSHU_ONLY_YAO_NAMES} from "./zhongyao-anchor";
+import {
+  JINGSHU_BODY_ORDER,
+  JINGSHU_BOOK_NO,
+  JINGSHU_DRIFT_RECEIPTS,
+} from "./jingshu-body-order";
+import {loadBookGroups} from "@/server/book-info/groups";
 
-// 所有字段名与值类型照抄旧后端真实 wire 形状（golden 对齐 2026-09-28：全小驼峰、
-// 部分数值字段旧后端序列化为字符串、空值发 null）。
+// 字段名与值类型照抄 netcore 真实 wire（golden 对齐 2026-11-10：全小驼峰、
+// 数值字段一律 JSON 数字、空值发 null）。
 export interface AppNavListItem {
   bookNo: string;
   imageUrl: string | null;
@@ -54,7 +62,7 @@ export interface AppChapterSection {
   sectionvideo: string | null;
   height: number;
   // 旧后端 Signature = MD5(UTF8(text))（数据变动即改变）；本项目用同一算法实时算出，
-  // 与旧端逐字节一致（golden 验证 1/1）。signatureId 沿用旧字段名，值 = 该条文条目 11 位 id。
+  // 与旧端逐字节一致（golden 验证 1/1）。signatureId 是旧字段名，值 = `receipt_no` 数字串。
   signature: string;
   signatureId: string;
   fangList: string[];
@@ -63,40 +71,41 @@ export interface AppChapterSection {
 export interface AppChapterContent {
   section: number | null;
   header: string;
-  // 字段名沿用旧后端（App 按 signatureId 定位/缓存章节内容）；值 = 篇章条目 11 位 id（App 端将把 long 改 String）。
+  // 字段名沿用旧后端（App 按 signatureId 定位/缓存章节内容）；值 = 章行 `book_chapter.id`
+  // （`GetBookChapter.signatureId` 原样回传，App 端将把 long 改 String）。
   signatureId: string;
   data: AppChapterSection[];
 }
 
 export interface AppFangStandardYao {
   suffix: string | null;
-  amount: string;
+  amount: string | null;
+  // 源 FangYaoBody.YaoID（源 Yao 表主键数值；golden 4/4 命中 `yao_legacy_id`）。
   yaoID: string | null;
   weight: string | null;
   showName: string;
-  extraProcess: string;
+  extraProcess: string | null;
   // 结构对齐旧后端：signature = 该行全部内容字段的确定性 MD5（旧端存 FangBody.Signature，
-  // 算法无法从 wire 反推，故用内容字段重算作为版本令牌）；signatureId = 该组成行对应中药条目 11 位 id。
+  // 算法无法从 wire 反推，故用内容字段重算作为版本令牌）；
+  // signatureId = 源 FangBody.SignatureId 雪花串（golden 33/33 命中）。
   signature: string;
   signatureId: string;
 }
 
 export interface AppFang {
   /**
-   * 旧后端对不同书的响应形状不一致（实测 wire）：
-   *  - BookNo=10001（伤寒金匮・宋版）：`ID` 字段（值"0"占位）、yaoCount/height/drinkNum 为字符串；
-   *  - BookNo=1001000（桂林古本）：`id` 字段（值为数字源 id，迁移后放 11 位 id）、数值字段为数字。
-   * 按书 wire 档案（FANG_NUMERIC_WIRE）复刻：id/ID 二选一，数值字段类型随书。
+   * netcore 9991 实测 golden（2026-11-10，`.scratch/app-wire-diff/`）：桂林古本(1001000)
+   * 走小写 `id`（源 FangYao 主键数值）+ 数值 `yaoCount`/`height`/`drinkNum`。
+   * microfeed 用 `source_fang_legacy_id`（源主键，9991 与导入 dump 有漂移，值豁免比对）。
    */
-  yaoCount: string | number | null;
-  height: string | number;
+  yaoCount: number | null;
+  height: number;
   name: string;
-  ID?: string;
-  id?: string;
-  drinkNum: string | number | null;
+  id: string;
+  drinkNum: number | null;
   text: string;
   // 结构对齐旧后端：signature = MD5(UTF8(text))（与旧端逐字节一致，golden 验证 315/315）；
-  // signatureId = 该方剂条目 11 位 id。
+  // signatureId = 源 FangYao.SignatureId 雪花串（golden 318/318 命中）。
   signature: string;
   signatureId: string;
   fangList: string[];
@@ -118,85 +127,35 @@ export interface AppMingCi {
   text: string;
 }
 
+/** 标记样式目录条目（App 的 TipsTextRenderConfig 数据源）。 */
 export interface AppStyleItem {
   marker: string;
   color: string;
   isSmallFont: boolean;
-  /** Ratio for a `isSmallFont` marker, e.g. `0.7` for 70%. */
   smallFontScale: number;
   linkType: number;
-}
-
-interface Pocket {
-  bookId?: unknown;
-  sourceBookId?: unknown;
-  section?: unknown;
-  receiptNo?: unknown;
-  note?: unknown;
-  videoMemo?: unknown;
-  fangList?: unknown;
-  yaoCount?: unknown;
-  drinkNum?: unknown;
-  yaoList?: unknown;
-  fangYaoList?: unknown;
-  no?: unknown;
-  bieMing?: unknown;
-  yaoNames?: unknown;
-  aliases?: unknown;
-  beiMing?: unknown;
-  type?: unknown;
-  mingCiList?: unknown;
-  sourceImagePath?: unknown;
-  author?: unknown;
-  chengShu?: unknown;
-  case?: unknown;
-}
-
-function pocketOf(dataJson: unknown): Pocket {
-  try {
-    const data = JSON.parse(String(dataJson ?? "{}")) as Record<string, unknown>;
-    return (data._microfeed ?? {}) as Pocket;
-  } catch {
-    return {};
-  }
-}
-
-function titleOf(dataJson: unknown): string {
-  try {
-    const data = JSON.parse(String(dataJson ?? "{}")) as Record<string, unknown>;
-    return typeof data.title === "string" ? data.title : "";
-  } catch {
-    return "";
-  }
-}
-
-/** yao 条目标题在库里带 "N、" 序号前缀（后台卷面板展示用，见 import-yao.mjs）；
- * App 响应形状的 yao `name` 必须是裸药名（与 netcore 一致），去掉前缀。 */
-function yaoAppName(dataJson: unknown): string {
-  return titleOf(dataJson).replace(/^\d+、/, "");
 }
 
 function str(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
 
-function strList(value: unknown): string[] {
-  return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
-}
-
-/** textToHtml 的精确逆变换：`<p>a</p>\r\n<p>b</p>` → `a\r\nb`（分隔符与行首空格逐字节还原）。 */
-export function rawParagraphText(html: string): string {
-  const source = String(html ?? "");
-  if (!/<p>[\s\S]*<\/p>/.test(source)) return source;
-  let out = "";
-  for (const m of source.matchAll(/<p>([\s\S]*?)<\/p>(\r\n|\r|\n|$)/g)) {
-    out += m[1] + (m[2] ?? "");
-  }
-  return out;
-}
-
+/**
+ * 旧后端数值字段（`chapterSection` / `section` / `yaoCount` …）的还原。
+ *
+ * 新表里这些列都是 `VARCHAR`（`book_chapter.chapter_section` 保真源
+ * `ChapterSection`，跨书异构），D1 取回来是字符串；旧后端 wire 上是 JSON 数字。
+ * 两种形态都收，非数值串（空串 / `''` / 非数字）一律 null。
+ */
 function toNumber(value: unknown): number | null {
-  return typeof value === "number" && Number.isFinite(value) ? value : null;
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (trimmed === "") return null;
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
 }
 
 /** 空串 / null / undefined → null（旧后端对空文本字段发 null）。 */
@@ -205,11 +164,18 @@ function textOrNull(value: unknown): string | null {
   return s === "" ? null : s;
 }
 
-/** 数值 → 字符串（旧后端把部分数值字段序列化为字符串）；非数值 / 空 → null。 */
-function numberToStrOrNull(value: unknown): string | null {
-  const n = toNumber(value);
-  return n === null ? null : String(n);
+/**
+ * 逗号分隔列 → 数组：空串 → `[]`，其余按 **ASCII 逗号** 切。
+ *
+ * `fang_ji` / `yao_list` / `ming_ci_list` 三列都是旧端 `Split(',')` 的口径；
+ * 全角标点只出现在 `bie_ming` / `zhong_yao_list` 这类别名源里，那几个走
+ * `ALIAS_SPLIT_PATTERN`。把两种切分符混用会改变 wire，故这里不加宽。
+ */
+function splitCsv(value: unknown): string[] {
+  const text = str(value);
+  return text.trim() === "" ? [] : text.split(",");
 }
+
 
 /**
  * 同步 MD5（RFC 1321），输出 32 位大写十六进制。
@@ -326,17 +292,6 @@ function caseTagOf(value: unknown): number {
   return Number.isFinite(n) ? n : 0;
 }
 
-// 章节条目的 description 就是 textToHtml 后的正文，反转回原文。
-/** 条目正文：导入时存的是 textToHtml 包装后的 HTML，这里反转回带换行的原文。 */
-function descriptionOf(dataJson: unknown): string {
-  try {
-    const data = JSON.parse(String(dataJson ?? "{}")) as Record<string, unknown>;
-    return typeof data.description === "string" ? data.description : "";
-  } catch {
-    return "";
-  }
-}
-
 /**
  * 目录受众档位：会员与公开各一档。同一个值同时决定收录哪些状态、以及端点用哪只
  * 缓存桶，两处不会各自推一遍。
@@ -352,18 +307,15 @@ export function tierFromAppMember(appMember: boolean | undefined): AppNavTier {
 }
 
 /**
- * 分类 → 该分类下可见的书（全部中医 + 小说共用同一约定）。
+ * 分类 → 该分类下可见的书——数据源切到 `book_info` + `settings.book_groups`（D1 定案）。
  *
  * `tier` 由调用方的会员标记决定（`locals.appMember`）：
- *   - `member`：收录「显示」(1) 与「会员」(10)；
- *   - `public`：只收录「显示」(1)。
- * 会员书在 App 目录里对会员可见，点开后再由 App 侧做会员校验；它不进公开站
- * （`ext_book_status.public_visible` 为 0，迁移 0143）。「隐藏」(2) 与「已删除」(3)
- * 任何情况下都不收录。
- *
- * 读代价（2026-10-22 本机快照）：`channels_status` 走 `status = ?` 索引（`IN` 两个值
- * 即两次 seek），`ext_category` 走主键；`ORDER BY c.sort, ch.created_at` 走临时 B 树，
- * 行数是该状态下的书目数（本站约 13 本），排序代价可忽略。
+ *   - `member`：收录公开(0)与会员(2)；
+ *   - `public`：只收录公开(0)。
+ * 软删（`deleted_at` 非空）任何档都不收录——已软删的容器书（中药/名词）由此排除。
+ * 分类名取 `book_groups[key].label`，组序按 `book_groups[].sort`；组内书按 `book_no`。
+ * `bookNo` = `book_info.id`（11 位串，App 兼容形态）；`caseId` = 该组**第一本书**的
+ * `bookNo`（netcore `CaseId` 同口径；组内书目变动时它会跟着变，App 只把它当列表 key）。
  */
 export async function getAppNav(
   db: D1Database,
@@ -372,61 +324,72 @@ export async function getAppNav(
   // 失败抛出而非降级空值：本函数的结果进 24h 共享缓存，空值会被当成成功响应
   // 写入缓存（见 withRethrow）。
   return withRethrow("getAppNav", async () => {
-    const statuses = tier === "member" ? [1, MEMBER_BOOK_STATUS] : [1];
-    const placeholders = statuses.map(() => "?").join(", ");
+    const groups = await loadBookGroups(db);
+    if (groups.length === 0) return [];
+    // tier 双口径：公开档只收 hot_book=0，会员档收 0 与 2（隐藏 1 两档都不收）。
+    const hotValues = tier === "member" ? [0, 2] : [0];
+    const placeholders = hotValues.map(() => "?").join(", ");
     const {results} = await db
       .prepare(
-        // 容器频道（方剂 等）的条目归属真实典籍，频道自身不是作品：列进导航只会让
-        // App 点开一个空壳书页。
-        "SELECT c.id AS categoryId, c.name AS categoryName, ch.id AS bookId, ch.data AS data " +
-          `FROM ext_category c JOIN channels ch ON ch.genre = c.id AND ch.status IN (${placeholders}) ` +
-          "WHERE json_extract(ch.data, '$._microfeed.tcmContainer') IS NULL " +
-          "ORDER BY c.sort, ch.created_at",
+        "SELECT id, book_no, book_name, author, cheng_shu, image_url, case_tag, case_division " +
+          "FROM book_info " +
+          `WHERE deleted_at IS NULL AND hot_book IN (${placeholders}) ` +
+          "ORDER BY book_no, id",
       )
-      .bind(...statuses)
+      .bind(...hotValues)
       .all();
-    const order: string[] = [];
-    const byCategory = new Map<string, AppNavCategory>();
+    const byDivision = new Map<string, AppNavCategory>();
     for (const row of results ?? []) {
-      const categoryId = String(row.categoryId);
-      let category = byCategory.get(categoryId);
+      const division = String(row.case_division ?? "");
+      if (!groups.some((g) => g.key === division)) continue; // 不在 book_groups 清单里的分组不进导航。
+      let category = byDivision.get(division);
       if (!category) {
-        category = {caseId: categoryId, name: String(row.categoryName), navList: []};
-        byCategory.set(categoryId, category);
-        order.push(categoryId);
+        const group = groups.find((g) => g.key === division)!;
+        category = {caseId: "", name: group.label, navList: []};
+        byDivision.set(division, category);
       }
-      const pocket = pocketOf(row.data);
       category.navList.push({
-        bookNo: String(row.bookId),
-        imageUrl: textOrNull(pocket.sourceImagePath),
-        bookName: titleOf(row.data),
-        chengShu: textOrNull(pocket.chengShu),
-        author: textOrNull(pocket.author),
-        caseTag: caseTagOf(pocket.case),
+        bookNo: String(row.id),
+        imageUrl: textOrNull(row.image_url),
+        bookName: String(row.book_name ?? ""),
+        chengShu: textOrNull(row.cheng_shu),
+        author: textOrNull(row.author),
+        caseTag: caseTagOf(row.case_tag),
         // 旧后端 GenBookTabNav 把这两项注释掉了（恒 null/0），照抄
         desc: null,
         chapterCount: 0,
       });
     }
-    return order.map((id) => byCategory.get(id) as AppNavCategory);
+    // 输出组序按 book_groups.sort；caseId 取该组第一本书 id（11 位串，App 列表 key 形态）。
+    const out: AppNavCategory[] = [];
+    for (const group of groups) {
+      const category = byDivision.get(group.key);
+      if (!category || category.navList.length === 0) continue;
+      category.caseId = category.navList[0]!.bookNo;
+      out.push(category);
+    }
+    return out;
   });
 }
 
-/** 这本书是否只对会员开放（`channels.status` 是字典里的「会员」行）。 */
+/**
+ * 这本书是否只对会员开放（`book_info.hot_book = 2`）。
+ * 数据源切换后的会员门（ADR-0044）：0 公开 / 1 隐藏 / 2 会员。
+ */
 async function bookIsMemberOnly(db: D1Database, bookId: string): Promise<boolean> {
   const row = await db
-    .prepare("SELECT status FROM channels WHERE id = ?")
+    .prepare("SELECT hot_book FROM book_info WHERE id = ? AND deleted_at IS NULL")
     .bind(bookId)
-    .first<{status: number | null}>();
-  return Number(row?.status) === MEMBER_BOOK_STATUS;
+    .first<{hot_book: number | null}>();
+  return Number(row?.hot_book) === 2;
 }
 
 /**
- * 一本书的目录（published 篇章，按源章序号排序）。
+ * 一本书的目录——数据源切到 `book_chapter`（按 `source_book_legacy_id` = `book_no`）。
  *
  * 公开档请求会员书时返回空目录：会员门与正文接口同一口径，避免「目录看不到、
- * 正文却读得到」。一次主键查 `channels` 判断状态；该端点有 24h 缓存，只在未命中
- * 时多这一行读取。
+ * 正文却读得到」。一次主键查 `book_info.hot_book` 判断；该端点有 24h 缓存，只在
+ * 未命中时多这一行读取。
  */
 export async function getAppBookChapters(
   db: D1Database,
@@ -436,23 +399,21 @@ export async function getAppBookChapters(
   // 失败抛出而非降级空值：本函数的结果进 24h 共享缓存（见 withRethrow）。
   return withRethrow("getAppBookChapters", async () => {
     if (tier !== "member" && await bookIsMemberOnly(db, bookId)) return [];
-    // 窄投影（ADR-0049 D13）：目录只需要 title 与 pocket.section 两个字段，
-    // 不读整段正文 data（每章可达数十 KB）。
     const {results} = await db
       .prepare(
-        "SELECT id, " +
-          "json_extract(data, '$.title') AS title, " +
-          "json_extract(data, '$._microfeed.section') AS section " +
-          "FROM items " +
-          "WHERE tcm_kind = 'chapter' AND book_id = ? AND status = 1 " +
-          "ORDER BY " + TCM_CHAPTER_ORDER_SQL,
+        "SELECT bc.id, bc.chapter_section, bc.chapter_header " +
+          "FROM book_chapter bc " +
+          "JOIN book_info bi ON bi.book_no = bc.source_book_legacy_id " +
+          "WHERE bi.id = ? AND bi.deleted_at IS NULL AND bc.deleted_at IS NULL " +
+          "AND bc.is_enable = 1 " +
+          "ORDER BY bc.chapter_section, bc.id",
       )
       .bind(bookId)
       .all();
     return (results ?? []).map((row) => ({
       bookId: bookId,
-      chapterSection: toNumber(row.section),
-      chapterHeader: String(row.title ?? ""),
+      chapterSection: toNumber(row.chapter_section),
+      chapterHeader: String(row.chapter_header ?? ""),
       signatureId: String(row.id),
     }));
   });
@@ -462,14 +423,14 @@ export async function getAppBookChapters(
  * 一个篇章的逐条条文（unlisted 条文对 App 可读；deleted 除外）。
  *
  * 两层门，判定维度不同（[ADR-0044](docs/novel-cms/adr/0044-app-member-tier.md)）：
- * 1. **访问门（按书本状态）**：会员书（status=10）只对会员档放行，公开档请求
+ * 1. **访问门（按书本状态）**：会员书（`hot_book=2`）只对会员档放行，公开档请求
  *    返回空数组——决定「能不能读这本书」。
  * 2. **内容门（按调用方会员档）**：附注（`note`）与视频讲解（`sectionvideo`）
  *    是 App 端会员权益——会员档照发原始值，公开档置空（`null`，与「没有附注」
- *    的表示一致）；不看书状态，非 TCM 章节（无 `book_id`）同样适用。
+ *    的表示一致）。
  *
  * 档位来自鉴权时算出的会员标记（`locals.appMember`，与权限码同一趟查询），
- * 本函数不查角色；书状态由 `LEFT JOIN channels` 同语句取回，不增往返。
+ * 本函数不查角色；书本状态由 `JOIN book_info` 同语句取回，不增往返。
  *
  * ⚠ App 本地缓存穿透（ADR-0044「后果」节）：App 按 signatureId 把章节正文存进
  * GreenDAO 且下载后永不重拉——公开档缓存过的空附注版本，用户开通会员后不会
@@ -481,53 +442,54 @@ export async function getAppChapterContent(
   tier: AppNavTier = "public",
 ): Promise<AppChapterContent[]> {
   return withRethrow("getAppChapterContent", async () => {
-    // 窄投影（ADR-0049 D13）：章行只取 header 与 pocket.section 两个字段，
-    // 正文全文（章节 data 的 description 大列）不进内存——条文正文来自下面
-    // 的 section 查询。
+    // 章行定位：`book_chapter.id`（GetBookChapter 的 signatureId 原样回传）。
     const chapterRow = await db
       .prepare(
-        "SELECT json_extract(i.data, '$.title') AS title, " +
-          "json_extract(i.data, '$._microfeed.section') AS section, " +
-          "c.status AS bookStatus " +
-          "FROM items i LEFT JOIN channels c ON c.id = i.book_id " +
-          "WHERE i.id = ? AND i.tcm_kind = 'chapter' AND i.status != 3",
+        "SELECT bc.chapter_section AS section, bc.chapter_header AS header, " +
+          "bi.hot_book AS hotBook " +
+          "FROM book_chapter bc " +
+          "JOIN book_info bi ON bi.book_no = bc.source_book_legacy_id " +
+          "WHERE bc.id = ? AND bc.deleted_at IS NULL AND bi.deleted_at IS NULL",
       )
       .bind(chapterId)
-      .first<{title: string | null; section: unknown; bookStatus: number | null}>();
+      .first<{section: unknown; header: string | null; hotBook: number | null}>();
     if (!chapterRow) return [];
-    if (tier !== "member" && Number(chapterRow.bookStatus) === MEMBER_BOOK_STATUS) {
+    // 访问门：会员书（hot_book=2）只对会员档放行（ADR-0044）。
+    if (tier !== "member" && Number(chapterRow.hotBook) === 2) {
       return [];
     }
     const {results} = await db
       .prepare(
-        "SELECT id, data FROM items " +
-          "WHERE tcm_kind = 'section' AND tcm_parent_id = ? AND status != 3 " +
-          "ORDER BY json_extract(data, '$._microfeed.receiptNo'), id",
+        "SELECT receipt_no, section_text, section_note, fang_ji FROM book_chapter_body " +
+          "WHERE book_chapter_id = ? AND deleted_at IS NULL " +
+          "ORDER BY receipt_no, id",
       )
       .bind(chapterId)
       .all();
-    // 附注与视频讲解是会员权益（内容门，ADR-0044）：会员档照发原始值，
-    // 公开档置空；不看 bookStatus——非 TCM 章节同样适用。
+    // 附注是会员权益（内容门，ADR-0044）：会员档照发原始值，公开档置空。
+    // sectionvideo 恒 null（D2 定案：新表无视频列，netcore 数据亦全空）。
     const withExtras = tier === "member";
     const sections = (results ?? []).map((row) => {
-      const pocket = pocketOf(row.data);
-      const text = rawParagraphText(descriptionOf(row.data));
+      // 行 id/signatureId = ReceiptNo 数字串（netcore wire 形态，App int 兼容）。
+      const receipt = String(row.receipt_no);
+      const text = String(row.section_text ?? "");
       return {
-        id: String(row.id),
+        id: receipt,
+        // 纯文本原始字节，不走 HTML 反转。
         text,
-        note: withExtras ? textOrNull(pocket.note) : null,
-        sectionvideo: withExtras ? textOrNull(pocket.videoMemo) : null,
+        note: withExtras ? textOrNull(row.section_note) : null,
+        sectionvideo: null,
         height: 0,
         // 旧后端 Signature = MD5(UTF8(text))，数据变动即改变 → 移动端据此判断条文过期。
         signature: md5(text),
-        signatureId: String(row.id),
-        fangList: strList(pocket.fangList),
+        signatureId: receipt,
+        fangList: splitCsv(row.fang_ji),
       };
     });
     return [
       {
         section: toNumber(chapterRow.section),
-        header: String(chapterRow.title ?? ""),
+        header: String(chapterRow.header ?? ""),
         signatureId: chapterId,
         data: sections,
       },
@@ -535,20 +497,27 @@ export async function getAppChapterContent(
   });
 }
 
-/** 旧后端按书 wire 档案：这些 BookNo 的 GetBookIdFang 数值字段为数字、方剂 id 走
- *  `id` 字段。
- *
- * ⚠️ 实测修正（2026-09-30 golden 抓包）：spec 初稿称 1001000 桂林古本走 `id`+数字数值，
- * 但 netcore 实际 wire 对 1001000 与 10001 完全一致——都是大写 `ID`（字符串占位）+ 字符串数值
- * （`yaoCount:"4"`、`height:"0"`、`drinkNum:"3"`）。故 1001000 不在此集合，所有书统一走
- * 非数值 wire（大写 `ID` + 字符串数值），与 netcore 逐字节一致。集合保留为逐书开关。 */
-const FANG_NUMERIC_WIRE_BOOKNOS = new Set<string>([]);
-
 /**
- * 一个频道（来源典籍）下的全部方剂，含组成明细。
+ * 一本书（`book_info.id`）下的全部方剂，含组成明细——数据源切到 `fang_yao` +
+ * `fang_yao_body`（ADR-0065）。
  *
- * 公开档请求会员书的方剂时返回空。状态与 `bookNo` 同一条 `channels` 主键查取回，
- * 不额外往返。
+ * wire 形态（netcore 9991 实测 golden `.scratch/app-wire-diff/nc_GetBookIdFang_1001000.json`）：
+ *  - `id` = 源 FangYao 主键（数字型；microfeed 用 `source_fang_legacy_id`，9991 库
+ *    与导入 dump 有漂移，golden 比对豁免 id 值、只比数值形态——App 端 int 兼容）；
+ *  - `signatureId` = `fang_yao.signature_id`（源雪花串，318/318 命中 golden）；
+ *  - `yaoCount` = `yao_count` 列（迁移 0195 建列 / 0196 从 dump 回填，318/318 命中 golden）；
+ *  - `height` = 0（数值）、`drinkNum` = 数值（`fang_drink_num` 转 Number，空→null）；
+ *  - `signature` = md5(text)；`text`/`yaoList` 原始字节原样；`fangList` 恒 `[]`（D5）；
+ *  - `standardYaoList[]`：行序按 `position`；`yaoID` = `yao_legacy_id`（源 YaoId 数字，
+ *    golden 4/4 命中）；`signatureId` = `fang_yao_body.signature_id`（源雪花串，33/33 命中）；
+ *    `signature` = 内容字段确定性 MD5（旧端存 FangBody.Signature 算法不可逆，以内容哈希
+ *    作版本令牌——App 只比不等性）。
+ *
+ * netcore `AllFang` 不过滤 `IsEnable`（329/329 含 enable=0 行），切源后同样不筛。
+ * 公开档请求会员书（`hot_book=2`）返回空（ADR-0044 访问门）。
+ *
+ * 组成行按方逐条查（329 方 = 329 次往返）：D1 单语句绑定参数上限 100，一次 `IN (...)`
+ * 装不下整本书的方 id，分批取反而多一层分片代码；本端点结果进 24h 共享桶，命中后不读库。
  */
 export async function getAppBookFang(
   db: D1Database,
@@ -557,251 +526,206 @@ export async function getAppBookFang(
 ): Promise<AppFang[]> {
   return withRethrow("getAppBookFang", async () => {
     const bookRow = await db
-      .prepare(
-        "SELECT json_extract(data, '$._microfeed.bookNo') AS bn, status " +
-          "FROM channels WHERE id = ?",
-      )
+      .prepare("SELECT book_no, hot_book FROM book_info WHERE id = ? AND deleted_at IS NULL")
       .bind(bookId)
-      .first<{bn: string | null; status: number | null}>();
-    if (tier !== "member" && Number(bookRow?.status) === MEMBER_BOOK_STATUS) {
+      .first<{book_no: number | string | null; hot_book: number | null}>();
+    if (!bookRow) return [];
+    if (tier !== "member" && Number(bookRow.hot_book) === 2) {
       return [];
     }
-    const numericWire = FANG_NUMERIC_WIRE_BOOKNOS.has(
-      String(bookRow?.bn ?? ""),
-    );
     const {results} = await db
       .prepare(
-        // `json_extract(...)` 与迁移 0092 的表达式索引同形，过滤走索引。
-        "SELECT id, data FROM items " +
-          "WHERE tcm_kind = 'fang' AND status = 1 " +
-          "AND json_extract(data, '$._microfeed.sourceBookId') = ? " +
-          "ORDER BY json_extract(data, '$._microfeed.no'), id",
+        "SELECT id, source_fang_legacy_id, fang_name, fang_text, yao_list, fang_drink_num, " +
+          "yao_count, signature_id " +
+          "FROM fang_yao WHERE source_book_legacy_id = ? AND deleted_at IS NULL " +
+          "ORDER BY fang_no, id",
       )
-      .bind(bookId)
+      .bind(String(bookRow.book_no))
       .all();
-    return (results ?? []).map((row, index) => {
-      const pocket = pocketOf(row.data);
-      // 移动端 Fang.ID / Fang.signatureId 在 Gson 模型里是 int/long 类型，netcore 下发的是
-      // 源端数值字符串（如 "0"/"1"/"2"）。此前下发 11 位 tcmId 字符串会触发
-      // IntegerTypeAdapter 的 NumberFormatException。
-      // ⚠️ netcore 的 `ID` 是 **0-based 序号**（首方为 "0"），必须与之一致；
-      // 用 1-based 会让逐字段 golden 比对每条都差 1（2026-10-03 修正）。
-      const numericId = String(index);
-      return {
-        yaoCount: numericWire
-          ? toNumber(pocket.yaoCount)
-          : numberToStrOrNull(pocket.yaoCount),
-        height: numericWire ? 0 : "0",
-        name: titleOf(row.data),
-        // 字段名随书：netcore 对 1001000 走 `id`、对 10001 走 `ID`；值 = 源端数值（非 11 位 id）
-        ...(numericWire ? {id: numericId} : {ID: numericId}),
-        drinkNum: numericWire
-          ? toNumber(pocket.drinkNum)
-          : numberToStrOrNull(pocket.drinkNum),
-        text: rawParagraphText(descriptionOf(row.data)),
-        signature: md5(rawParagraphText(descriptionOf(row.data))),
-        signatureId: numericId,
-        fangList: strList(pocket.fangList),
-        yaoList: strList(pocket.yaoList),
-        standardYaoList: (Array.isArray(pocket.fangYaoList) ? pocket.fangYaoList : []).map(
-          (entry, yIndex) => {
-            const source = entry as Record<string, unknown>;
-            const suffix = str(source.suffix);
-            // 旧后端 weight 序列化为字符串；原样下发源值（null/undefined/空 → null），
-            // 这里用 String() 转字符串：str() 只透传字符串，数值 300 会被它转成 ""，故取 String()。
-            const weightRaw = source.weight;
-            const weightStr = weightRaw === null || weightRaw === undefined ? "" : String(weightRaw);
-            const weight = weightStr === "" ? null : weightStr;
-            // 移动端 standardYaoList[].yaoID / signatureId 同为 int/long，必须数值化
-            // （源端 YaoId 序号）；保持与 netcore 一致的数值字符串形态。
-            const yaoNumeric = String(yIndex + 1);
-            return {
-              suffix: suffix === "" ? null : suffix,
-              amount: str(source.amount),
-              yaoID: yaoNumeric,
+    const out: AppFang[] = [];
+    for (const row of results ?? []) {
+      const text = String(row.fang_text ?? "");
+      const fangId = String(row.id);
+      const bodyRows = await db
+        .prepare(
+          "SELECT position, show_name, amount, weight, extra_process, yao_legacy_id, signature_id " +
+            "FROM fang_yao_body WHERE fang_yao_id = ? AND deleted_at IS NULL " +
+            "ORDER BY position, id",
+        )
+        .bind(fangId)
+        .all();
+      const standardYaoList = (bodyRows.results ?? []).map((b) => {
+        const weightRaw = b.weight;
+        const weightStr = weightRaw === null || weightRaw === undefined ? "" : String(weightRaw);
+        const weight = weightStr === "" ? null : weightStr;
+        const suffix: string | null = null; // 源 FangBody.Suffix 列未导入（golden 全 null）。
+        // 源列可空（`Amount` 7 行 / `ExtraProcess` 120 行为 NULL），旧后端发 null；
+        // 这里透传 NULL 而不是压成空串（golden 逐字段对齐）。
+        const amount = b.amount === null || b.amount === undefined ? null : String(b.amount);
+        const extraProcess =
+          b.extra_process === null || b.extra_process === undefined ? null : String(b.extra_process);
+        const yaoIdRaw = b.yao_legacy_id;
+        const yaoNumeric = yaoIdRaw === null || yaoIdRaw === undefined || String(yaoIdRaw) === ""
+          ? null
+          : String(Number(yaoIdRaw));
+        return {
+          suffix,
+          amount,
+          yaoID: yaoNumeric,
+          weight,
+          showName: String(b.show_name ?? ""),
+          extraProcess,
+          signature: md5(
+            [
+              suffix,
+              amount,
+              yaoIdRaw === null || yaoIdRaw === undefined ? null : String(yaoIdRaw),
               weight,
-              showName: str(source.showName),
-              extraProcess: str(source.extraProcess),
-              // 标准药行无独立 text 字段：旧后端存的是 FangBody.Signature（内容哈希），
-              // 算法无法从 wire 反推；此处用其全部内容字段做确定性 MD5，作为移动端版本令牌。
-              signature: md5(
-                [
-                  suffix === "" ? null : suffix,
-                  str(source.amount),
-                  typeof source.yaoId === "string" ? source.yaoId : null,
-                  weight,
-                  str(source.showName),
-                  str(source.extraProcess),
-                ]
-                  .map((v) => (v === null ? "" : String(v)))
-                  .join("|"),
-              ),
-              signatureId: yaoNumeric,
-            };
-          },
-        ),
-      };
-    });
+              String(b.show_name ?? ""),
+              extraProcess,
+            ]
+              .map((v) => (v === null ? "" : String(v)))
+              .join("|"),
+          ),
+          signatureId:
+            b.signature_id === null || b.signature_id === undefined
+              ? ""
+              : String(b.signature_id),
+        };
+      });
+      const drinkRaw = row.fang_drink_num;
+      const drinkNum =
+        drinkRaw === null || drinkRaw === undefined || String(drinkRaw).trim() === ""
+          ? null
+          : Number(drinkRaw);
+      out.push({
+        yaoCount: row.yao_count === null || row.yao_count === undefined ? null : Number(row.yao_count),
+        height: 0,
+        name: String(row.fang_name ?? ""),
+        id: row.source_fang_legacy_id === null || row.source_fang_legacy_id === undefined
+          ? ""
+          : String(Number(row.source_fang_legacy_id)),
+        drinkNum,
+        text,
+        signature: md5(text),
+        signatureId:
+          row.signature_id === null || row.signature_id === undefined
+            ? ""
+            : String(row.signature_id),
+        fangList: [],
+        yaoList: splitCsv(row.yao_list),
+        standardYaoList,
+      });
+    }
+    return out;
   });
 }
 
-/** 神农本草经疏书（book_id 固定，见 channel._microfeed）——netcore 429 味的正文来源。 */
-const JINGSHU_BOOK_ID = "OsOP62cyp3j";
-
 /**
- * 经疏书条目正文 → 纯文本，段间用 CRLF 连接。
+ * 全部中药——复刻 netcore `GetAllZhongYao`（`ZhongYaoService.HandleBookChapterBody`
+ * 原算法，2026-11-10 从 netcore 9991 真实 wire 抓包 + 重放验证 601/601 逐字节一致，
+ * 见 `.scratch/app-wire-diff/`）。
  *
- * 与 `rawParagraphText` 的区别：经疏条目的 HTML 段分隔符不统一（首段 `</p><p>` 无换行、
- * 后续 `</p>\n<p>`），`rawParagraphText` 的「`</p>` 后必须跟换行」正则会整段失配、把
- * `</p><p>` 当正文吞进去。这里改为「逐个抓 `<p>…</p>` 块、用 CRLF 拼接」，对任意段分隔符
- * 都稳定，且与 netcore 逐字节实测一致（`$q{《神农本草经疏》}` 之后即为此形态）。
- */
-function jingshuParagraphText(html: string): string {
-  const source = String(html ?? "");
-  const blocks: string[] = [];
-  for (const m of source.matchAll(/<p>([\s\S]*?)<\/p>/g)) blocks.push(m[1] as string);
-  if (blocks.length === 0) return source;
-  return blocks.join("\r\n");
-}
-
-/**
- * 经疏书药条 → 正文 + 条目归属。
+ * 数据源：`zhong_yao`（172 基线，本经+别录）+ 《神农本草经疏》的 `book_chapter_body`
+ * （`bencao_yao_name` 非空行，正文在 `section_note`、标题行在 `section_text`，
+ * 两者都保留原始字节）。
  *
- * 键为条目标题里逗号并列的**全部**名字（`灶心土,伏龙肝` 两条都建索引），因为 netcore 会把
- * 别名也切成独立药味下发。`entry` 记录该名字所属条目的**首个药名**（主名），合并归属判定要用。
- */
-interface JingshuEntry {
-  text: string;
-  entry: string;
-}
-
-async function jingshuYaoText(db: D1Database): Promise<Map<string, JingshuEntry>> {
-  const map = new Map<string, JingshuEntry>();
-  const {results} = await db
-    .prepare(
-      "SELECT data FROM items WHERE book_id = ? AND tcm_kind = 'section' AND status != 3",
-    )
-    .bind(JINGSHU_BOOK_ID)
-    .all();
-  for (const row of results ?? []) {
-    const data = JSON.parse(String(row.data ?? "{}")) as Record<string, unknown>;
-    const title = typeof data.title === "string" ? data.title : "";
-    // 药条形如「14、铁锈」/「28、灶心土  ,伏龙肝」；排除 `$m{…}` 标记条目（方剂分类等非药条）。
-    if (!/^\d+[、.\s]/.test(title) || /\$m\{/.test(title)) continue;
-    // 修复（2026-10-24）：同名多条目此前只留第一条，石蜜因此少一整条正文（约 100 字）。
-    // netcore 按条目顺序把两条正文接在一起，段间用 `\r\n\r\n$q{《神农本草经疏》}` 分隔，此处对齐。
-    // 只读 description：本函数只查经疏一本书（JINGSHU_BOOK_ID），该书的正文自 2026-10-24 起
-    // 完整存在 description 里（标题 + 分段正文），`_microfeed.note` 已清空。
-    // ⚠️ 不要在这里读 `_microfeed.note`：`getAppAllYao` 没有 tier 参数、对所有调用方返回同一份
-    // text，而 note 是会员权益字段（ADR-0044），读进来就会泄到公开响应里。
-    const text = jingshuParagraphText(typeof data.description === "string" ? data.description : "");
-    const names = title
-      .replace(/^\d+[、.\s]*/, "")
-      .split(/[,，]/)
-      .map((n) => n.trim())
-      .filter((n) => n !== "");
-    const primary = names[0] ?? "";
-    for (const name of names) {
-      const prev = map.get(name);
-      if (prev === undefined) map.set(name, {text, entry: primary});
-      else if (prev.entry === primary) prev.text = prev.text + "\r\n\r\n$q{《神农本草经疏》}" + text;
-      // 同名但 entry 不同（跨条目的同名，全库 19 组、均为症状名）→ 后者正文不进本 map。
-      // 与旧行为一致；这 19 组都不在 429 药名名单里，不影响 GetAllZhongYao 输出。
-    }
-  }
-  return map;
-}
-
-/**
- * 异名表：172（本经+别录）与经疏书对同一味药的**不同写法**。
- * netcore 会把这种「写在正文、没进标题」的别名也认作同一味药，故合并查找需双向试。
- */
-const JINGSHU_NAME_ALIAS: Record<string, string> = {
-  神曲: "曲",
-  鸡爪三棱: "草三棱根",
-  葶苈子: "葶苈",
-};
-
-/**
- * 全部中药——复刻 netcore `GetAllZhongYao`：601 味 = 源 Yao 表 172 味（本经+别录）
- * + 从《神农本草经疏》提取的 429 味。
+ * 行源定位：`book_no = JINGSHU_BOOK_NO`（netcore `CaseTag == BookConst.CASE_TAG`
+ * 命中的唯一一本）。不能用 `case_division='bencao'`——该分组另有「神农本草经・(人纪)」
+ * 385 行有名 body，并进来会多出药味；也不用 receipt_no 区间，那串数字是源主键分配的
+ * 历史巧合。3 行 golden 漂移（丹砂/石钟乳/空青）在 SQL 里显式排除。
  *
- * 合并规则（netcore golden 逐条核对）：
- *  - 172 味：正文 = 本经+别录；若经疏书也有同名药，其正文以 `\r\n\r\n$q{《神农本草经疏》}`
- *    接在后面（同 App 端「相同药加换行合并显示」）。
- *  - 429 味：正文 = `$u{药名}\r\n$q{《神农本草经疏》}` + 经疏正文。
+ * 合并规则（NL = `\r\n`，逐字节照抄 netcore）：
+ *  - 172 基线：`text = zhong_yao_text`。
+ *  - 遍历经疏 body：药名 = `bencao_yao_name`。
+ *    - **首建**（名字不在结果里）：
+ *      `"  $u{名}" + NL + "$q{《神农本草经疏》}    " + section_text + NL + section_note`
+ *    - **同名合并**（名字已在）：
+ *      `+= NL + NL + "$q{《神农本草经疏》}" + section_text + NL + NL + section_note`
  *
- * **为什么 172 的合并是动态推导的**（新增 yao 无需改代码即可自动合并）：
- *  「某味 172 药该不该补经疏」由一条可推导的规则决定，不靠硬编码名单——
- *   ① 该药名在经疏书里命中某个药条（`JINGSHU_NAME_ALIAS` 兜异名写法）；
- *   ② 且该药条**没有**被另一个 429 药认领。若被别的 429 认领（如 172「橘皮」与 429「陈皮」
- *      同属经疏「3、陈皮,橘皮」条），netcore 只把经疏正文发给 429 那个名字，172 侧不补。
- *  经实测该规则精确复现 golden 的 112 条合并，且天然覆盖「新增 yao 与 429 同名」的情形
- *  （该味yao 升为 172 条并吸收经疏，429 段跳过它，不丢内容）。
+ * 结果恒为 601 味（172 + 429 个经疏首建名）——「首建 vs 合并」由 body 处理顺序
+ * 自然分流，无需按药名的静态名单（旧 429 锚点 `JINGSHU_ONLY_YAO_NAMES` 已退役）。
  *
- * **为什么 429 仍是静态锚点**：netcore 的 429 是一份**策展清单**（从经疏 904 条药里精选），
- * 已验证无法用章节/形态规则还原（部名章节规则得 609、宽松规则得 746，均不等于 601），
- * 故 `JINGSHU_ONLY_YAO_NAMES` 锁定「netcore 已确认的 429 名单」。**新增经疏药条**若要下发，
- * 需把药名加入该锚点（见 `.scratch/tcm-import/gen_429_anchor.mjs`），这是有意的边界。
+ * 顺序是这个接口唯一不可推导的部分：netcore 的 body 查询没有 ORDER BY，返回的是源表
+ * 主键序，所以遍历顺序由 `JINGSHU_BODY_ORDER` 承载。清单外的有名行直接抛错要求重新
+ * 生成清单——静默跳过等于悄悄少一味药。
  */
 export async function getAppAllYao(db: D1Database): Promise<AppZhongYao[]> {
   return withRethrow("getAppAllYao", async () => {
-    const [{results}, jingshu] = await Promise.all([
-      db
-        .prepare(
-          "SELECT id, data FROM items WHERE tcm_kind = 'yao' AND status = 1 " +
-            "ORDER BY json_extract(data, '$._microfeed.no'), id",
-        )
-        .all(),
-      jingshuYaoText(db),
-    ]);
+    const NL = "\r\n";
+    const state = new Map<string, string>();
 
-    // 经疏药名 → 正文（含异名兜底）
-    const jingText = (name: string): string | undefined => {
-      const hit = jingshu.get(name) ?? jingshu.get(JINGSHU_NAME_ALIAS[name] ?? "");
-      return hit?.text;
-    };
-    // 经疏药名 → 其所属条目的主名（含异名兜底）
-    const jingEntry = (name: string): string | undefined => {
-      const hit = jingshu.get(name) ?? jingshu.get(JINGSHU_NAME_ALIAS[name] ?? "");
-      return hit?.entry;
-    };
-    // 429 名单认领的经疏条目主名 → 认领它的 429 药名。用于判定 172 侧该不该补：
-    // 若某条目被「别的」429 药认领，netcore 只把经疏正文发给那个 429 名字，172 侧不重复补。
-    const claimedBy429 = new Map<string, string>();
-    for (const n of JINGSHU_ONLY_YAO_NAMES) {
-      const e = jingEntry(n);
-      if (e !== undefined && !claimedBy429.has(e)) claimedBy429.set(e, n);
+    // 172 基线（本经+别录）。
+    const baseline = await db
+      .prepare(
+        "SELECT zhong_yao_name, zhong_yao_text FROM zhong_yao " +
+          "WHERE deleted_at IS NULL ORDER BY zhong_yao_no, id",
+      )
+      .all();
+    for (const row of baseline.results ?? []) {
+      const name = String(row.zhong_yao_name ?? "");
+      if (name !== "") state.set(name, String(row.zhong_yao_text ?? ""));
     }
 
-    const out: AppZhongYao[] = [];
-    const yaoNames = new Set<string>();
-    for (const row of results ?? []) {
-      const name = yaoAppName(row.data);
-      yaoNames.add(name);
-      let text = rawParagraphText(descriptionOf(row.data));
-      const entry = jingEntry(name);
-      // 动态合并：经疏有同名条目、且该条目未被「另一个 429 药」认领 → 追加经疏正文。
-      // claimer===undefined → 无人认领，照常合并；
-      // claimer===name → 认领者就是自己（这味药同时在 429 名单里），照常合并，
-      //   此时 429 段会因 yaoNames.has(name) 跳过它，经疏内容不丢；
-      // claimer是别的 429 药 → 该条经疏正文归它，172 侧不补（对齐 netcore）。
-      const claimer = entry !== undefined ? claimedBy429.get(entry) : undefined;
-      if (entry !== undefined && (claimer === undefined || claimer === name)) {
-        const extra = jingText(name);
-        if (extra !== undefined && extra !== "") {
-          text += "\r\n\r\n$q{《神农本草经疏》}" + extra;
-        }
+    // 经疏药条：一本书、排除 3 行 golden 漂移、行级与书级软删都挡住。
+    const driftPlaceholders = JINGSHU_DRIFT_RECEIPTS.map(() => "?").join(", ");
+    const bodies = await db
+      .prepare(
+        "SELECT b.receipt_no AS rn, b.bencao_yao_name AS name, b.section_text AS title, " +
+          "b.section_note AS note " +
+          "FROM book_chapter_body b " +
+          "JOIN book_chapter bc ON bc.id = b.book_chapter_id " +
+          "JOIN book_info bi ON bi.book_no = bc.source_book_legacy_id " +
+          "WHERE b.deleted_at IS NULL AND bc.deleted_at IS NULL AND bi.deleted_at IS NULL " +
+          "AND bi.book_no = ? " +
+          `AND b.receipt_no NOT IN (${driftPlaceholders}) ` +
+          "AND b.bencao_yao_name IS NOT NULL AND b.bencao_yao_name != ''",
+      )
+      .bind(JINGSHU_BOOK_NO, ...JINGSHU_DRIFT_RECEIPTS)
+      .all();
+    const byReceipt = new Map<number, {name: string; title: string; note: string}>();
+    for (const row of bodies.results ?? []) {
+      byReceipt.set(Number(row.rn), {
+        name: String(row.name ?? ""),
+        title: String(row.title ?? ""),
+        note: row.note === null || row.note === undefined ? "" : String(row.note),
+      });
+    }
+
+    const ordered: Array<{name: string; title: string; note: string}> = [];
+    for (const rn of JINGSHU_BODY_ORDER) {
+      const row = byReceipt.get(rn);
+      if (row === undefined) continue;
+      byReceipt.delete(rn);
+      ordered.push(row);
+    }
+    if (byReceipt.size > 0) {
+      const unexpected = [...byReceipt.keys()].sort((a, b) => a - b);
+      throw new Error(
+        `[tcm-reads] 经疏 body 有 ${unexpected.length} 行不在 JINGSHU_BODY_ORDER 清单内：` +
+          `${unexpected.join(", ")}。新增本草药条后须重新生成 ` +
+          "src/server/tcm/jingshu-body-order.ts（生成方式见该文件头）。",
+      );
+    }
+
+    for (const {name, title, note} of ordered) {
+      const prev = state.get(name);
+      if (prev === undefined) {
+        // 首建：4 空格缩进标题 + 单换行接正文。
+        state.set(
+          name,
+          "  $u{" + name + "}" + NL + "$q{《神农本草经疏》}    " + title + NL + note,
+        );
+      } else {
+        // 同名合并：无缩进标题 + 前后各一空行。
+        state.set(
+          name,
+          prev + NL + NL + "$q{《神农本草经疏》}" + title + NL + NL + note,
+        );
       }
-      out.push({name, text});
     }
-    for (const name of JINGSHU_ONLY_YAO_NAMES) {
-      if (yaoNames.has(name)) continue;
-      const extra = jingText(name);
-      if (extra === undefined || extra === "") continue;
-      out.push({name, text: "  $u{" + name + "}\r\n$q{《神农本草经疏》}    " + extra});
-    }
-    return out;
+
+    return [...state].map(([name, text]) => ({name, text}));
   });
 }
 
@@ -809,11 +733,12 @@ export async function getAppAllYao(db: D1Database): Promise<AppZhongYao[]> {
 // 与后台 store 共用同一份）。
 
 /**
- * 纯「导入派生」别名——照抄旧后端三源合并（重复别名后者覆盖前者，处理顺序一致）：
- * ① `yaoAlias` 表（中药口袋内嵌 `aliases[]`）→ {别名, 药名}；
- * ② 源 `Yao.YaoList`（口袋 `yaoNames` 原文）切分，每 token → 药名；
- * ③ 源 `BookBody.BieMing`（条文口袋 `bieMing`）切分，result[0]=正名，其余为别名。
+ * 纯「导入派生」别名——照抄 netcore 三源合并（重复别名后者覆盖前者，处理顺序一致）：
+ * ① `yao_alia` 表（手工别名层）→ {别名, 正名}；
+ * ② `zhong_yao.zhong_yao_list` 切分，每 token → 药名；
+ * ③ `book_chapter_body.bie_ming` 切分，result[0]=正名，其余为别名。
  * 本函数不叠加任何后台覆盖或隐藏指令，App 端点直接消费三源结果。
+ * 与 netcore golden（341 对）逐字节全等（`.scratch/app-wire-diff/`，顺序不敏感已验证）。
  */
 export async function getDerivedYaoAliases(
   db: D1Database,
@@ -825,42 +750,43 @@ export async function getDerivedYaoAliases(
     const add = (bieming: string, name: string) => {
       if (bieming !== "") merged.set(bieming, name);
     };
-    // 已知接受项（D1SCAN-002，2026-10-18 本地 9506 行实测）：`ORDER BY id` 与
-    // items_yao_order 的列序 (tcm_kind, status, no, id) 不匹配，规划器先用该索引
-    // 定位 172 行、再溢出 TEMP B-TREE 排序，中位数 0.468 ms。补一条
-    // items(tcm_kind, status, id) 可免排序，独立进程 A/B 为 0.547 ms
-    //（+0.079 ms，属噪声级退化），且 rows read 不变（两条路都是 172 行，
-    // 不省 D1 额度），故维持现状、不建索引。items 行数增长 10 倍后按同一探针复估。
-    const yaoRows = await db
+    // 源①：手工别名层 `yao_alia`。
+    const aliaRows = await db
       .prepare(
-        // d1scan:ignore 已知接受项（D1SCAN-002 A/B 实测见上）：排序输入 172 行、0.468ms；补索引 A/B +0.079ms 噪声级退化且 rows read 不变，维持现状。
-        "SELECT data FROM items WHERE tcm_kind = 'yao' AND status = 1 ORDER BY id",
+        "SELECT yao_alia_bie_ming, yao_alia_name FROM yao_alia " +
+          "WHERE deleted_at IS NULL AND is_enable = 1 ORDER BY yao_alia_no, id",
       )
       .all();
-    for (const row of yaoRows.results ?? []) {
-      const pocket = pocketOf(row.data);
-      for (const alias of Array.isArray(pocket.aliases) ? pocket.aliases : []) {
-        const entry = alias as Record<string, unknown>;
-        if (typeof entry.bieming === "string" && typeof entry.name === "string") {
-          add(entry.bieming, entry.name);
-        }
-      }
-      const name = yaoAppName(row.data);
-      for (const token of str(pocket.yaoNames).split(ALIAS_SPLIT_PATTERN)) {
+    for (const row of aliaRows.results ?? []) {
+      add(String(row.yao_alia_bie_ming ?? ""), String(row.yao_alia_name ?? ""));
+    }
+    // 源②：`zhong_yao.zhong_yao_list` 切分，每 token → 正名。
+    const zyRows = await db
+      .prepare(
+        "SELECT zhong_yao_name, zhong_yao_list FROM zhong_yao WHERE deleted_at IS NULL",
+      )
+      .all();
+    for (const row of zyRows.results ?? []) {
+      const name = String(row.zhong_yao_name ?? "");
+      for (const token of str(row.zhong_yao_list).trim().split(ALIAS_SPLIT_PATTERN)) {
         add(token, name);
       }
     }
-    // R4: 改用 `> ''`；`!= ''` 在 SQLite 里用不上 bieMing 表达式索引第二列，只剩
-    // `tcm_kind=?` 前缀仍会全扫描；`> ''` 才是可用范围边界，命中 0093 的
-    // items_bie_ming 索引（见迁移文件 EXPLAIN 说明）。
-    const sectionRows = await db
+    // 源③：`book_chapter_body.bie_ming` 切分（result[0]=正名，其余为别名）。
+    // 顺序不敏感（对 golden 已验证三种排序均 341 全等），这里取 receipt_no 稳定序；
+    // 软删的书/章不进别名表——已删内容的别名不该继续出现在 App 的别名索引里。
+    const bodyRows = await db
       .prepare(
-        "SELECT data FROM items WHERE tcm_kind = 'section' AND status != 3 " +
-          "AND json_extract(data, '$._microfeed.bieMing') > ''",
+        "SELECT bie_ming FROM book_chapter_body b " +
+          "JOIN book_chapter bc ON bc.id = b.book_chapter_id " +
+          "JOIN book_info bi ON bi.book_no = bc.source_book_legacy_id " +
+          "WHERE b.deleted_at IS NULL AND bc.deleted_at IS NULL AND bi.deleted_at IS NULL " +
+          "AND b.bie_ming IS NOT NULL AND b.bie_ming != '' " +
+          "ORDER BY b.receipt_no, b.id",
       )
       .all();
-    for (const row of sectionRows.results ?? []) {
-      const parts = str(pocketOf(row.data).bieMing).split(ALIAS_SPLIT_PATTERN);
+    for (const row of bodyRows.results ?? []) {
+      const parts = str(row.bie_ming).split(ALIAS_SPLIT_PATTERN);
       if (parts.length > 1) {
         const canonical = parts[0] ?? "";
         for (let i = 1; i < parts.length; i++) add(parts[i] as string, canonical);
@@ -870,32 +796,32 @@ export async function getDerivedYaoAliases(
   });
 }
 
-/** 全部名词解释。 */
+/**
+ * 全部名词解释——数据源切到独立 `ming_ci` 表（17 条，与 netcore golden 逐字段一致）。
+ *
+ * netcore 下发名词 `id` 为 1-based 序号的数值字符串（"1".."17"）。移动端
+ * MingCi.Id 在模型里是 int 类型，Gson 的 IntegerTypeAdapter 只能解析数值字符串，
+ * 11 位 microfeed id 会让其抛 NumberFormatException。这里改用列表下标（1-based）
+ * 对齐 netcore；`ming_ci` 按 `ming_ci_no` 排序，下标与 netcore 序号一致。
+ */
 export async function getAppAllTerms(db: D1Database): Promise<AppMingCi[]> {
   return withEmpty("getAppAllTerms", async () => {
     const {results} = await db
       .prepare(
-        "SELECT id, data FROM items WHERE tcm_kind = 'term' AND status = 1 " +
-          "ORDER BY json_extract(data, '$._microfeed.no'), id",
+        "SELECT ming_ci_name, ming_ci_text, ming_ci_list, show_image FROM ming_ci " +
+          "WHERE deleted_at IS NULL AND is_enable = 1 " +
+          "ORDER BY ming_ci_no, id",
       )
       .all();
-    return (results ?? []).map((row, index) => {
-      const pocket = pocketOf(row.data);
-      const rawList = str(pocket.mingCiList);
-      const image = str(pocket.sourceImagePath);
-      // netcore 下发名词 `id` 为 1-based 序号的数值字符串（"1".."17"）。移动端
-      // MingCi.Id 在模型里是 int 类型，Gson 的 IntegerTypeAdapter 只能解析数值字符串，
-      // 11 位 microfeed id 会让其抛 NumberFormatException。这里改用列表下标（1-based）
-      // 对齐 netcore；名词表项即按 `_microfeed.no` 排序，下标与 netcore 序号一致。
-      const numericId = String(index + 1);
-      return {
-        id: numericId,
-        mingCiList: rawList.trim() === "" ? [] : rawList.split(","),
-        name: titleOf(row.data),
-        imageUrl: image === "" ? null : image,
-        text: rawParagraphText(descriptionOf(row.data)),
-      };
-    });
+    return (results ?? []).map((row, index) => ({
+      id: String(index + 1),
+      mingCiList: splitCsv(row.ming_ci_list),
+      name: String(row.ming_ci_name ?? ""),
+      // 源 `ShowImage` 原样下发（17 条里 2 条有图）；空 → null，与旧后端一致。
+      imageUrl: textOrNull(row.show_image),
+      // 纯文本原始字节，不走 HTML 反转。
+      text: String(row.ming_ci_text ?? ""),
+    }));
   });
 }
 

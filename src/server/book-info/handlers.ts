@@ -2,14 +2,20 @@
  * 独立「书本信息」模块（ADR-0058）的 handler 层。
  *
  * 与 `book-handlers.ts` 同构：Zod 校验请求体，然后交给 `store.ts`（纯读写）。
- * 5 个 handler 对应后台 5 条 ajax 路由（看板/新建/更新/软删/物删），
- * 无公共 api/v1——模块只给后台用（ADR-0058 决策 5）。
+ * 5 个 handler 对应后台 5 条 ajax 路由（看板/新建/更新/软删/物删）。
+ * 无公共 api/v1，但 App 的 GetNav / GetBookChapter / GetBookIdFang /
+ * GetChapterContent 都以 `book_info` 为根（ADR-0074），写后按影响范围清共享桶。
  */
 
 import {z} from "zod";
 
 import {AppError} from "@/shared/errors";
 import {randomShortUUID} from "@/shared/StringUtils";
+import {appNavKeys} from "@/server/cache/app-cache-keys";
+import {
+  collectBookInfoKeys,
+  flushAppCacheKeys,
+} from "@/server/cache/app-write-purge";
 import type {BookInfoDb} from "./types";
 import type {
   BookInfoAdmin,
@@ -128,6 +134,8 @@ export async function saveBookGroupsHandler(
     throw new AppError(BOOK_INFO_ERRORS.lastGroup, 400);
   }
   await saveBookGroups(groupsDb, parsed.data.groups);
+  // 分类名与顺序就是目录的分类名与顺序。
+  await flushAppCacheKeys(appNavKeys());
   return {groups: parsed.data.groups};
 }
 
@@ -150,6 +158,8 @@ export async function saveBookStatusesHandler(
     throw new AppError(BOOK_INFO_ERRORS.lastStatus, 400);
   }
   await saveBookStatuses(groupsDb, parsed.data.statuses);
+  // 状态清单是 `hot_book` 的取值来源，值集合变化会改变目录的分档口径。
+  await flushAppCacheKeys(appNavKeys());
   return {statuses: parsed.data.statuses};
 }
 
@@ -161,6 +171,8 @@ export async function reassignBookGroupHandler(
   const parsed = reassignGroupSchema.safeParse(body);
   if (!parsed.success) throw new AppError(BOOK_INFO_ERRORS.invalidInput, 400);
   await reassignBookGroup(db, parsed.data.from, parsed.data.to);
+  // 批量改 `case_division` = 整批书换分类，目录分组全变。
+  await flushAppCacheKeys(appNavKeys());
   return {reassigned: true};
 }
 
@@ -174,7 +186,10 @@ export async function createBookInfoHandler(
   // id 在这里生成（store 保持纯读写）。
   const id = randomShortUUID();
   assertHotBookInStatuses(parsed.data.hotBook, await loadBookStatuses(groupsDb));
-  return createBookInfo(db, id, parsed.data);
+  const created = await createBookInfo(db, id, parsed.data);
+  // 新书只会进目录：此刻还没有章节与方剂，那三只桶没有条目可清。
+  await flushAppCacheKeys(appNavKeys());
+  return created;
 }
 
 export async function updateBookInfoHandler(
@@ -192,8 +207,16 @@ export async function updateBookInfoHandler(
   if (parsed.data.hotBook !== undefined) {
     assertHotBookInStatuses(parsed.data.hotBook, await loadBookStatuses(groupsDb));
   }
+  // 先收集再写：`bookNo` 一改，按源书号反查该书的章就查不到旧值，正文桶会漏清。
+  // 可见性（`hot_book` / `bookNo`）变化还会改「公开档能不能读这本书」，
+  // 公开档缓存里的旧正文必须立刻消失，否则会员书改成公开书后 App 仍读到空内容，
+  // 反过来则是内容泄漏。
+  const contentToo = parsed.data.hotBook !== undefined ||
+    parsed.data.bookNo !== undefined;
+  const keys = await collectBookInfoKeys(db, id, {contentToo});
   const updated = await updateBookInfo(db, id, parsed.data);
   if (!updated) throw new AppError(BOOK_INFO_ERRORS.notFound, 404);
+  await flushAppCacheKeys(keys);
   return updated;
 }
 
@@ -202,8 +225,11 @@ export async function deleteBookInfoHandler(
   id: string,
 ): Promise<{deleted: true}> {
   if (!id) throw new AppError(BOOK_INFO_ERRORS.invalidInput, 400);
+  // 软删后书从目录与两档内容里一起消失，正文桶也要清（App 端看到的是空）。
+  const keys = await collectBookInfoKeys(db, id, {contentToo: true});
   const deleted = await deleteBookInfo(db, id);
   if (!deleted) throw new AppError(BOOK_INFO_ERRORS.notFound, 404);
+  await flushAppCacheKeys(keys);
   return {deleted: true};
 }
 
@@ -212,6 +238,8 @@ export async function purgeBookInfoHandler(
   id: string,
 ): Promise<{purged: true}> {
   if (!id) throw new AppError(BOOK_INFO_ERRORS.invalidInput, 400);
+  // 物删会连 `book_info` 行一起删掉，键必须在删除前收集（之后再反查不到章）。
+  const keys = await collectBookInfoKeys(db, id, {contentToo: true});
   const result = await purgeBookInfo(db, id);
   if (!result.purged) {
     if (result.reason === "notDeleted") {
@@ -219,5 +247,6 @@ export async function purgeBookInfoHandler(
     }
     throw new AppError(BOOK_INFO_ERRORS.notFound, 404);
   }
+  await flushAppCacheKeys(keys);
   return {purged: true};
 }

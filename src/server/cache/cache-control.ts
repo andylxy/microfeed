@@ -51,7 +51,7 @@ const CONTROL_PATH = "/app/cache-control";
 /** 控制项缓存 TTL（秒）。保存后删本地键，其余机房 ≤5 分钟自然过期。 */
 export const APP_CACHE_CONTROL_TTL = 300;
 
-/** 缓存名 → 桶。`app-cache.ts` 的常量值作键，改缓存名时要同步这里。 */
+/** 缓存名 → 桶。`app-cache-keys.ts` 的常量值作键，改缓存名时要同步这里。 */
 export const BUCKET_OF_CACHE: Record<string, AppCacheBucket> = {
   "nav-v3": "nav",
   "book-chapters": "chapters",

@@ -2,7 +2,7 @@
 
 - 状态：Proposed（2026-11-07 会话设计，待实施；实施后改 Accepted 并括注）
 - 日期：2026-11-07
-- 关联：ADR-0058（独立 `book_info`）、ADR-0059（`settings.book_groups` 分组树 SSOT）、ADR-0060（独立 `ming_ci`）、ADR-0061（独立 `zhong_yao`）、ADR-0062（独立 `book_chapter`）、ADR-0063（卷章三层树）、ADR-0065（独立 `fang_yao`）、`docs/zh/`（分册索引）、`CONTEXT.md`（领域词条）
+- 关联：ADR-0058（独立 `book_info`）、ADR-0059（`settings.book_groups` 分组树 SSOT）、ADR-0060（独立 `ming_ci`）、ADR-0061（独立 `zhong_yao`）、ADR-0062（独立 `book_chapter`）、ADR-0063（卷章三层树）、ADR-0065（独立 `fang_yao`）、ADR-0074（App 端点切到同一批独立模块——本文档的前台侧对偶）、`docs/zh/`（分册索引）、`CONTEXT.md`（领域词条）
 
 ## 背景
 

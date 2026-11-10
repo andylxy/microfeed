@@ -28,7 +28,7 @@
 
 - 缓存名 `chapter-content-v1`（键 `<chapterId>:<tier>`）与 `book-fang-v1`（键 `<bookId>:<tier>`）；id 过 `APP_BOOK_ID_PATTERN` 同款白名单后进键。
 - tier 桶语义沿用 GetBookChapter（ADR-0044）：member 桶含 note/video 原值，public 桶置空；公开桶对会员书的空响应由书状态变更清桶覆盖。
-- 失效分派（条目写路径按 tcm_kind）：`chapter` 清该章两桶；`section` 按 `tcm_parent_id` 清所属章两桶；`fang` 按 pocket `sourceBookId` 清该书方剂两桶。书**状态**变更（会员切换）时按 `items_book_kind` 索引一次查出该书全部章节 id 逐章清两桶并清方剂两桶；标题类变更维持既有 `purgeAppBookCache`。
+- 失效分派（条目写路径按 tcm_kind）：`chapter` 清该章两桶；`section` 按 `tcm_parent_id` 清所属章两桶；`fang` 按 pocket `sourceBookId` 清该书方剂两桶。书**状态**变更（会员切换）时按 `items_book_kind` 索引一次查出该书全部章节 id 逐章清两桶并清方剂两桶；标题类变更维持既有 `purgeAppBookCache`。（**已被 ADR-0074 取代**：App 端点不再读 `items`，这条按 `tcm_kind` 的分派随 `purgeAppContentCaches` 一起退役；改用后台模块各自的写 handler 清桶，编排在 `src/server/cache/app-write-purge.ts`。）
 - TTL 24h，与既有四个缓存端点同一已接受取舍（`app-cache.ts` 头注释：编辑路径显式清桶，陈旧上限 24h）。
 - 收益算术（推得值，输入为实测）：改前 `GetChapterContent` 每请求 2 + 该章条文数、`GetBookIdFang` 每请求 1 + 本书方剂数（实测一书 113 行，`.scratch/d1-scan-fix/probe-facts19.stdout.txt:27-28`）；改后每（章|书）× tier × POP × 日未命中 1 次。App 日调用量按 `app-cache.ts` 口径约 400 次/日。
 - `GetAllMingCi` 维持不入缓存（返回随调用者权限变化）。

@@ -1,6 +1,6 @@
 ---
-title: Pages, search, and Site Files
-description: Publish standalone Pages, help visitors search the public site, and customize root-level text files.
+title: Pages and Site Files
+description: Publish standalone Pages and customize root-level text files.
 ---
 
 microfeed separates website-only content from feed items. Use **Pages** for
@@ -33,7 +33,7 @@ microfeed uses plain text extracted from the Page content.
 
 Page visibility follows the familiar Published, Unlisted, and Draft model.
 Published Pages may appear in theme navigation; Unlisted Pages have a public
-URL but are omitted from navigation and public search.
+URL but are omitted from navigation.
 
 Navigation is website-only theme data and does not add Pages to RSS or the
 public JSON Feed. When **Show in navigation** is enabled, enter the navigation
@@ -47,7 +47,7 @@ the preview and every missing public website URL render the same themed Page
 with the correct `404` response.
 The `/404/` path, Published visibility, navigation exclusion, and Page itself
 are protected, so they cannot be changed or deleted. The 404 Page is also
-omitted from public search, generated `llms.txt`, and generated `sitemap.xml`.
+omitted from generated `llms.txt` and generated `sitemap.xml`.
 
 ## Public search (retired)
 
@@ -58,8 +58,9 @@ endpoint to submit to; visiting `/search/` now falls through to the themed 404.
 
 Admin list search did not go away with it — it runs on a direct `items` query
 (`src/server/admin/item-search.ts`) and is unaffected by the theme contract.
-Themes may still ship a `webSearch` template; it is accepted and validated but
-never rendered (see [theme contract](/themes/contract/)).
+The theme contract carries no search surface at all. `webSearch` is not a
+declared slot, and a package that still declares one has the key dropped during
+validation (see [theme contract](/themes/contract/)).
 
 ## Theme compatibility
 
@@ -74,8 +75,8 @@ Format v2 adds the required `webPage` slot:
 | --- | --- | --- |
 | `webPage` | `page` and `navigation_pages` | Render one standalone Page, including the editable default 404 Page. `page.content_html` is trusted owner-authored rich text. |
 
-The optional `webSearch` slot is still accepted from older theme packages but
-has no renderer since public search was retired.
+The `webSearch` slot is not part of the v2 contract and is never rendered; a
+package that still declares it has the key dropped during validation.
 
 The 404 uses the ordinary `webPage` slot, so existing format v2 themes work
 without another template file. A theme can check `page.is_not_found_page` when
@@ -83,7 +84,7 @@ it wants distinct styling or structure for the 404 experience.
 
 Older installed six-slot themes remain self-contained in D1 and continue to
 render feed and item pages. The bundled Default theme is the current eight-slot
-reference implementation for Pages and Search.
+reference implementation.
 
 ## Edit Site Files
 
@@ -126,11 +127,11 @@ microfeed also stores the last valid rendered result at publish time. If later
 channel, Page, or item data would make an override invalid, the public route
 logs the failure and serves that snapshot instead.
 
-Successful Page, search, and Site File responses keep the standard public cache
-policy: browsers revalidate while the edge may cache for five minutes and use
-stale content for one day on origin errors. Site Files are invalidated after a
+Successful Page and Site File responses keep the standard public cache policy:
+browsers revalidate while the edge may cache for five minutes and use stale
+content for one day on origin errors. Site Files are invalidated after a
 relevant channel, item, Page, or Site File change. Admin and API previews are
-private and never cached; typeahead and 404 responses remain uncached.
+private and never cached; 404 responses remain uncached.
 
 ## API and backups
 
@@ -141,5 +142,4 @@ OpenAPI reference is the source of truth for request and response fields. Use
 publishing it.
 
 Portable snapshots treat Pages, Page path history, Site File drafts, and
-published overrides as durable data. The unified search corpus is derived and
-is rebuilt during deployment or restore.
+published overrides as durable data.

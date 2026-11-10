@@ -2,8 +2,8 @@
  * 独立「方剂」模块（ADR-0065）的 handler 层。
  *
  * 与 `book-chapter/handlers.ts` 同构：Zod 校验请求体，然后交给 `store.ts`
- * （纯读写）。无公共 api/v1——模块只给后台用（ADR-0065 决策 9，不进
- * OpenAPI、不在 exempt 名单）。
+ * （纯读写）。无公共 api/v1（ADR-0065 决策 9，不进 OpenAPI、不在 exempt 名单）；
+ * App 的 GetBookIdFang 直接读这两张表（ADR-0074），写后清「所属书的方剂两桶」。
  *
  * 严格校验只有一条硬约束：`fangName` / `fangText` 非空。文本字段**一律不
  * trim**（ADR-0065 决策 4）——方文的前导缩进、句号后空格、换行、制表符都
@@ -17,6 +17,11 @@
 
 import {AppError} from "@/shared/errors";
 import {randomShortUUID} from "@/shared/StringUtils";
+import {
+  collectFangBookKeys,
+  collectFangKeys,
+  flushAppCacheKeys,
+} from "@/server/cache/app-write-purge";
 import type {FangYaoDb} from "./types";
 import type {
   FangYaoAdmin,
@@ -100,7 +105,11 @@ export async function createFangYaoHandler(
   if (!parsed.success) throw new AppError(FANG_YAO_ERRORS.invalidInput, 400);
   // id 在这里生成（store 保持纯读写）。
   const id = randomShortUUID();
-  return createFangYao(db, id, parsed.data);
+  const created = await createFangYao(db, id, parsed.data);
+  await flushAppCacheKeys(
+    await collectFangBookKeys(db, created.sourceBookLegacyId),
+  );
+  return created;
 }
 
 export async function updateFangYaoHandler(
@@ -114,8 +123,12 @@ export async function updateFangYaoHandler(
   if (Object.keys(parsed.data).length === 0) {
     throw new AppError(FANG_YAO_ERRORS.invalidInput, 400);
   }
+  // 先按方 id 收集（老书的方剂桶），写后补新书的：改挂到另一本书时两边都脏。
+  const keys = await collectFangKeys(db, id);
   const updated = await updateFangYao(db, id, parsed.data);
   if (!updated) throw new AppError(FANG_YAO_ERRORS.notFound, 404);
+  keys.push(...await collectFangBookKeys(db, updated.sourceBookLegacyId));
+  await flushAppCacheKeys(keys);
   return updated;
 }
 
@@ -134,8 +147,11 @@ export async function deleteFangYaoHandler(
   id: string,
 ): Promise<{deleted: true}> {
   if (!id) throw new AppError(FANG_YAO_ERRORS.invalidInput, 400);
+  // 先收集再写：软删后该方从方剂表里消失，键要在行还在时算出来。
+  const keys = await collectFangKeys(db, id);
   const deleted = await softDeleteFangYao(db, id);
   if (!deleted) throw new AppError(FANG_YAO_ERRORS.notFound, 404);
+  await flushAppCacheKeys(keys);
   return {deleted: true};
 }
 
@@ -144,6 +160,8 @@ export async function purgeFangYaoHandler(
   id: string,
 ): Promise<{purged: true}> {
   if (!id) throw new AppError(FANG_YAO_ERRORS.invalidInput, 400);
+  // 物删会连行一起删掉，键必须在删除前收集。
+  const keys = await collectFangKeys(db, id);
   const result = await purgeFangYao(db, id);
   if (!result.purged) {
     if (result.reason === "notDeleted") {
@@ -154,6 +172,7 @@ export async function purgeFangYaoHandler(
     }
     throw new AppError(FANG_YAO_ERRORS.notFound, 404);
   }
+  await flushAppCacheKeys(keys);
   return {purged: true};
 }
 
@@ -175,7 +194,9 @@ export async function createFangYaoBodyHandler(
   const parsed = fangYaoBodyCreateSchema.safeParse(body);
   if (!parsed.success) throw new AppError(FANG_YAO_ERRORS.invalidInput, 400);
   const id = randomShortUUID();
-  return createFangYaoBody(db, id, fangId, parsed.data);
+  const created = await createFangYaoBody(db, id, fangId, parsed.data);
+  await flushAppCacheKeys(await collectFangKeys(db, fangId));
+  return created;
 }
 
 export async function updateFangYaoBodyHandler(
@@ -191,6 +212,7 @@ export async function updateFangYaoBodyHandler(
   }
   const updated = await updateFangYaoBody(db, bodyId, parsed.data);
   if (!updated) throw new AppError(FANG_YAO_ERRORS.notFound, 404);
+  await flushAppCacheKeys(await collectFangKeys(db, updated.fangYaoId));
   return updated;
 }
 
@@ -209,8 +231,12 @@ export async function deleteFangYaoBodyHandler(
   bodyId: string,
 ): Promise<{deleted: true}> {
   if (!bodyId) throw new AppError(FANG_YAO_ERRORS.invalidInput, 400);
+  // 组成行删掉后就找不到所属方，键必须在删除前收集。
+  const existing = await getFangYaoBody(db, bodyId);
+  const keys = existing === null ? [] : await collectFangKeys(db, existing.fangYaoId);
   const deleted = await softDeleteFangYaoBody(db, bodyId);
   if (!deleted) throw new AppError(FANG_YAO_ERRORS.notFound, 404);
+  await flushAppCacheKeys(keys);
   return {deleted: true};
 }
 
@@ -219,6 +245,8 @@ export async function purgeFangYaoBodyHandler(
   bodyId: string,
 ): Promise<{purged: true}> {
   if (!bodyId) throw new AppError(FANG_YAO_ERRORS.invalidInput, 400);
+  const existing = await getFangYaoBody(db, bodyId);
+  const keys = existing === null ? [] : await collectFangKeys(db, existing.fangYaoId);
   const result = await purgeFangYaoBody(db, bodyId);
   if (!result.purged) {
     if (result.reason === "notDeleted") {
@@ -226,5 +254,6 @@ export async function purgeFangYaoBodyHandler(
     }
     throw new AppError(FANG_YAO_ERRORS.notFound, 404);
   }
+  await flushAppCacheKeys(keys);
   return {purged: true};
 }

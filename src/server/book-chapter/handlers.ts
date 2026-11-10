@@ -2,7 +2,9 @@
  * 独立「书本卷章」模块（ADR-0062）的 handler 层。
  *
  * 与 `ming-ci/handlers.ts` 同构：Zod 校验请求体，然后交给 `store.ts`（纯读写）。
- * 无公共 api/v1——模块只给后台用（ADR-0062 决策 9，不进 OpenAPI、不在 exempt 名单）。
+ * 无公共 api/v1（ADR-0062 决策 9，不进 OpenAPI、不在 exempt 名单）；App 的
+ * GetBookChapter / GetChapterContent 直接读这两张表（ADR-0074），写后按
+ * 「该章正文 + 所属书章节表」清共享桶。
  *
  * 严格校验只有一条硬约束：`chapterHeader` / `sectionText` 非空。文本字段
  * **一律不 trim**（ADR-0062 决策 6）——源正文的前导缩进、句号后空格、换行
@@ -11,6 +13,12 @@
 
 import {AppError} from "@/shared/errors";
 import {randomShortUUID} from "@/shared/StringUtils";
+import {appBookChaptersKeys} from "@/server/cache/app-cache-keys";
+import {
+  chapterBodyKeys,
+  collectBookChapterKeys,
+  flushAppCacheKeys,
+} from "@/server/cache/app-write-purge";
 import type {BookChapterDb} from "./types";
 import type {
   BookChapterAdmin,
@@ -94,7 +102,10 @@ export async function createBookChapterHandler(
   if (!parsed.success) throw new AppError(BOOK_CHAPTER_ERRORS.invalidInput, 400);
   // id 在这里生成（store 保持纯读写）。
   const id = randomShortUUID();
-  return createBookChapter(db, id, parsed.data);
+  const created = await createBookChapter(db, id, parsed.data);
+  // 目录里多了一章；这条写也可能让该章正文桶（此刻为空）失效，一并清掉。
+  await flushAppCacheKeys(await collectBookChapterKeys(db, id));
+  return created;
 }
 
 export async function updateBookChapterHandler(
@@ -108,8 +119,14 @@ export async function updateBookChapterHandler(
   if (Object.keys(parsed.data).length === 0) {
     throw new AppError(BOOK_CHAPTER_ERRORS.invalidInput, 400);
   }
+  // 先收集再写：老数据里 `source_book_id` 为空时靠源书号反查所属书，
+  // 那份关联一旦被改写就找不回旧书，旧书的章节桶会漏清。
+  const keys = await collectBookChapterKeys(db, id);
   const updated = await updateBookChapter(db, id, parsed.data);
   if (!updated) throw new AppError(BOOK_CHAPTER_ERRORS.notFound, 404);
+  // 改挂到另一本书：新书的章节桶也要清（键按书拼，改挂后两边都脏）。
+  keys.push(...appBookChaptersKeys(updated.sourceBookId ?? ""));
+  await flushAppCacheKeys(keys);
   return updated;
 }
 
@@ -128,8 +145,11 @@ export async function deleteBookChapterHandler(
   id: string,
 ): Promise<{deleted: true}> {
   if (!id) throw new AppError(BOOK_CHAPTER_ERRORS.invalidInput, 400);
+  // 先收集再写：软删后该章从目录里消失，键必须在行还在时算出来。
+  const keys = await collectBookChapterKeys(db, id);
   const deleted = await softDeleteBookChapter(db, id);
   if (!deleted) throw new AppError(BOOK_CHAPTER_ERRORS.notFound, 404);
+  await flushAppCacheKeys(keys);
   return {deleted: true};
 }
 
@@ -138,6 +158,8 @@ export async function purgeBookChapterHandler(
   id: string,
 ): Promise<{purged: true}> {
   if (!id) throw new AppError(BOOK_CHAPTER_ERRORS.invalidInput, 400);
+  // 物删会连行一起删掉，键必须在删除前收集（之后再反查不到所属书）。
+  const keys = await collectBookChapterKeys(db, id);
   const result = await purgeBookChapter(db, id);
   if (!result.purged) {
     if (result.reason === "notDeleted") {
@@ -148,6 +170,7 @@ export async function purgeBookChapterHandler(
     }
     throw new AppError(BOOK_CHAPTER_ERRORS.notFound, 404);
   }
+  await flushAppCacheKeys(keys);
   return {purged: true};
 }
 
@@ -169,7 +192,10 @@ export async function createBookChapterBodyHandler(
   const parsed = bookChapterBodyCreateSchema.safeParse(body);
   if (!parsed.success) throw new AppError(BOOK_CHAPTER_ERRORS.invalidInput, 400);
   const id = randomShortUUID();
-  return createBookChapterBody(db, id, chapterId, parsed.data);
+  const created = await createBookChapterBody(db, id, chapterId, parsed.data);
+  // 正文写同时让该章正文、中药目录与别名三处陈旧（本草正文进 GetAllZhongYao）。
+  await flushAppCacheKeys(chapterBodyKeys(chapterId));
+  return created;
 }
 
 export async function updateBookChapterBodyHandler(
@@ -185,6 +211,7 @@ export async function updateBookChapterBodyHandler(
   }
   const updated = await updateBookChapterBody(db, bodyId, parsed.data);
   if (!updated) throw new AppError(BOOK_CHAPTER_ERRORS.notFound, 404);
+  await flushAppCacheKeys(chapterBodyKeys(updated.bookChapterId));
   return updated;
 }
 
@@ -203,8 +230,12 @@ export async function deleteBookChapterBodyHandler(
   bodyId: string,
 ): Promise<{deleted: true}> {
   if (!bodyId) throw new AppError(BOOK_CHAPTER_ERRORS.invalidInput, 400);
+  // 正文行删掉后就查不到所属章，键必须在删除前算出来。
+  const existing = await getBookChapterBody(db, bodyId);
+  const keys = existing === null ? [] : chapterBodyKeys(existing.bookChapterId);
   const deleted = await softDeleteBookChapterBody(db, bodyId);
   if (!deleted) throw new AppError(BOOK_CHAPTER_ERRORS.notFound, 404);
+  await flushAppCacheKeys(keys);
   return {deleted: true};
 }
 
@@ -213,6 +244,8 @@ export async function purgeBookChapterBodyHandler(
   bodyId: string,
 ): Promise<{purged: true}> {
   if (!bodyId) throw new AppError(BOOK_CHAPTER_ERRORS.invalidInput, 400);
+  const existing = await getBookChapterBody(db, bodyId);
+  const keys = existing === null ? [] : chapterBodyKeys(existing.bookChapterId);
   const result = await purgeBookChapterBody(db, bodyId);
   if (!result.purged) {
     if (result.reason === "notDeleted") {
@@ -220,5 +253,6 @@ export async function purgeBookChapterBodyHandler(
     }
     throw new AppError(BOOK_CHAPTER_ERRORS.notFound, 404);
   }
+  await flushAppCacheKeys(keys);
   return {purged: true};
 }

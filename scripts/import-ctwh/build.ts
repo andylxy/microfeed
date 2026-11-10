@@ -183,7 +183,9 @@ export function textToHtml(text: string): string {
   if (text.trim() === "") return "";
   // 无损往返（golden 对齐 2026-09-28）：行内容（含行首空格、空行）与行分隔符
   // （\r\n、\r、\n 三种源分隔符混用）都原样保留——分隔符存在 </p> 与 <p> 之间，
-  // 逆变换 rawParagraphText 逐字节还原原文。空行输出 <p></p>。
+  // 逆变换可逐字节还原原文。空行输出 <p></p>。
+  // 注：App 端点已不读 items（ADR-0074），反转函数 `rawParagraphText` 随之删除；
+  // 本脚本产出的 HTML 仍供后台 items 面板展示。
   const parts = text.split(/(\r\n|\r|\n)/); // [line, sep, line, sep, …, line]
   let out = "";
   for (let i = 0; i < parts.length; i += 2) {
@@ -616,8 +618,10 @@ export function buildTargets(
   // netcore GetBookChapter 按源主键（BookInfoId）序返回 —— 这是唯一能同时解释
   // 两类反例的排序：9040000 的「前言」（section=904000203）排第 3（数值序会垫底），
   // 10001 的 section 0..21 按数字序（字符串序会排成 0,1,10,11,…）。设置
-  // `_microfeed.no` = 书内主键排名，作篇章排序键（reads/extCategory/extVolume
-  // 三处 ORDER BY 共用，见 src/server/tcm/ordering.ts；同 fangRankByFangId 先例）。
+  // `_microfeed.no` = 书内主键排名，作篇章排序键（历史：items 时代的
+  // `/api/AppBookRequest/GetBookChapter` 与 extCategory/extVolume 三处 ORDER BY 共用同一条
+  // 常量；App 端点已切到 `book_chapter`（ADR-0074），该常量随 `src/server/tcm/ordering.ts`
+  // 一并退役，`_microfeed.no` 保留给仍读 items 的后台面板）。
   const chapterRankBySource = new Map<string, number>();
   {
     const byBook = new Map<string, DumpRow[]>();

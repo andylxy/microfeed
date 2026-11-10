@@ -183,10 +183,12 @@ describe("App 公共端点服务端缓存", () => {
     ).toBeUndefined();
   });
 
-  it("purgeAppNavCache 只清目录两桶，不碰书章节表（分类写路径）", async () => {
-    // 分类变更（extCategory 的改/删/排序）只动目录的收录与排序，书数据不动，
-    // 所以它的清缓存路径只清 nav-v3 两桶，不能顺手清掉书章节表。若误清章节表，
+  it("purgeAppNavCache 只清目录两桶，不碰书章节表（分组/状态写路径）", async () => {
+    // 分组清单与状态清单的整表写只动目录的分类名 / 顺序 / 分档口径，书数据不动，
+    // 所以那条清缓存路径只清 nav-v3 两桶，不能顺手清掉书章节表。若误清章节表，
     // 下面这条 book-chapters 断言会失败。
+    // （GetNav 已改读 `settings.book_groups` + `book_info`，`extCategory` 不再是
+    //  调用方——ADR-0074。）
     await warmPurgeBuckets();
 
     expect(await peekCache().match(keyOf("/app/nav-v3/public"))).toBeDefined();
