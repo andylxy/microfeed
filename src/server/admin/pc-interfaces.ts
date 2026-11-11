@@ -98,12 +98,6 @@ const C: readonly CatalogEntry[] = [
   ["GET", "/admin/ajax/cloud-usage/token", "content:settings:manage"],
   ["POST", "/admin/ajax/cloud-usage/token", "content:settings:manage"],
   ["DELETE", "/admin/ajax/cloud-usage/token", "content:settings:manage"],
-  // API 密钥（system:api:manage）
-  ["POST", "/admin/ajax/api/keys", "system:api:manage"],
-  ["PATCH", "/admin/ajax/api/keys/[apiKeyId]", "system:api:manage"],
-  ["DELETE", "/admin/ajax/api/keys/[apiKeyId]", "system:api:manage"],
-  ["POST", "/admin/ajax/api/keys/[apiKeyId]/rotate", "system:api:manage"],
-  ["POST", "/admin/ajax/api/settings", "system:api:manage"],
   // 角色与权限树（system:role:manage）
   ["POST", "/admin/ajax/rbac/roles", "system:role:manage"],
   ["POST", "/admin/ajax/rbac/role-name", "system:role:manage"],

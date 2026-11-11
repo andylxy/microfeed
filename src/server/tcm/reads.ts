@@ -400,6 +400,7 @@ export async function getAppBookChapters(
   return withRethrow("getAppBookChapters", async () => {
     if (tier !== "member" && await bookIsMemberOnly(db, bookId)) return [];
     const {results} = await db
+      // d1scan:ignore 单本书目录 ORDER BY chapter_section：TEMP B-TREE 只排该书章节（单书上界 81 行，实测 0.02ms），小表排序不值得为它加索引；结果进 24h 共享缓存。
       .prepare(
         "SELECT bc.id, bc.chapter_section, bc.chapter_header " +
           "FROM book_chapter bc " +
@@ -657,6 +658,7 @@ export async function getAppAllYao(db: D1Database): Promise<AppZhongYao[]> {
 
     // 172 基线（本经+别录）。
     const baseline = await db
+      // d1scan:ignore 全部中药 172 基线全序读（ORDER BY zhong_yao_no）：表仅 172 行，走 zhong_yao_no_unique 索引全扫即最优计划——免表扫+外排、补索引无收益（同 zhong-yao/store.ts 看板）；结果进 24h 共享缓存，实测 1.17ms。
       .prepare(
         "SELECT zhong_yao_name, zhong_yao_text FROM zhong_yao " +
           "WHERE deleted_at IS NULL ORDER BY zhong_yao_no, id",
@@ -762,6 +764,7 @@ export async function getDerivedYaoAliases(
     }
     // 源②：`zhong_yao.zhong_yao_list` 切分，每 token → 正名。
     const zyRows = await db
+      // d1scan:ignore 全部中药别名源②：有意读全表 zhong_yao（172 行）建别名映射，WHERE deleted_at 不收窄、加索引无收益；实测 0.08ms，结果进 24h 别名共享缓存。
       .prepare(
         "SELECT zhong_yao_name, zhong_yao_list FROM zhong_yao WHERE deleted_at IS NULL",
       )
@@ -776,6 +779,7 @@ export async function getDerivedYaoAliases(
     // 顺序不敏感（对 golden 已验证三种排序均 341 全等），这里取 receipt_no 稳定序；
     // 软删的书/章不进别名表——已删内容的别名不该继续出现在 App 的别名索引里。
     const bodyRows = await db
+      // d1scan:ignore 全部中药别名源③ bie_ming：TEMP B-TREE 只排 bie_ming 非空的 930 行（全表 8066），输入受「有别名」天然约束、结果顺序不敏感（对 golden 已验证三种排序均 341 全等），实测 5.84ms；结果进 24h 共享缓存。
       .prepare(
         "SELECT bie_ming FROM book_chapter_body b " +
           "JOIN book_chapter bc ON bc.id = b.book_chapter_id " +

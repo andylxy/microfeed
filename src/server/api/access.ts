@@ -1,7 +1,4 @@
-import {
-  lookupApiKeyBySecret,
-  readApiAccessSettings,
-} from "./api-keys";
+import {readApiAccessSettings} from "./api-keys";
 import {builtInAdminAuthEnabled} from "@/shared/AdminAuth";
 import {
   API_BASE_PATH,
@@ -382,25 +379,7 @@ export async function decideLegacyApiRequest(
   const requiredScope = ["GET", "HEAD"].includes(request.method.toUpperCase())
     ? OAUTH_SCOPES.READ
     : OAUTH_SCOPES.WRITE;
-  // 单次查表同时给出 scopes 与 id：scope 判定与审计归属共用（原实现各查一次）。
-  const keyRow = await lookupApiKeyBySecret(database, apiKey);
-  if (keyRow) {
-    const owner = await database.prepare(
-      "SELECT user_id AS userId FROM ext_api_key_owners " +
-        "WHERE api_key_id = ? LIMIT 1",
-    ).bind(keyRow.id).first<{userId: string}>();
-    return {
-      decision: keyRow.scopes.has(requiredScope)
-        ? "allow-integration"
-        : "insufficient-scope",
-      attribution: {
-        apiKeyId: keyRow.id,
-        credentialId: null,
-        userId: owner?.userId ?? `apikey:${keyRow.id}`,
-        permissionCode: null,
-      },
-    };
-  }
+  // API Key 直连通道已下线（ADR-0075）：凭证只剩 OAuth access token 一种。
   if (!builtInAdminAuthEnabled(adminAuthMode)) {
     return {decision: "unauthorized", attribution: null};
   }
@@ -421,8 +400,10 @@ export async function decideLegacyApiRequest(
 // ---------------------------------------------------------------------------
 
 export interface ApiAttribution {
-  /** `api_keys.id` of a signed call. Always `null` since the signed-call path
-   *  was removed (ADR-0008); kept so the access-log column stays populated. */
+  /** `api_keys.id` of a signed call. Always `null`: the signed-call path was
+   *  removed (ADR-0008) and the API Key direct channel retired (ADR-0075), so
+   *  no decision attributes to a key any more. Kept so the access-log column
+   *  stays populated. */
   apiKeyId: string | null;
   /** `ext_login_credentials.id` behind a bearer call; `null` elsewhere. */
   credentialId?: string | null;
@@ -433,10 +414,11 @@ export interface ApiAttribution {
 }
 
 /**
- * Best-effort, non-blocking audit row linking a call to whoever made it: the API
- * key behind a signed call, or the login credential behind a sessionless bearer.
- * Both the allow and the deny paths write one, so denied calls are auditable
- * too. Swallows errors so logging never fails a request.
+ * Best-effort, non-blocking audit row linking a call to whoever made it: the
+ * login credential behind a sessionless bearer (the API Key channel is retired,
+ * ADR-0075, so `attribution.apiKeyId` is always null). Both the allow and the
+ * deny paths write one, so denied calls are auditable too. Swallows errors so
+ * logging never fails a request.
  */
 export async function writeApiAccessLog(
   database: D1Database,

@@ -181,7 +181,6 @@ describe("generated API reference", () => {
     expect(API_LLMS_FULL_TEXT).toContain("name: next_cursor");
     expect(API_LLMS_FULL_TEXT).toContain("UploadResponse:");
     expect(API_LLMS_FULL_TEXT).toContain("RSS enclosure");
-    expect(API_LLMS_FULL_TEXT).toContain("JSON Feed attachments[0]");
   });
 
   it("documents only current routes and Bearer authentication", () => {
@@ -309,7 +308,6 @@ describe("generated API reference", () => {
     const specification = JSON.stringify(OPENAPI_DOCUMENT);
     expect(specification).toContain("{{current_year}}");
     expect(specification).toContain("current UTC year");
-    expect(specification).toContain("Rendered channel copyright");
   });
 
   it("translates the explorer copy without touching the published spec", () => {

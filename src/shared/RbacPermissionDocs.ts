@@ -208,15 +208,14 @@ export const RBAC_PERMISSION_DOCS: Readonly<Record<string, RbacPermissionDoc>> =
   },
   "system:api:manage": {
     summary:
-      "后台 API 区管理：接口清单、API 设置、API Key、认证配置。它只决定能否进入 API 区；具体接口能读写什么仍由 content:*:* 决定。",
+      "进入后台 API 区（现仅存 API 浏览器文档页，ADR-0075 已下线 API Key 直连通道与 API 设置页）。它只决定能否进入 API 区；具体接口能读写什么仍由 content:*:* 决定。",
     gates: [
-      "页面 /api、/api/settings、/api/explorer、/api/auth",
-      "接口 /ajax/api/settings — API 设置",
-      "接口 /ajax/api/keys、/ajax/api/keys/{apiKeyId}、/ajax/api/keys/{apiKeyId}/rotate — API Key 管理与轮换",
+      "页面 /api/explorer",
     ],
     caveats: [
       "不默认授予 editor。",
       "它是 API 区的入口码；接口级读写仍由各域的 content:*:* 决定（ADR-0009）。",
+      "API Key 直连通道与 API 设置页已下线（ADR-0075），本码现仅守卫 explorer 文档页。",
     ],
   },
 

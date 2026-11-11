@@ -5,31 +5,15 @@ import {adminUrl} from "./AdminPath";
  *
  * `icon` 取值必须同时登记在 `MenuIconNames.ts` 与 `AdminMenuItemLink` 的
  * MENU_ICONS（两边由测试守住一一对应）；`nameKey` 走 i18n，不再用硬编码英文名。
+ *
+ * API 概览 / auth / settings 三页已随 ADR-0075 下线，仅存 explorer 文档页。
  */
 export const ADMIN_API_PAGES = [
-  {
-    icon: "blocks",
-    id: "overview",
-    nameKey: "api.overview",
-    path: "api",
-  },
-  {
-    icon: "key-round",
-    id: "authentication",
-    nameKey: "api.authentication",
-    path: "api/auth",
-  },
   {
     icon: "code-2",
     id: "explorer",
     nameKey: "api.explorer",
     path: "api/explorer",
-  },
-  {
-    icon: "settings",
-    id: "settings",
-    nameKey: "api.settings",
-    path: "api/settings",
   },
 ] as const;
 

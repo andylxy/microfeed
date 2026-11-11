@@ -423,10 +423,8 @@ export const ADMIN_URLS = {
   editSiteFile: (id: string) =>
     adminUrl(`site-files/${id}`, browserAdminPath()),
   settings: () => adminUrl("settings", browserAdminPath()),
-  api: () => adminUrl("api", browserAdminPath()),
-  apiAuthentication: () => adminUrl("api/auth", browserAdminPath()),
+  // ADR-0075：api / api/auth / api/settings 三页已下线，仅存 api/explorer。
   apiExplorer: () => adminUrl("api/explorer", browserAdminPath()),
-  apiSettings: () => adminUrl("api/settings", browserAdminPath()),
   codeEditorSettings: () =>
     adminUrl("settings/code-editor", browserAdminPath()),
   themesSettings: () =>
@@ -618,12 +616,6 @@ export const ADMIN_URLS = {
   ajaxResetSiteFile: (id: string) =>
     adminUrl(`ajax/site-files/${id}/reset`, browserAdminPath()),
   ajaxR2Ops: () => adminUrl("ajax/r2-ops", browserAdminPath()),
-  ajaxApiSettings: () => adminUrl("ajax/api/settings", browserAdminPath()),
-  ajaxApiKeys: () => adminUrl("ajax/api/keys", browserAdminPath()),
-  ajaxApiKey: (id: string) =>
-    adminUrl(`ajax/api/keys/${id}`, browserAdminPath()),
-  ajaxRotateApiKey: (id: string) =>
-    adminUrl(`ajax/api/keys/${id}/rotate`, browserAdminPath()),
   ajaxThemes: () => adminUrl("ajax/themes", browserAdminPath()),
   ajaxTheme: (id: string) =>
     adminUrl(`ajax/themes/${id}`, browserAdminPath()),

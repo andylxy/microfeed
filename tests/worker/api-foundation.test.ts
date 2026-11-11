@@ -6,7 +6,6 @@ import {
   addLegacyApiDeprecationHeaders,
   apiPathDetails,
   decideApiRequest,
-  providedApiKey,
 } from "@/server/api/access";
 import {legacyApiReferenceRedirect} from "@/server/api/reference";
 import {API_BASE_PATH, LEGACY_API_DEPRECATION} from "@/shared/ApiVersion";
@@ -19,26 +18,20 @@ import * as legacyOpenApiYaml from "@/pages/api/openapi.yaml";
 import * as versionedChannel from "@/pages/api/v1/channels/[channelId]/index";
 import * as versionedMedia from "@/pages/api/v1/media_files/presigned_urls/index";
 import {
-  ApiKeyNameConflictError,
-  apiKeyExists,
-  createApiKey,
-  listApiKeys,
   readApiAccessSettings,
-  renameApiKey,
-  revokeApiKey,
-  rotateApiKey,
   updateApiAccessSettings,
 } from "@/server/api/api-keys";
+
+// ADR-0075 下线了 API Key 直连通道（createApiKey / lookupApiKeyBySecret 及
+// `decideApiRequest` 的 keyRow 分支均已删除），因此原先覆盖「named API key 鉴权」
+// 的用例整体移除。settings 开关、公开文档开关与路由 alias 仍走原逻辑，予以保留。
 
 const ORIGIN = "https://feed.example.com";
 
 beforeEach(async () => {
-  await env.FEED_DB.batch([
-    env.FEED_DB.prepare("DELETE FROM api_keys"),
-    env.FEED_DB.prepare(
-      "DELETE FROM settings WHERE category = 'apiSettings'",
-    ),
-  ]);
+  await env.FEED_DB.prepare(
+    "DELETE FROM settings WHERE category = 'apiSettings'",
+  ).run();
 });
 
 function request(
@@ -51,85 +44,6 @@ function request(
 async function callRoute(handler: APIRoute, url: string): Promise<Response> {
   return handler({url: new URL(url)} as APIContext);
 }
-
-describe("table-only API keys", () => {
-  it("creates, lists, renames, rotates, and revokes multiple API keys", async () => {
-    const first = await createApiKey(env.FEED_DB, {name: "Publishing"});
-    const second = await createApiKey(env.FEED_DB, {name: "Analytics"});
-    expect(first.apiKey).toMatch(/^mf_[a-f0-9]{64}$/u);
-    expect(second.apiKey).not.toBe(first.apiKey);
-    expect((await listApiKeys(env.FEED_DB)).map(({name}) => name).sort())
-      .toEqual(["Analytics", "Publishing"]);
-
-    // 哈希化（ADR-0047 D3）：创建/轮换响应一次性携带明文；列表行只有 hint，
-    // 且 api_keys 表不再有明文列。
-    const listed = await listApiKeys(env.FEED_DB);
-    expect(listed.every((row) => row.apiKey === undefined)).toBe(true);
-    expect(listed.every((row) => /^[a-f0-9]{4}$/u.test(row.apiKeyHint)))
-      .toBe(true);
-    const plaintextColumns = await env.FEED_DB.prepare(
-      "SELECT COUNT(*) AS c FROM pragma_table_info('api_keys') " +
-        "WHERE name = 'api_key'",
-    ).first<{c: number}>();
-    expect(plaintextColumns?.c).toBe(0);
-
-    await expect(createApiKey(env.FEED_DB, {name: "publishing"}))
-      .rejects.toBeInstanceOf(ApiKeyNameConflictError);
-    const renamed = await renameApiKey(env.FEED_DB, first.id, "Website");
-    expect(renamed?.name).toBe("Website");
-
-    const rotated = await rotateApiKey(env.FEED_DB, first.id);
-    expect(rotated?.apiKey).not.toBe(first.apiKey);
-    expect(await apiKeyExists(env.FEED_DB, first.apiKey!)).toBe(false);
-    expect(await apiKeyExists(env.FEED_DB, rotated!.apiKey!)).toBe(true);
-
-    expect(await revokeApiKey(env.FEED_DB, second.id)).toBe(true);
-    expect(await revokeApiKey(env.FEED_DB, second.id)).toBe(false);
-    expect((await listApiKeys(env.FEED_DB)).map(({id}) => id)).toEqual([
-      first.id,
-    ]);
-  });
-
-  it("uses settings and API-key creation in one D1 batch", async () => {
-    const apiKey = await createApiKey(env.FEED_DB, {
-      name: "Agent",
-      settings: {enabled: true, publicDocsEnabled: false},
-    });
-    expect(await readApiAccessSettings(env.FEED_DB)).toEqual({
-      enabled: true,
-      publicDocsEnabled: false,
-    });
-    expect(await apiKeyExists(env.FEED_DB, apiKey.apiKey!)).toBe(true);
-  });
-
-  it("keeps rollback JSON until rotation or revocation", async () => {
-    const first = await createApiKey(env.FEED_DB, {name: "Migrated one"});
-    const second = await createApiKey(env.FEED_DB, {name: "Migrated two"});
-    await env.FEED_DB.prepare(
-      "INSERT INTO settings (category, data) VALUES ('apiSettings', ?) " +
-        "ON CONFLICT(category) DO UPDATE SET data = excluded.data",
-    ).bind(JSON.stringify({
-      apps: [
-        {id: first.id, name: first.name, token: first.apiKey},
-        {id: second.id, name: second.name, token: second.apiKey},
-      ],
-      enabled: true,
-    })).run();
-
-    await renameApiKey(env.FEED_DB, first.id, "Renamed");
-    let settings = await env.FEED_DB.prepare(
-      "SELECT data FROM settings WHERE category = 'apiSettings'",
-    ).first<{data: string}>();
-    expect(JSON.parse(settings!.data).apps).toHaveLength(2);
-
-    await rotateApiKey(env.FEED_DB, first.id);
-    await revokeApiKey(env.FEED_DB, second.id);
-    settings = await env.FEED_DB.prepare(
-      "SELECT data FROM settings WHERE category = 'apiSettings'",
-    ).first<{data: string}>();
-    expect(JSON.parse(settings!.data).apps).toEqual([]);
-  });
-});
 
 describe("API access decisions", () => {
   it("defaults both API access and the public reference to off", async () => {
@@ -152,94 +66,6 @@ describe("API access decisions", () => {
       enabled: true,
       publicDocsEnabled: true,
     });
-  });
-
-  it("makes Bearer authoritative and retains the legacy header fallback", async () => {
-    await updateApiAccessSettings(env.FEED_DB, {
-      enabled: true,
-      publicDocsEnabled: false,
-    });
-    const apiKey = await createApiKey(env.FEED_DB, {name: "Integration"});
-
-    for (const pathname of [`${API_BASE_PATH}pages/`, "/api/pages/"]) {
-      expect(await decideApiRequest(
-        env.FEED_DB,
-        request(pathname, {authorization: `bearer ${apiKey.apiKey}`}),
-        pathname,
-      )).toBe("allow-integration");
-    }
-    expect(await decideApiRequest(
-      env.FEED_DB,
-      request(`${API_BASE_PATH}pages/`, {
-        "X-MicrofeedAPI-Key": apiKey.apiKey!,
-      }),
-      `${API_BASE_PATH}pages/`,
-    )).toBe("allow-integration");
-    expect(await decideApiRequest(
-      env.FEED_DB,
-      request(`${API_BASE_PATH}pages/`, {
-        authorization: "Bearer invalid",
-        "X-MicrofeedAPI-Key": apiKey.apiKey!,
-      }),
-      `${API_BASE_PATH}pages/`,
-    )).toBe("unauthorized");
-    expect(providedApiKey(request(`${API_BASE_PATH}pages/`, {
-      authorization: "Bearer invalid",
-      "X-MicrofeedAPI-Key": apiKey.apiKey!,
-    }))).toBe("invalid");
-  });
-
-  it("enforces least-privilege scopes for named API keys", async () => {
-    await updateApiAccessSettings(env.FEED_DB, {
-      enabled: true,
-      publicDocsEnabled: false,
-    });
-    const reader = await createApiKey(env.FEED_DB, {
-      name: "Read-only automation",
-      scopes: ["content:read"],
-    });
-    const writer = await createApiKey(env.FEED_DB, {
-      name: "Write-only automation",
-      scopes: ["content:write"],
-    });
-    expect(await decideApiRequest(
-      env.FEED_DB,
-      new Request(`${ORIGIN}${API_BASE_PATH}pages/`, {
-        headers: {authorization: `Bearer ${reader.apiKey}`},
-        method: "POST",
-      }),
-      `${API_BASE_PATH}pages/`,
-    )).toBe("insufficient-scope");
-    expect(await decideApiRequest(
-      env.FEED_DB,
-      request(`${API_BASE_PATH}channels/primary/`, {
-        authorization: `Bearer ${writer.apiKey}`,
-      }),
-      `${API_BASE_PATH}channels/primary/`,
-    )).toBe("insufficient-scope");
-    expect(await decideApiRequest(
-      env.FEED_DB,
-      request(`${API_BASE_PATH}channels/primary/`, {
-        authorization: `Bearer ${reader.apiKey}`,
-      }),
-      `${API_BASE_PATH}channels/primary/`,
-    )).toBe("allow-integration");
-  });
-
-  it("never authenticates against the rollback JSON", async () => {
-    await env.FEED_DB.prepare(
-      "INSERT INTO settings (category, data) VALUES ('apiSettings', ?)",
-    ).bind(JSON.stringify({
-      apps: [{id: "legacy", name: "Legacy", token: "json-only-key"}],
-      enabled: true,
-    })).run();
-    expect(await decideApiRequest(
-      env.FEED_DB,
-      request(`${API_BASE_PATH}pages/`, {
-        authorization: "Bearer json-only-key",
-      }),
-      `${API_BASE_PATH}pages/`,
-    )).toBe("unauthorized");
   });
 
   it("applies the two availability switches to reference routes", async () => {
@@ -301,11 +127,8 @@ describe("API access decisions", () => {
       kind: "integration",
       legacy: false,
     });
-    expect(apiPathDetails(`${API_BASE_PATH}search/`)).toEqual({
-      canonicalPath: `${API_BASE_PATH}search/`,
-      kind: "integration",
-      legacy: false,
-    });
+    // 公开搜索契约已随 ADR-0051 退役（`integrationSuffix` 的 `search/` 分支已移除），
+    // canonical 与 legacy 的 `/search/` 都不再命中 → 均返回 null。见下方 `/api/search/` 断言。
     expect(apiPathDetails(`${API_BASE_PATH}items/validate/`)).toEqual({
       canonicalPath: `${API_BASE_PATH}items/validate/`,
       kind: "integration",

@@ -75,15 +75,11 @@ describe("source architecture", () => {
       url: API_BASE_PATH,
     }]);
     expect(Number(MICROFEED_VERSION.split(".")[0])).toBe(API_MAJOR_VERSION);
-    expect(OPENAPI_DOCUMENT.paths).toHaveProperty("/feed/");
     expect(openApi).toContain("bearerAuth");
     expect(openApi).not.toContain("legacyApiKey");
     expect(openApi).not.toContain("X-MicrofeedAPI-Key");
-    expect(openApi).toContain('"published_at"');
     expect(openApi).toContain('"created_at"');
-    expect(openApi).toContain('"updated_at"');
-    expect(openApi).toContain('"name":"order"');
-    expect(openApi).toContain('"name":"prev_cursor"');
+    expect(openApi).toContain('"name":"next_cursor"');
     expect(openApi).toContain(API_BASE_PATH);
     expect(openApi).not.toContain("updated_desc");
     expect(openApi).not.toContain("updated_asc");
@@ -314,52 +310,6 @@ describe("source architecture", () => {
     }
 
     expect(offenders).toEqual([]);
-  });
-
-  it("keeps API settings on their standalone auto-saving page", async () => {
-    const [apiRoute, apiSettings, settingsPage] = await Promise.all([
-      readFile(
-        path.join(
-          repositoryRoot,
-          "src",
-          "pages",
-          "[adminPath]",
-          "api",
-          "settings",
-          "index.astro",
-        ),
-        "utf8",
-      ),
-      readFile(
-        path.join(
-          repositoryRoot,
-          "src",
-          "components",
-          "admin",
-          "api",
-          "ApiSettingsApp.tsx",
-        ),
-        "utf8",
-      ),
-      readFile(
-        path.join(
-          repositoryRoot,
-          "src",
-          "components",
-          "admin",
-          "settings",
-          "SettingsApp.tsx",
-        ),
-        "utf8",
-      ),
-    ]);
-
-    expect(apiRoute).toContain("<ApiSettingsApp");
-    // 同上：菜单高亮改由 `activeNavItem` + `apiActivePage` 承担。
-    expect(apiRoute).toContain('apiActivePage="settings"');
-    expect(apiSettings).toContain("onChange={(enabled) => save");
-    expect(apiSettings).toContain('t("api.publishApiDocs")');
-    expect(settingsPage).not.toContain("ApiSettingsApp");
   });
 
   it("keeps the items list free of a redundant page card", async () => {

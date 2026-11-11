@@ -22,10 +22,8 @@ import {PERMISSION_CODES, type PermissionCode} from "./Constants";
 export const ADMIN_PAGE_GUARDS: Readonly<Record<string, PermissionCode>> = {
   announcements: PERMISSION_CODES.SYSTEM_ANNOUNCEMENT_READ,
   "annotation-markers": PERMISSION_CODES.CONTENT_ANNOTATION_MARKERS_MANAGE,
-  api: PERMISSION_CODES.SYSTEM_API_MANAGE,
-  "api/auth": PERMISSION_CODES.SYSTEM_API_MANAGE,
+  // `api` / `api/auth` / `api/settings` 三页已随 ADR-0075 下线，仅存 explorer。
   "api/explorer": PERMISSION_CODES.SYSTEM_API_MANAGE,
-  "api/settings": PERMISSION_CODES.SYSTEM_API_MANAGE,
   "app-about": PERMISSION_CODES.SYSTEM_APP_ABOUT_READ,
   "app-versions": PERMISSION_CODES.SYSTEM_APP_VERSION_READ,
   audit: PERMISSION_CODES.CONTENT_AUDIT_READ,

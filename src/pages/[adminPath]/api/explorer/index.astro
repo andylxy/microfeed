@@ -4,8 +4,7 @@ import {env} from "cloudflare:workers";
 import AdminPageFallback from "@/components/admin/AdminPageFallback.astro";
 import ApiExplorerApp from "@/components/admin/api/ApiExplorerApp";
 import AdminShell from "@/layouts/AdminShell.astro";
-import {listApiKeys, readApiAccessSettings} from "@/server/api/api-keys";
-import {adminUrl, normalizeAdminPath} from "@/shared/AdminPath";
+import {readApiAccessSettings} from "@/server/api/api-keys";
 import {ADMIN_MENU_CODES, PERMISSION_CODES} from "@/shared/Constants";
 import {localizedOpenApiDocument} from "@/shared/OpenApiDocument";
 import {adminLanguageFromRequest} from "@/shared/AdminLanguage";
@@ -22,11 +21,7 @@ const denied = requirePagePermission(Astro.locals, PERMISSION_CODES.SYSTEM_API_M
 if (denied) {
   return denied;
 }
-const [initialApiKeys, settings] = await Promise.all([
-  listApiKeys(env.FEED_DB),
-  readApiAccessSettings(env.FEED_DB),
-]);
-const adminPath = normalizeAdminPath(env.MICROFEED_ADMIN_PATH);
+const settings = await readApiAccessSettings(env.FEED_DB);
 
 // The published spec (`/openapi.json`, `/openapi.yaml`) stays English: it is a
 // machine-readable contract consumed by clients and agents. Only the admin
@@ -45,12 +40,9 @@ const explorerDocument = localizedOpenApiDocument(adminLanguage);
 >
   <ApiExplorerApp
     client:only="react"
-    authenticationUrl={adminUrl("api/auth", adminPath)}
     document={explorerDocument as unknown as Record<string, unknown>}
-    {initialApiKeys}
     origin={Astro.url.origin}
     {settings}
-    settingsUrl={adminUrl("api/settings", adminPath)}
   >
     <AdminPageFallback slot="fallback" kind="settings" />
   </ApiExplorerApp>

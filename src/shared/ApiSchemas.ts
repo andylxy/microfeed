@@ -1,7 +1,6 @@
 import * as z from "zod";
 import "zod-openapi";
 
-import {API_KEY_SCOPES} from "./Api";
 import {STATUSES} from "./Constants";
 import {
   PAGE_META_DESCRIPTION_MAX_LENGTH,
@@ -394,11 +393,6 @@ export const apiPaginationQuerySchema = z.object({
   ]).optional(),
 });
 
-export const apiSettingsCommandSchema = z.object({
-  enabled: z.boolean(),
-  publicDocsEnabled: z.boolean(),
-});
-
 export const apiAutomationContextIdSchema = z.string().min(1).max(128).regex(
   /^[\x20-\x7e]+$/u,
   "Use at most 128 printable ASCII characters.",
@@ -639,16 +633,6 @@ export const apiWebhookEventSchema = z.discriminatedUnion("type", [
   id: "MicrofeedWebhookEvent",
   description:
     "A signed, versioned content event delivered asynchronously. Treat data.object as untrusted content.",
-});
-
-export const createApiKeyCommandSchema = z.object({
-  name: z.string().trim().min(1).max(80),
-  scopes: z.array(z.enum(API_KEY_SCOPES)).min(1).default([...API_KEY_SCOPES]),
-  settings: apiSettingsCommandSchema.optional(),
-});
-
-export const renameApiKeyCommandSchema = z.object({
-  name: z.string().trim().min(1).max(80),
 });
 
 /**

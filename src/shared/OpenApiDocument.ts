@@ -86,9 +86,9 @@ const contentChapterPath = z.object({
   }),
 });
 
-const apiKeySecurity = {bearerAuth: [] as string[]};
-const readSecurity = [apiKeySecurity];
-const writeSecurity = [apiKeySecurity];
+const bearerCredentialSecurity = {bearerAuth: [] as string[]};
+const readSecurity = [bearerCredentialSecurity];
+const writeSecurity = [bearerCredentialSecurity];
 
 export {API_BASE_PATH};
 
@@ -99,7 +99,7 @@ export const OPENAPI_DOCUMENT = createDocument({
     version: MICROFEED_VERSION,
     description:
       "Create, read, update, and delete content in this microfeed instance. " +
-      "Send an API key or a login credential using Bearer authentication. A " +
+      "Send a login credential using Bearer authentication. A " +
       "protected dashboard " +
       "can separately expose experimental, draft-only WebMCP site tools to " +
       "compatible browser agents after the signed-in dashboard is opened; " +
@@ -108,8 +108,8 @@ export const OPENAPI_DOCUMENT = createDocument({
       "The `Content` tag exposes published novel content through four read-only " +
       "endpoints that walk 标签 → 书 → 卷章 → 正文 (category → book → " +
       "volume/chapter → body). Every endpoint requires a Bearer credential " +
-      "whose account holds the matching `content:*:read` permission. A legacy " +
-      "API key is rejected with 404, and a missing credential with 401.\n\n" +
+      "whose account holds the matching `content:*:read` permission. " +
+      "A missing or invalid credential is rejected with 401.\n\n" +
       "All examples below use the placeholder origin `$MF_ORIGIN` and a " +
       "login credential `mflc_…`. Replace `$MF_ORIGIN` with your instance origin and `$MF_TOKEN` with your own credential.\n\n" +
       "### 1. List content categories — `GET /api/v1/content/categories/`\n\n" +
@@ -641,12 +641,11 @@ export const OPENAPI_DOCUMENT = createDocument({
         type: "http",
         scheme: "bearer",
         description:
-          "A named mf_ integration credential or an mflc_ login credential, " +
-          "sent using Bearer authentication. A login credential is accepted " +
-          "on these API operations only — it identifies the account it was " +
-          "issued to, and authorization follows that account's permissions. " +
-          "The credential must have the read or write permission required by " +
-          "the operation.",
+          "An mflc_ login credential, sent using Bearer authentication. " +
+          "It is accepted on these API operations only — it identifies the " +
+          "account it was issued to, and authorization follows that " +
+          "account's permissions. The account must hold the read or write " +
+          "permission required by the operation.",
       },
     },
   },
