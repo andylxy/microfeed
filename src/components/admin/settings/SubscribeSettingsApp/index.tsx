@@ -1,7 +1,6 @@
 import React from 'react';
 import clsx from "clsx";
 import SettingsBase from "../SettingsBase";
-import {PUBLIC_URLS, randomShortUUID} from "@/shared/StringUtils";
 import {
   CirclePlusIcon,
   GripVerticalIcon,
@@ -10,7 +9,7 @@ import {
 import AdminInput from "@/components/admin/shared/AdminInput";
 import AdminSwitch from "@/components/admin/shared/AdminSwitch";
 import ExternalLink from "@/components/admin/shared/ExternalLink";
-import {PREDEFINED_SUBSCRIBE_METHODS, SETTINGS_CATEGORIES} from '@/shared/Constants';
+import {SETTINGS_CATEGORIES} from '@/shared/Constants';
 import NewSubscribeDialog from "./components/NewSubscribeDialog";
 import AdminHelpLabel from "@/components/admin/shared/AdminHelpLabel";
 import {
@@ -22,10 +21,7 @@ import i18n from "@/client/i18n";
 
 function initMethodsDict() {
   return {
-    methods: [
-      {...PREDEFINED_SUBSCRIBE_METHODS.rss, id: randomShortUUID(), editable: false, enabled: true},
-      {...PREDEFINED_SUBSCRIBE_METHODS.json, id: randomShortUUID(), editable: false, enabled: true},
-    ],
+    methods: [],
   };
 }
 
@@ -83,10 +79,7 @@ function MethodRow({
 }: any) {
   const t = i18n.t.bind(i18n);
   const { id, name, type, editable, enabled, image, deleted } = method;
-  let { url } = method;
-  if (!url && !editable) {
-    // rss/json feed 端点已移除，不再自动填充 URL
-  }
+  const { url } = method;
 
   return (<div
     className={clsx(

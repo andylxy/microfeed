@@ -16,8 +16,6 @@ export function AdminSideQuickLinks({AdditionalLinksDiv}: any) {
       {AdditionalLinksDiv}
       <div className="flex flex-wrap gap-y-2">
         <SideQuickLink url={PUBLIC_URLS.webFeed()} text={t("shared.feedWeb")}/>
-        <SideQuickLink url={PUBLIC_URLS.jsonFeed()} text={t("shared.feedJson")}/>
-        <SideQuickLink url={PUBLIC_URLS.rssFeed()} text={t("shared.feedRss")}/>
       </div>
     </div>
   </div>);

@@ -1,7 +1,7 @@
 import {useTranslation} from "@/client/i18n";
 import i18n from "@/client/i18n";
 import {useId} from "react";
-import {BracesIcon, GlobeIcon, RssIcon} from "lucide-react";
+import {GlobeIcon} from "lucide-react";
 
 import type {AdminPublicLinks} from "@/components/admin/admin-shell-types";
 import {cn} from "@/lib/utils";
@@ -26,34 +26,6 @@ export function publicAccessItems(links: AdminPublicLinks) {
         </div>
         <div>
           {i18n.t("shared.webDetailAccessPrefix")}<a href={ADMIN_URLS.settings()}>{i18n.t("shared.linkAccessControl")}</a>.
-        </div>
-      </div>),
-    },
-    {
-      icon: RssIcon,
-      label: i18n.t("shared.feedRss"),
-      url: links.rss,
-      summary: i18n.t("shared.rssFeedSummary"),
-      details: (<div className="grid grid-cols-1 gap-4 py-2">
-        <div>
-          {i18n.t("shared.rssDetailSpecPrefix")}<a href="https://help.apple.com/itc/podcasts_connect/#/itcb54353390">{i18n.t("shared.applePodcastsSpec")}</a>.
-        </div>
-        <div>
-          {i18n.t("shared.rssDetailDisablePrefix")}<a href={ADMIN_URLS.settings()}>{i18n.t("shared.linkSubscribeMethods")}</a>.
-        </div>
-      </div>),
-    },
-    {
-      icon: BracesIcon,
-      label: i18n.t("shared.feedJson"),
-      url: links.json,
-      summary: i18n.t("shared.jsonFeedSummary"),
-      details: (<div className="grid grid-cols-1 gap-4 py-2">
-        <div>
-          {i18n.t("shared.jsonDetailSpecPrefix")}<a href="https://www.jsonfeed.org/">{i18n.t("shared.jsonfeedOrg")}</a>{i18n.t("shared.jsonDetailSpecMid")}<a href={ADMIN_URLS.apiExplorer()}>{i18n.t("shared.apiExplorer")}</a>.
-        </div>
-        <div>
-          {i18n.t("shared.jsonDetailDisablePrefix")}<a href={ADMIN_URLS.settings()}>{i18n.t("shared.linkSubscribeMethods")}</a>.
         </div>
       </div>),
     },

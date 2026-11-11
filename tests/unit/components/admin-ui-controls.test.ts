@@ -95,18 +95,14 @@ describe("admin UI controls", () => {
     expect(output).toContain("font-size:14.4px");
   });
 
-  it("orders and labels the public access feeds", () => {
+  it("renders the web feed as the only public access entry", () => {
     const links = {
-      json: "https://feed.example.com/json/",
-      rss: "https://feed.example.com/rss/",
       website: "https://feed.example.com/",
     };
     const items = publicAccessItems(links);
 
     expect(items.map(({label, url}) => ({label, url}))).toEqual([
       {label: "web feed", url: "https://feed.example.com/"},
-      {label: "rss feed", url: "https://feed.example.com/rss/"},
-      {label: "json feed", url: "https://feed.example.com/json/"},
     ]);
 
     const output = renderToStaticMarkup(
@@ -114,11 +110,9 @@ describe("admin UI controls", () => {
     );
     expect(output).toContain(">Public access</h2>");
     expect(output).toContain("lucide-globe");
-    expect(output).toContain("lucide-rss");
-    expect(output).toContain("lucide-braces");
     expect(output).toContain('aria-label="web feed address controls"');
-    expect(output).toContain('aria-label="rss feed address controls"');
-    expect(output).toContain('aria-label="json feed address controls"');
+    expect(output).not.toContain("lucide-rss");
+    expect(output).not.toContain("lucide-braces");
   });
 
   it("renders a disabled URL input with copy and open controls", () => {

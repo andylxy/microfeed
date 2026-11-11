@@ -43,8 +43,6 @@ function sidebarData(): AdminSidebarData {
       url: "/admin/items/new/",
     },
     publicLinks: {
-      json: "https://feed.example.com/json/",
-      rss: "https://feed.example.com/rss/",
       website: "https://feed.example.com/",
     },
   };

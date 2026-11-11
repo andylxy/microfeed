@@ -14,8 +14,6 @@ export interface AdminChannelSummary {
 }
 
 export interface AdminPublicLinks {
-  json: string;
-  rss: string;
   website: string;
 }
 
