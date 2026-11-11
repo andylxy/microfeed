@@ -54,7 +54,6 @@ import {
   changedWebhookFields,
   contentMutationWebhookCommit,
   singleWebhookEventCommit,
-  webhookItemObject,
 } from "@/server/webhooks/emission";
 import {webhookChannelSnapshot} from "@/shared/WebhookExamples";
 

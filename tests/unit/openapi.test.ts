@@ -191,10 +191,6 @@ describe("generated API reference", () => {
       "/content/categories/{categoryId}/books/",
       "/content/books/{bookId}/chapters/",
       "/content/chapters/{chapterId}/",
-      "/feed/",
-      "/items/",
-      "/items/validate/",
-      "/items/{itemId}/",
       "/pages/",
       "/pages/validate/",
       "/pages/{pageId}/",
@@ -257,21 +253,8 @@ describe("generated API reference", () => {
     }).success).toBe(true);
   });
 
-  it("documents safe validation and idempotent item creation", () => {
-    const specification = JSON.stringify(OPENAPI_DOCUMENT);
-    expect(specification).toContain("Idempotency-Key");
-    expect(specification).toContain("Idempotency-Replayed");
-    expect(specification).toContain("/items/validate/");
-    expect(specification).toContain("ItemValidationResponse");
-    expect(OPENAPI_DOCUMENT.paths?.["/items/"]?.post?.responses)
-      .toHaveProperty("409");
-  });
-
   it("accepts automation context on every persistent mutating operation", () => {
     const operations = [
-      ["/items/", "post"],
-      ["/items/{itemId}/", "put"],
-      ["/items/{itemId}/", "delete"],
       ["/pages/", "post"],
       ["/pages/{pageId}/", "put"],
       ["/pages/{pageId}/", "delete"],

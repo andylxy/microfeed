@@ -6,19 +6,12 @@ import {
   apiContentCategoryBooksResponseSchema,
   apiContentChapterSchema,
   apiErrorSchema,
-  apiFeedSchema,
-  apiIdempotencyKeySchema,
-  apiItemCreateResponseSchema,
-  apiItemIdSchema,
-  apiItemInputSchema,
-  apiItemOutputSchema,
   apiItemValidationResponseSchema,
   apiPageCreateInputSchema,
   apiPageCreateResponseSchema,
   apiPageInputSchema,
   apiPageListResponseSchema,
   apiPageOutputSchema,
-  apiPaginationQuerySchema,
   apiSiteFileCreateResponseSchema,
   apiSiteFileInputSchema,
   apiSiteFileListResponseSchema,
@@ -55,12 +48,6 @@ const success = (schema?: z.ZodType) => ({
 const error = (description: string) => ({
   description,
   ...json(apiErrorSchema),
-});
-const itemPath = z.object({
-  itemId: apiItemIdSchema,
-});
-const itemCreateHeaders = apiWebhookContextHeadersSchema.extend({
-  "Idempotency-Key": apiIdempotencyKeySchema.optional(),
 });
 const channelPath = z.object({
   channelId: z.literal("primary").meta({
@@ -233,8 +220,6 @@ export const OPENAPI_DOCUMENT = createDocument({
     },
   },
   tags: [
-    {name: "Feed", description: "Read the complete feed."},
-    {name: "Items", description: "Create and manage feed items."},
     {name: "Pages", description: "Create and manage standalone public Pages."},
     {name: "Site Files", description: "Manage editable root-level text files."},
     {name: "Channel", description: "Update the primary channel."},
@@ -309,133 +294,6 @@ export const OPENAPI_DOCUMENT = createDocument({
           "401": error("The Bearer credential is missing or invalid."),
           "403": error("The credential's account lacks the content:chapter:read permission."),
           "404": error("No such published chapter."),
-        },
-      },
-    },
-    "/feed/": {
-      get: {
-        security: readSecurity,
-        operationId: "getFeed",
-        summary: "Get the feed",
-        tags: ["Feed"],
-        requestParams: {query: apiPaginationQuerySchema},
-        responses: {
-          "200": success(apiFeedSchema),
-          "401": error("The Bearer credential is missing or invalid."),
-        },
-      },
-    },
-    "/items/": {
-      post: {
-        security: writeSecurity,
-        operationId: "createItem",
-        summary: "Create an item",
-        description:
-          "Creates an item. The optional image field is cover art; the optional " +
-          "attachments array holds at most one main media attachment, which is " +
-          "published as JSON Feed attachments[0] and the RSS enclosure.",
-        tags: ["Items"],
-        requestParams: {header: itemCreateHeaders},
-        requestBody: {
-          required: true,
-          content: {"application/json": {schema: apiItemInputSchema}},
-        },
-        responses: {
-          "201": {
-            ...success(apiItemCreateResponseSchema),
-            headers: {
-              "Idempotency-Replayed": {
-                description: "Present with value true when an earlier request reserved this idempotency key.",
-                schema: {type: "string", enum: ["true"]},
-              },
-            },
-          },
-          "400": error("The request body is invalid."),
-          "401": error("The Bearer credential is missing or invalid."),
-          "403": error("The credential's account lacks the content:chapter:create permission."),
-          "429": error("The credential's account is rate limited."),
-          "409": error("The Idempotency-Key was already used with a different item payload."),
-        },
-      },
-    },
-    "/items/validate/": {
-      post: {
-        security: writeSecurity,
-        operationId: "validateItem",
-        summary: "Validate an item",
-        description: "Validates the request with the same schema as item creation without creating content, uploading media, or invalidating caches.",
-        tags: ["Items"],
-        requestBody: {
-          required: true,
-          content: {"application/json": {schema: apiItemInputSchema}},
-        },
-        responses: {
-          "200": success(apiItemValidationResponseSchema),
-          "400": error("The request body is invalid."),
-          "401": error("The Bearer credential is missing or invalid."),
-          "403": error("The credential's account lacks the content:chapter:create permission."),
-          "429": error("The credential's account is rate limited."),
-        },
-      },
-    },
-    "/items/{itemId}/": {
-      get: {
-        security: readSecurity,
-        operationId: "getItem",
-        summary: "Get an item",
-        tags: ["Items"],
-        requestParams: {path: itemPath},
-        responses: {
-          "200": success(apiFeedSchema),
-          "401": error("The Bearer credential is missing or invalid."),
-          "403": error("The credential's account lacks the content:chapter:read permission."),
-          "429": error("The credential's account is rate limited."),
-          "404": error("The item does not exist."),
-        },
-      },
-      put: {
-        security: writeSecurity,
-        operationId: "updateItem",
-        summary: "Update an item",
-        description:
-          "Only provided fields are changed; omitted attachments, GUIDs, dates, " +
-          "and other fields are preserved. Supplying attachments replaces the one " +
-          "main media attachment/RSS enclosure. The image field remains separate " +
-          "cover art.",
-        tags: ["Items"],
-        requestParams: {
-          header: apiWebhookContextHeadersSchema,
-          path: itemPath,
-        },
-        requestBody: {
-          required: true,
-          content: {"application/json": {schema: apiItemInputSchema}},
-        },
-        responses: {
-          "200": success(apiItemOutputSchema),
-          "400": error("The request body or item ID is invalid."),
-          "401": error("The Bearer credential is missing or invalid."),
-          "403": error("The credential's account lacks the content:chapter:update permission."),
-          "429": error("The credential's account is rate limited."),
-          "404": error("The item does not exist."),
-        },
-      },
-      delete: {
-        security: writeSecurity,
-        operationId: "deleteItem",
-        summary: "Delete an item",
-        tags: ["Items"],
-        requestParams: {
-          header: apiWebhookContextHeadersSchema,
-          path: itemPath,
-        },
-        responses: {
-          "200": success(z.object({})),
-          "400": error("The item ID is invalid."),
-          "401": error("The Bearer credential is missing or invalid."),
-          "403": error("The credential's account lacks the content:chapter:delete permission."),
-          "429": error("The credential's account is rate limited."),
-          "404": error("The item does not exist."),
         },
       },
     },

@@ -9,7 +9,7 @@ import {Button} from "@/components/ui/button";
 import {Input} from "@/components/ui/input";
 import {Label} from "@/components/ui/label";
 import {Textarea} from "@/components/ui/textarea";
-import {ADMIN_URLS, PUBLIC_URLS} from "@/shared/StringUtils";
+import {ADMIN_URLS} from "@/shared/StringUtils";
 import {
   normalizeSiteFilenameInput,
   SITE_FILE_MAX_NAME_LENGTH,

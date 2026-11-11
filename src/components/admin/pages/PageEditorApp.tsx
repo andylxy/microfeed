@@ -31,7 +31,7 @@ import {Input} from "@/components/ui/input";
 import {Label} from "@/components/ui/label";
 import {Switch} from "@/components/ui/switch";
 import {Textarea} from "@/components/ui/textarea";
-import {ADMIN_URLS, PUBLIC_URLS} from "@/shared/StringUtils";
+import {ADMIN_URLS} from "@/shared/StringUtils";
 import {
   normalizePageSlugInput,
   PAGE_META_DESCRIPTION_MAX_LENGTH,

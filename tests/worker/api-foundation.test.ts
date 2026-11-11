@@ -11,19 +11,12 @@ import {
 import {legacyApiReferenceRedirect} from "@/server/api/reference";
 import {API_BASE_PATH, LEGACY_API_DEPRECATION} from "@/shared/ApiVersion";
 import * as legacyChannel from "@/pages/api/channels/[channelId]/index";
-import * as legacyFeed from "@/pages/api/feed/index";
 import * as legacyApiDocs from "@/pages/api/index";
-import * as legacyItem from "@/pages/api/items/[itemId]/index";
-import * as legacyItems from "@/pages/api/items/index";
 import * as legacyMedia from "@/pages/api/media_files/presigned_urls/index";
 import * as legacyOpenApiHtml from "@/pages/api/openapi.html";
 import * as legacyOpenApiJson from "@/pages/api/openapi.json";
 import * as legacyOpenApiYaml from "@/pages/api/openapi.yaml";
 import * as versionedChannel from "@/pages/api/v1/channels/[channelId]/index";
-import * as versionedFeed from "@/pages/api/v1/feed/index";
-import * as versionedItem from "@/pages/api/v1/items/[itemId]/index";
-import * as versionedItems from "@/pages/api/v1/items/index";
-import * as versionedItemValidation from "@/pages/api/v1/items/validate/index";
 import * as versionedMedia from "@/pages/api/v1/media_files/presigned_urls/index";
 import {
   ApiKeyNameConflictError,
@@ -168,7 +161,7 @@ describe("API access decisions", () => {
     });
     const apiKey = await createApiKey(env.FEED_DB, {name: "Integration"});
 
-    for (const pathname of [`${API_BASE_PATH}feed/`, "/api/feed/"]) {
+    for (const pathname of [`${API_BASE_PATH}pages/`, "/api/pages/"]) {
       expect(await decideApiRequest(
         env.FEED_DB,
         request(pathname, {authorization: `bearer ${apiKey.apiKey}`}),
@@ -177,20 +170,20 @@ describe("API access decisions", () => {
     }
     expect(await decideApiRequest(
       env.FEED_DB,
-      request(`${API_BASE_PATH}feed/`, {
+      request(`${API_BASE_PATH}pages/`, {
         "X-MicrofeedAPI-Key": apiKey.apiKey!,
       }),
-      `${API_BASE_PATH}feed/`,
+      `${API_BASE_PATH}pages/`,
     )).toBe("allow-integration");
     expect(await decideApiRequest(
       env.FEED_DB,
-      request(`${API_BASE_PATH}feed/`, {
+      request(`${API_BASE_PATH}pages/`, {
         authorization: "Bearer invalid",
         "X-MicrofeedAPI-Key": apiKey.apiKey!,
       }),
-      `${API_BASE_PATH}feed/`,
+      `${API_BASE_PATH}pages/`,
     )).toBe("unauthorized");
-    expect(providedApiKey(request(`${API_BASE_PATH}feed/`, {
+    expect(providedApiKey(request(`${API_BASE_PATH}pages/`, {
       authorization: "Bearer invalid",
       "X-MicrofeedAPI-Key": apiKey.apiKey!,
     }))).toBe("invalid");
@@ -211,25 +204,25 @@ describe("API access decisions", () => {
     });
     expect(await decideApiRequest(
       env.FEED_DB,
-      new Request(`${ORIGIN}${API_BASE_PATH}items/`, {
+      new Request(`${ORIGIN}${API_BASE_PATH}pages/`, {
         headers: {authorization: `Bearer ${reader.apiKey}`},
         method: "POST",
       }),
-      `${API_BASE_PATH}items/`,
+      `${API_BASE_PATH}pages/`,
     )).toBe("insufficient-scope");
     expect(await decideApiRequest(
       env.FEED_DB,
-      request(`${API_BASE_PATH}feed/`, {
+      request(`${API_BASE_PATH}channels/primary/`, {
         authorization: `Bearer ${writer.apiKey}`,
       }),
-      `${API_BASE_PATH}feed/`,
+      `${API_BASE_PATH}channels/primary/`,
     )).toBe("insufficient-scope");
     expect(await decideApiRequest(
       env.FEED_DB,
-      request(`${API_BASE_PATH}feed/`, {
+      request(`${API_BASE_PATH}channels/primary/`, {
         authorization: `Bearer ${reader.apiKey}`,
       }),
-      `${API_BASE_PATH}feed/`,
+      `${API_BASE_PATH}channels/primary/`,
     )).toBe("allow-integration");
   });
 
@@ -242,10 +235,10 @@ describe("API access decisions", () => {
     })).run();
     expect(await decideApiRequest(
       env.FEED_DB,
-      request(`${API_BASE_PATH}feed/`, {
+      request(`${API_BASE_PATH}pages/`, {
         authorization: "Bearer json-only-key",
       }),
-      `${API_BASE_PATH}feed/`,
+      `${API_BASE_PATH}pages/`,
     )).toBe("unauthorized");
   });
 
@@ -380,16 +373,8 @@ describe("API access decisions", () => {
 
 describe("API route version aliases", () => {
   it("exports the same integration handlers from compatibility routes", () => {
-    expect(legacyFeed.GET).toBe(versionedFeed.GET);
-    expect(legacyFeed.HEAD).toBe(versionedFeed.HEAD);
-    expect(legacyItems.POST).toBe(versionedItems.POST);
-    expect(legacyItem.GET).toBe(versionedItem.GET);
-    expect(legacyItem.PUT).toBe(versionedItem.PUT);
-    expect(legacyItem.DELETE).toBe(versionedItem.DELETE);
     expect(legacyChannel.PUT).toBe(versionedChannel.PUT);
     expect(legacyMedia.POST).toBe(versionedMedia.POST);
-    expect(versionedItemValidation.POST).toBeTypeOf("function");
-    expect("POST" in legacyItem).toBe(false);
   });
 
   it("redirects compatibility API docs directly to their v1 paths", async () => {

@@ -78,7 +78,7 @@ function MethodRow({
   updateMethodByAttr,
 }: any) {
   const t = i18n.t.bind(i18n);
-  const { id, name, type, editable, enabled, image, deleted } = method;
+  const { id, name, editable, enabled, image, deleted } = method;
   const { url } = method;
 
   return (<div
@@ -201,7 +201,7 @@ function MethodRow({
 }
 
 function FloatingMethodPreview({method, position}: any) {
-  const {enabled, image, name, type, url} = method;
+  const {enabled, image, name, url} = method;
   const displayUrl = url || "";
   return (
     <div
