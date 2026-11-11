@@ -3,8 +3,6 @@ import type {APIRoute} from "astro";
 
 import {
   apiChannelInputSchema,
-  apiIdempotencyKeySchema,
-  apiItemInputSchema,
   apiPageCreateInputSchema,
   apiPageInputSchema,
   pageInputErrorMessage,
@@ -13,26 +11,13 @@ import {
   apiSiteFilePreviewInputSchema,
   apiUploadInputSchema,
 } from "@/shared/ApiSchemas";
-import {STATUSES} from "@/shared/Constants";
 import {AppError} from "@/shared/errors";
 import {
-  getIdFromSlug,
   randomHex,
   resolvePublicBucketUrl,
   urlJoinWithRelative,
 } from "@/shared/StringUtils";
-import {jsonFeedResponse, publicFeedHead} from "@/server/feed/responses";
 import {jsonResponse, publicLocalizedError, publicLocalizedTextError} from "@/server/http";
-import {
-  createItem as createItemRecord,
-  deleteItem as deleteItemRecord,
-  updateItem as updateItemRecord,
-} from "@/server/items/service";
-import {
-  claimItemCreateIdempotency,
-  completeItemCreateIdempotency,
-  ItemCreateIdempotencyConflictError,
-} from "@/server/items/idempotency";
 import {
   mediaBucket,
   mediaStorageUnavailableResponse,
@@ -72,11 +57,6 @@ import {
   webhookItemObject,
 } from "@/server/webhooks/emission";
 import {webhookChannelSnapshot} from "@/shared/WebhookExamples";
-
-export const getApiFeed: APIRoute = ({request}) =>
-  jsonFeedResponse(request, false, undefined, undefined, false);
-
-export const headApiFeed: APIRoute = () => publicFeedHead();
 
 function pageServiceError(error: unknown): Response | undefined {
   if (error instanceof PageRequestError) {
@@ -496,169 +476,6 @@ export const publishApiSiteFile: APIRoute = (context) =>
 
 export const resetApiSiteFile: APIRoute = (context) =>
   mutateApiSiteFile(context, resetSiteFile);
-
-export const createApiItem: APIRoute = async ({locals, request}) => {
-  if (!locals.feedCrud || !locals.feedDb) {
-    return publicLocalizedTextError(request, "errors.general.feedContextUnavailable", 500);
-  }
-  const parsed = apiItemInputSchema.safeParse(await request.json().catch(
-    () => null,
-  ));
-  if (!parsed.success) {
-    return publicLocalizedError(request, "errors.item.invalid", 400);
-  }
-  const rawIdempotencyKey = request.headers.get("idempotency-key");
-  if (rawIdempotencyKey === null) {
-    const id = await createItemRecord(
-      locals.feedCrud,
-      parsed.data,
-      undefined,
-      contentMutationWebhookCommit(env, request, {
-        context: {origin: "api"},
-        id: (item) => String(item.id),
-        kind: "item",
-        mapResult: webhookItemObject,
-        mutation: "created",
-      }),
-    );
-    return jsonResponse({id}, {status: 201});
-  }
-  const idempotencyKey = apiIdempotencyKeySchema.safeParse(
-    rawIdempotencyKey,
-  );
-  if (!idempotencyKey.success) {
-    return publicLocalizedError(request, "errors.api.invalidIdempotencyKey", 400);
-  }
-  if (!locals.feedDb) {
-    return publicLocalizedTextError(request, "errors.general.feedContextUnavailable", 500);
-  }
-
-  let claim;
-  try {
-    claim = await claimItemCreateIdempotency(
-      locals.feedDb.FEED_DB,
-      idempotencyKey.data,
-      parsed.data,
-    );
-  } catch (error) {
-    if (error instanceof ItemCreateIdempotencyConflictError) {
-      return jsonResponse({error: error.message}, {status: 409});
-    }
-    throw error;
-  }
-
-  if (!claim.completed && !await locals.feedDb.getItemById(claim.itemId)) {
-    await createItemRecord(
-      locals.feedCrud,
-      parsed.data,
-      claim.itemId,
-      contentMutationWebhookCommit(env, request, {
-        context: {origin: "api"},
-        id: claim.itemId,
-        kind: "item",
-        mapResult: webhookItemObject,
-        mutation: "created",
-      }),
-    );
-  }
-  if (!claim.completed) {
-    await completeItemCreateIdempotency(
-      locals.feedDb.FEED_DB,
-      claim.keyHash,
-    );
-  }
-  return jsonResponse({id: claim.itemId}, {
-    headers: claim.replay ? {"Idempotency-Replayed": "true"} : undefined,
-    status: 201,
-  });
-};
-
-export const validateApiItem: APIRoute = async ({request}) => {
-  const parsed = apiItemInputSchema.safeParse(await request.json().catch(
-    () => null,
-  ));
-  return parsed.success
-    ? jsonResponse({valid: true})
-    : publicLocalizedError(request, "errors.item.invalid", 400);
-};
-
-export const getApiItem: APIRoute = ({params, request}) =>
-  jsonFeedResponse(
-    request,
-    false,
-    params.itemId,
-    [STATUSES.PUBLISHED, STATUSES.UNLISTED, STATUSES.UNPUBLISHED],
-    false,
-  );
-
-export const deleteApiItem: APIRoute = async ({locals, params, request}) => {
-  const itemId = getIdFromSlug(params.itemId ?? "");
-  if (!itemId) {
-    return publicLocalizedError(request, "errors.item.invalidId", 400);
-  }
-  if (!locals.feedCrud || !locals.feedDb) {
-    return publicLocalizedTextError(request, "errors.general.feedContextUnavailable", 500);
-  }
-  const before = await locals.feedDb.getItemById(itemId);
-  if (!await deleteItemRecord(
-    locals.feedDb,
-    locals.feedCrud,
-    itemId,
-    contentMutationWebhookCommit(env, request, {
-      before: before ? webhookItemObject(before) : null,
-      context: {origin: "api"},
-      id: itemId,
-      kind: "item",
-      mapResult: webhookItemObject,
-      mutation: "deleted",
-    }),
-  )) {
-    return publicLocalizedError(request, "errors.item.notFound", 404);
-  }
-  return jsonResponse({});
-};
-
-export const updateApiItem: APIRoute = async ({locals, params, request}) => {
-  const itemId = getIdFromSlug(params.itemId ?? "");
-  if (!itemId) {
-    return publicLocalizedError(request, "errors.item.invalidId", 400);
-  }
-  if (!locals.feedCrud || !locals.feedDb) {
-    return publicLocalizedTextError(request, "errors.general.feedContextUnavailable", 500);
-  }
-  const parsed = apiItemInputSchema.safeParse(await request.json().catch(
-    () => null,
-  ));
-  if (!parsed.success) {
-    return publicLocalizedError(request, "errors.item.invalid", 400);
-  }
-  const before = await locals.feedDb.getItemById(itemId);
-  const item = await updateItemRecord(
-    locals.feedDb,
-    locals.feedCrud,
-    itemId,
-    parsed.data,
-    contentMutationWebhookCommit(env, request, {
-      before: before ? webhookItemObject(before) : null,
-      context: {origin: "api"},
-      id: itemId,
-      kind: "item",
-      mapResult: webhookItemObject,
-      mutation: "updated",
-    }),
-    // before 已在上面读过：传入复用，service 层不再重复整行读（ADR-0049 D13）。
-    before,
-  );
-  if (!item) {
-    return publicLocalizedError(request, "errors.item.notFound", 404);
-  }
-  const publicFeed = await locals.feedDb.getPublicJsonData({
-    ...locals.feedCrud.feedContent,
-    items: [item],
-  }, true) as {items?: unknown[]};
-  const object = (publicFeed.items?.[0] ?? {}) as Record<string, unknown>;
-  return jsonResponse(object);
-};
 
 export const updateApiPrimaryChannel: APIRoute = async ({
   locals,

@@ -11,7 +11,6 @@ import {apiFeedSchema} from "@/shared/ApiSchemas";
 import {API_BASE_PATH} from "@/shared/ApiVersion";
 import FeedDb from "@/server/feed/FeedDb";
 import FeedCrudManager from "@/server/feed/FeedCrudManager";
-import {jsonFeedResponse} from "@/server/feed/responses";
 import {createItem, deleteItem, updateItem} from "@/server/items/service";
 
 const ORIGIN = "https://feed.example.com";
@@ -294,46 +293,4 @@ describe("transport-neutral item service", () => {
     })]);
   });
 
-  it("allows authenticated-style reads while the public feed is Offline", async () => {
-    const {database} = await databaseAndCrud();
-    await env.FEED_DB.prepare(
-      "INSERT INTO items (id, status, data, pub_date) VALUES (?, ?, ?, ?)",
-    ).bind(
-      ITEM_ID,
-      STATUSES.UNPUBLISHED,
-      JSON.stringify({title: "Private draft"}),
-      "2026-08-01T10:00:00.000Z",
-    ).run();
-    await database._updateOrAddSetting({
-      access: {currentPolicy: "offline"},
-    }, "access");
-    const request = new Request(
-      `${ORIGIN}${API_BASE_PATH}items/${ITEM_ID}/`,
-    );
-
-    const authenticated = await jsonFeedResponse(
-      request,
-      false,
-      ITEM_ID,
-      [STATUSES.PUBLISHED, STATUSES.UNLISTED, STATUSES.UNPUBLISHED],
-      false,
-    );
-    expect(authenticated.status).toBe(200);
-    const authenticatedFeed = await authenticated.json() as {
-      items: Array<Record<string, unknown>>;
-    };
-    expect(authenticatedFeed.items[0]).toMatchObject({
-      id: ITEM_ID,
-      title: "Private draft",
-    });
-
-    const publicResponse = await jsonFeedResponse(
-      request,
-      false,
-      ITEM_ID,
-      [STATUSES.PUBLISHED, STATUSES.UNLISTED, STATUSES.UNPUBLISHED],
-      true,
-    );
-    expect(publicResponse.status).toBe(404);
-  });
 });

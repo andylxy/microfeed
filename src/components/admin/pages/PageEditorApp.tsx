@@ -137,12 +137,6 @@ function PageHelpDialog({
                 {t("pages.helpNavChangeOrder")}
               </p>
             </section>
-            <section className="grid gap-2 border-t pt-4">
-              <h3 className="font-medium">{t("pages.helpNavRssJson")}</h3>
-              <p className="text-muted-foreground">
-                {t("pages.helpNavRssJsonNote")}<a href={PUBLIC_URLS.rssFeed()} rel="noreferrer" target="_blank">RSS feed</a>{t("pages.helpNavRssJsonOr")}<a href={PUBLIC_URLS.jsonFeed()} rel="noreferrer" target="_blank">JSON Feed</a>{t("pages.helpNavRssJsonEnd")}
-              </p>
-            </section>
           </div>
         )}
       </DialogContent>

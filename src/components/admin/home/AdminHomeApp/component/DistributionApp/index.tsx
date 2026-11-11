@@ -8,8 +8,6 @@ export default function DistributionApp() {
   return (
     <AdminPublicAccess
       links={{
-        json: PUBLIC_URLS.jsonFeed(baseUrl),
-        rss: PUBLIC_URLS.rssFeed(baseUrl),
         website: PUBLIC_URLS.webFeed(baseUrl),
       }}
     />

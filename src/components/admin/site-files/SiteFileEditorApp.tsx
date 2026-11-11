@@ -246,18 +246,6 @@ export default function SiteFileEditorApp({file}: {file?: SiteFileRecord}) {
             <details className="rounded-[10px] border bg-muted/20 p-3 text-sm">
               <summary className="cursor-pointer font-medium">{t("siteFiles.templateVariables")}</summary>
               <div className="mt-2 grid gap-2 text-muted-foreground">
-                <p>
-                  {t("siteFiles.templateVars1Before")}
-                  <a
-                    className="font-medium text-primary underline-offset-4 hover:underline"
-                    href={PUBLIC_URLS.jsonFeed()}
-                    rel="noopener noreferrer"
-                    target="_blank"
-                  >
-                    JSON Feed
-                  </a>
-                  {t("siteFiles.templateVars1After")}
-                </p>
                 <p>{t("siteFiles.templateVars2")}</p>
                 <p>{t("siteFiles.templateVars3")}</p>
                 <p>{t("siteFiles.templateVars4")}</p>

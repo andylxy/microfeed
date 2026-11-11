@@ -85,16 +85,7 @@ function MethodRow({
   const { id, name, type, editable, enabled, image, deleted } = method;
   let { url } = method;
   if (!url && !editable) {
-    switch (type) {
-      case 'rss':
-        url = PUBLIC_URLS.rssFeed();
-        break;
-      case 'json':
-        url = PUBLIC_URLS.jsonFeed();
-        break;
-      default:
-        break;
-    }
+    // rss/json feed 端点已移除，不再自动填充 URL
   }
 
   return (<div
@@ -218,11 +209,7 @@ function MethodRow({
 
 function FloatingMethodPreview({method, position}: any) {
   const {enabled, image, name, type, url} = method;
-  const displayUrl = url || (type === "rss"
-    ? PUBLIC_URLS.rssFeed()
-    : type === "json"
-      ? PUBLIC_URLS.jsonFeed()
-      : "");
+  const displayUrl = url || "";
   return (
     <div
       aria-hidden="true"

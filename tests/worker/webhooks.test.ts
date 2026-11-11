@@ -34,10 +34,6 @@ import {WEBHOOK_RETRY_DELAYS_SECONDS} from "@/shared/Webhooks";
 import {apiWebhookEventSchema} from "@/shared/ApiSchemas";
 import FeedDb from "@/server/feed/FeedDb";
 import FeedCrudManager from "@/server/feed/FeedCrudManager";
-import {
-  createApiItem,
-  updateApiItem,
-} from "@/server/api/handlers";
 import {updateAdminFeed} from "@/pages/[adminPath]/ajax/feed";
 import {
   WEBMCP_INTERACTION_SOURCE,
@@ -278,82 +274,6 @@ describe("webhook fanout and accounting", () => {
     expect(await env.FEED_DB.prepare(
       "SELECT deliveries FROM webhook_daily_usage WHERE usage_day = date('now')",
     ).first()).toEqual({deliveries: 1});
-  });
-
-  it("records API content, context headers, and its outbox in the mutation path", async () => {
-    await insertEndpoint("api-route");
-    await env.FEED_DB.batch([
-      env.FEED_DB.prepare(
-        "INSERT INTO webhook_subscriptions (endpoint_id, event_type) VALUES ('api-route', 'item.created')",
-      ),
-      env.FEED_DB.prepare(
-        "INSERT INTO webhook_subscriptions (endpoint_id, event_type) VALUES ('api-route', 'item.updated')",
-      ),
-    ]);
-    const createRequest = new Request("https://feed.example.com/api/v1/items/", {
-      body: JSON.stringify({
-        content_html: "<p>Atomic route body</p>",
-        status: "unpublished",
-        title: "Atomic route",
-      }),
-      headers: {
-        "content-type": "application/json",
-        "Microfeed-Causation-Id": "evt_parent",
-        "Microfeed-Correlation-Id": "workflow_one",
-      },
-      method: "POST",
-    });
-    const database = new FeedDb(env, createRequest);
-    const content = await database.getContent();
-    const createResponse = await createApiItem({
-      locals: {
-        feedCrud: new FeedCrudManager(content, database, createRequest),
-        feedDb: database,
-      },
-      request: createRequest,
-    } as unknown as APIContext);
-    expect(createResponse.status).toBe(201);
-    const {id} = await createResponse.json() as {id: string};
-    const event = await env.FEED_DB.prepare(
-      "SELECT payload_json FROM webhook_events WHERE subject_id = ? AND event_type = 'item.created'",
-    ).bind(id).first<{payload_json: string}>();
-    const payload = JSON.parse(event!.payload_json) as {
-      context: {causation_id: string; correlation_id: string};
-      test: boolean;
-    };
-    expect(payload.context).toMatchObject({
-      causation_id: "evt_parent",
-      correlation_id: "workflow_one",
-    });
-    expect(payload.test).toBe(false);
-    expect(apiWebhookEventSchema.safeParse(payload).success).toBe(true);
-
-    const updateRequest = new Request(
-      `https://feed.example.com/api/v1/items/${id}/`,
-      {
-        body: JSON.stringify({title: "Atomic route"}),
-        headers: {"content-type": "application/json"},
-        method: "PUT",
-      },
-    );
-    const updateDatabase = new FeedDb(env, updateRequest);
-    const updateContent = await updateDatabase.getContent();
-    const updateResponse = await updateApiItem({
-      locals: {
-        feedCrud: new FeedCrudManager(
-          updateContent,
-          updateDatabase,
-          updateRequest,
-        ),
-        feedDb: updateDatabase,
-      },
-      params: {itemId: id},
-      request: updateRequest,
-    } as unknown as APIContext);
-    expect(updateResponse.status).toBe(200);
-    expect(await env.FEED_DB.prepare(
-      "SELECT COUNT(*) AS count FROM webhook_events WHERE subject_id = ? AND event_type = 'item.updated'",
-    ).bind(id).first()).toEqual({count: 0});
   });
 
   it("commits content and its outbox atomically, including budget suppression", async () => {
