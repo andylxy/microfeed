@@ -26,7 +26,6 @@ import {
   APP_BOOK_REQUEST_ANONYMOUS_ROUTES,
 } from "@/server/api/access";
 import {requiredApiPermission} from "@/server/api/api-permissions";
-import {API_BASE_PATH, LEGACY_API_BASE_PATH} from "@/shared/ApiVersion";
 import {canonicalPathname} from "@/shared/StringUtils";
 
 describe("mobile app namespace (/api/AppBookRequest/…)", () => {
