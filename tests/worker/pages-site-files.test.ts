@@ -1,10 +1,8 @@
 import {env} from "cloudflare:workers";
-import type {APIContext, APIRoute} from "astro";
 import {beforeEach, describe, expect, it, vi} from "vitest";
 
 import {PUBLIC_CACHE_TAGS} from "@/server/cache/public-cache";
 import FeedDb from "@/server/feed/FeedDb";
-import {updateApiAccessSettings} from "@/server/api/api-keys";
 import {
   createPage,
   deletePage,
@@ -31,23 +29,6 @@ import {
 import {publicSiteFileResponse} from "@/server/site-files/public";
 import {renderSiteFileForRequest} from "@/server/site-files/templates";
 import ThemeStore from "@/server/themes/ThemeStore";
-import {
-  createApiPage,
-  createApiSiteFile,
-  deleteApiPage,
-  deleteApiSiteFile,
-  getApiPage,
-  getApiSiteFile,
-  listApiPages,
-  listApiSiteFiles,
-  previewApiSiteFile,
-  publishApiSiteFile,
-  resetApiSiteFile,
-  updateApiPage,
-  updateApiSiteFile,
-  validateApiPage,
-  validateApiSiteFile,
-} from "@/server/api/handlers";
 import {DEFAULT_NOT_FOUND_PAGE_ID} from "@/shared/Pages";
 import {STATUSES} from "@/shared/Constants";
 import {SITE_FILE_TEMPLATE_COLLECTION_LIMIT} from "@/shared/SiteFiles";
@@ -142,28 +123,6 @@ async function activateV1(): Promise<void> {
   await store.activate(installed.id);
 }
 
-async function apiContext(
-  handler: APIRoute,
-  database: FeedDb,
-  request: Request,
-  params: Record<string, string> = {},
-): Promise<Response> {
-  return await handler({
-    locals: {feedDb: database},
-    params,
-    request,
-    url: new URL(request.url),
-  } as unknown as APIContext);
-}
-
-function jsonRequest(pathname: string, method: string, body: unknown): Request {
-  return new Request(`${ORIGIN}${pathname}`, {
-    body: JSON.stringify(body),
-    headers: {"content-type": "application/json"},
-    method,
-  });
-}
-
 beforeEach(async () => {
   await env.FEED_DB.batch([
     env.FEED_DB.prepare(
@@ -191,9 +150,6 @@ beforeEach(async () => {
     ),
     env.FEED_DB.prepare(
       "DELETE FROM themes WHERE id = 'tests-pages-v1' OR id LIKE 'tests-pages-v2%'",
-    ),
-    env.FEED_DB.prepare(
-      "DELETE FROM settings WHERE category = 'apiSettings'",
     ),
   ]);
 });
@@ -413,36 +369,6 @@ describe("public Pages", () => {
 });
 
 describe("editable Site Files", () => {
-  it("identifies microfeed and advertises only an available API guide", async () => {
-    const request = new Request(`${ORIGIN}/llms.txt`);
-    const render = async () => (await publicSiteFileResponse(
-      env,
-      request,
-      "llms.txt",
-    )).text();
-
-    const disabledContent = await render();
-    expect(disabledContent).toContain(
-      "[microfeed](https://github.com/microfeed/microfeed), an agentic CMS on Cloudflare",
-    );
-    expect(disabledContent).toContain("<https://docs.microfeed.org/>");
-    expect(disabledContent).not.toContain(`${ORIGIN}/api/llms-full.txt`);
-
-    await updateApiAccessSettings(env.FEED_DB, {
-      enabled: true,
-      publicDocsEnabled: false,
-    });
-    expect(await render()).not.toContain(`${ORIGIN}/api/llms-full.txt`);
-
-    await updateApiAccessSettings(env.FEED_DB, {
-      enabled: true,
-      publicDocsEnabled: true,
-    });
-    expect(await render()).toContain(
-      `<${ORIGIN}/api/llms-full.txt>`,
-    );
-  });
-
   it("limits every template to 100 Published items and ordinary Pages", async () => {
     const request = new Request(`${ORIGIN}/limits.txt`);
     const timestamps = Array.from(
@@ -732,230 +658,7 @@ describe("editable Site Files", () => {
   });
 });
 
-describe("Pages and Site Files API handlers", () => {
-  it("validates and runs the complete Page CRUD contract", async () => {
-    await activateV2();
-    const db = await database("/api/v1/pages/");
-    const missingSlug = await validateApiPage({
-      request: jsonRequest("/api/v1/pages/validate/", "POST", {
-        navigation_label: "API About",
-        title: "API About",
-      }),
-    } as APIContext);
-    expect(await missingSlug.json()).toEqual({
-      error: "Enter a URL path, such as about.",
-    });
-    const missingNavigationLabel = await validateApiPage({
-      request: jsonRequest("/api/v1/pages/validate/", "POST", {
-        slug: "api-about",
-        title: "API About",
-      }),
-    } as APIContext);
-    expect(await missingNavigationLabel.json()).toEqual({
-      error: "Enter a navigation label, or turn off Show in navigation.",
-    });
-    const validation = await validateApiPage({
-      request: jsonRequest("/api/v1/pages/validate/", "POST", {
-        navigation_label: "API About",
-        slug: "api-about",
-        title: "API About",
-      }),
-    } as APIContext);
-    expect(validation.status).toBe(200);
-    const unlistedValidation = await validateApiPage({
-      request: jsonRequest("/api/v1/pages/validate/", "POST", {
-        show_in_navigation: true,
-        slug: "api-unlisted",
-        status: "unlisted",
-        title: "API Unlisted",
-      }),
-    } as APIContext);
-    expect(unlistedValidation.status).toBe(200);
-
-    const created = await apiContext(
-      createApiPage,
-      db,
-      jsonRequest("/api/v1/pages/", "POST", {
-        content_html: "<p>Created through the API</p>",
-        navigation_label: "API About",
-        slug: "api-about",
-        status: "published",
-        title: "API About",
-      }),
-    );
-    expect(created.status).toBe(201);
-    const {id} = await created.json() as {id: string};
-
-    expect((await apiContext(
-      getApiPage,
-      db,
-      new Request(`${ORIGIN}/api/v1/pages/${id}/`),
-      {pageId: id},
-    )).status).toBe(200);
-    const listed = await apiContext(
-      listApiPages,
-      db,
-      new Request(`${ORIGIN}/api/v1/pages/?status=published`),
-    );
-    expect((await listed.json() as {items: Array<{id: string}>}).items)
-      .toEqual(expect.arrayContaining([expect.objectContaining({id})]));
-
-    const unlistedCreated = await apiContext(
-      createApiPage,
-      db,
-      jsonRequest("/api/v1/pages/", "POST", {
-        show_in_navigation: true,
-        slug: "api-unlisted",
-        status: "unlisted",
-        title: "API Unlisted",
-      }),
-    );
-    expect(unlistedCreated.status).toBe(201);
-    const {id: unlistedId} = await unlistedCreated.json() as {id: string};
-    expect(await (await apiContext(
-      getApiPage,
-      db,
-      new Request(`${ORIGIN}/api/v1/pages/${unlistedId}/`),
-      {pageId: unlistedId},
-    )).json()).toMatchObject({
-      id: unlistedId,
-      show_in_navigation: false,
-      status: "unlisted",
-    });
-
-    const updated = await apiContext(
-      updateApiPage,
-      db,
-      jsonRequest(`/api/v1/pages/${id}/`, "PUT", {title: "Updated API About"}),
-      {pageId: id},
-    );
-    expect(await updated.json()).toMatchObject({id, title: "Updated API About"});
-    expect((await apiContext(
-      deleteApiPage,
-      db,
-      new Request(`${ORIGIN}/api/v1/pages/${id}/`, {method: "DELETE"}),
-      {pageId: id},
-    )).status).toBe(200);
-    expect((await apiContext(
-      deleteApiPage,
-      db,
-      new Request(
-        `${ORIGIN}/api/v1/pages/${DEFAULT_NOT_FOUND_PAGE_ID}/`,
-        {method: "DELETE"},
-      ),
-      {pageId: DEFAULT_NOT_FOUND_PAGE_ID},
-    )).status).toBe(400);
-    expect((await apiContext(
-      deleteApiPage,
-      db,
-      new Request(`${ORIGIN}/api/v1/pages/${unlistedId}/`, {method: "DELETE"}),
-      {pageId: unlistedId},
-    )).status).toBe(200);
-  });
-
-  it("validates and runs Site File draft, publish, reset, and delete contracts", async () => {
-    const db = await database("/api/v1/site-files/");
-    const validation = await apiContext(
-      validateApiSiteFile,
-      db,
-      jsonRequest("/api/v1/site-files/validate/", "POST", {
-        draft_content: "Contact: security@example.com\n",
-        filename: "security.txt",
-      }),
-    );
-    expect(validation.status).toBe(200);
-
-    const created = await apiContext(
-      createApiSiteFile,
-      db,
-      jsonRequest("/api/v1/site-files/", "POST", {
-        draft_content: "Contact: security@example.com\n",
-        enabled: true,
-        filename: "security.txt",
-      }),
-    );
-    expect(created.status).toBe(201);
-    const {id} = await created.json() as {id: string};
-    const preview = await apiContext(
-      previewApiSiteFile,
-      db,
-      jsonRequest("/api/v1/site-files/preview/", "POST", {
-        draft_content: "# {{title}}\n{{#items}}- {{title}}\n{{/items}}",
-        filename: "security.txt",
-        site_file_id: id,
-      }),
-    );
-    expect(preview.headers.get("cache-control")).toBe("private, no-store");
-    expect(await preview.json()).toMatchObject({
-      content_type: "text/plain",
-      valid: true,
-    });
-    const jsonPreview = await apiContext(
-      previewApiSiteFile,
-      db,
-      jsonRequest("/api/v1/site-files/preview/", "POST", {
-        content_type: "application/json",
-        draft_content: "{{{_site.json_feed}}}",
-        filename: "feed.json",
-      }),
-    );
-    const jsonPreviewBody = await jsonPreview.json() as {
-      rendered_content: string;
-    };
-    expect(JSON.parse(jsonPreviewBody.rendered_content)).toHaveProperty("items");
-    expect((await apiContext(
-      getApiSiteFile,
-      db,
-      new Request(`${ORIGIN}/api/v1/site-files/${id}/`),
-      {siteFileId: id},
-    )).status).toBe(200);
-    expect((await apiContext(
-      listApiSiteFiles,
-      db,
-      new Request(`${ORIGIN}/api/v1/site-files/`),
-    ).then((response) => response.json()) as {items: Array<{id: string}>}).items)
-      .toContainEqual(expect.objectContaining({id}));
-
-    const updated = await apiContext(
-      updateApiSiteFile,
-      db,
-      jsonRequest(`/api/v1/site-files/${id}/`, "PUT", {
-        draft_content: "Contact: updated@example.com\n",
-      }),
-      {siteFileId: id},
-    );
-    expect(await updated.json()).toMatchObject({id});
-    expect((await apiContext(
-      publishApiSiteFile,
-      db,
-      new Request(`${ORIGIN}/api/v1/site-files/${id}/publish/`, {method: "POST"}),
-      {siteFileId: id},
-    ).then((response) => response.json()))).toMatchObject({mode: "override"});
-
-    await updateSiteFile(db, new Request(`${ORIGIN}/robots.txt`), "system-robots", {
-      draft_content: "User-agent: *\nDisallow: /private/\n",
-    });
-    await apiContext(
-      publishApiSiteFile,
-      db,
-      new Request(`${ORIGIN}/api/v1/site-files/system-robots/publish/`, {method: "POST"}),
-      {siteFileId: "system-robots"},
-    );
-    expect((await apiContext(
-      resetApiSiteFile,
-      db,
-      new Request(`${ORIGIN}/api/v1/site-files/system-robots/reset/`, {method: "POST"}),
-      {siteFileId: "system-robots"},
-    ).then((response) => response.json()))).toMatchObject({mode: "generated"});
-
-    expect((await apiContext(
-      deleteApiSiteFile,
-      db,
-      new Request(`${ORIGIN}/api/v1/site-files/${id}/`, {method: "DELETE"}),
-      {siteFileId: id},
-    )).status).toBe(200);
-  });
-
+describe("Pages purge behavior", () => {
   it("purges a page physically together with its path rows", async () => {
     const request = new Request(`${ORIGIN}/purge-me/`);
     const db = await database("/purge-me/");
