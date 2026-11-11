@@ -523,6 +523,7 @@ export const en = {
     credentialForTestRequests: "Credential for test requests",
     apiAccessDisabled: "API access is disabled.",
     credentialStaysInMemory: "This credential stays in memory and is never stored by the explorer.",
+    explorerPlaceholder: "The public API reference has been retired. No endpoints are currently available to explore.",
     // OAuth consent
     oauthAllow: "Allow {{client}} to access this microfeed?",
     oauthComputerConnection: "Computer connection",

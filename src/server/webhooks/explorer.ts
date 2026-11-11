@@ -1,12 +1,10 @@
+import * as z from "zod";
+
 import FeedDb from "@/server/feed/FeedDb";
 import {getPageById, listPages} from "@/server/pages/service";
 import {getSiteFileById, listSiteFiles} from "@/server/site-files/service";
 import ThemeStore from "@/server/themes/ThemeStore";
-import {localizedOpenApiSchemas} from "@/shared/OpenApiDocument";
-import {
-  type AdminLanguage,
-  adminLanguageFromRequest,
-} from "@/shared/AdminLanguage";
+import {apiWebhookEventSchema} from "@/shared/ApiSchemas";
 import {ITEM_STATUSES_DICT, STATUSES} from "@/shared/Constants";
 import {ADMIN_TYPEAHEAD_TABLE} from "@/shared/ItemSearchSql";
 import {isLocalDevelopmentHostname} from "@/shared/StringUtils";
@@ -381,19 +379,16 @@ function dereferenceSchema(
   ]));
 }
 
-function eventSchema(
-  type: WebhookEventType,
-  language: AdminLanguage,
-): Record<string, unknown> {
-  const schemas = localizedOpenApiSchemas(language);
-  const envelope = schemas?.MicrofeedWebhookEvent as
-    | {oneOf?: Array<Record<string, any>>}
-    | undefined;
-  const variant = envelope?.oneOf?.find((entry) =>
+function eventSchema(type: WebhookEventType): Record<string, unknown> {
+  const root = z.toJSONSchema(apiWebhookEventSchema) as Record<string, unknown>;
+  const variants = (root as {oneOf?: Array<Record<string, any>>}).oneOf ?? [];
+  const variant = variants.find((entry) =>
     entry.properties?.type?.const === type
   );
-  return (dereferenceSchema(variant ?? {}, schemas ?? {}) ?? {}) as
-    Record<string, unknown>;
+  return (dereferenceSchema(
+    variant ?? {},
+    root as Record<string, Record<string, unknown>>,
+  ) ?? {}) as Record<string, unknown>;
 }
 
 function previewHeaders(type: WebhookEventType): Record<string, string> {
@@ -437,7 +432,7 @@ export async function previewWebhookExplorerEvent(
     headers: previewHeaders(selection.eventType),
     payload,
     rawBody: JSON.stringify(payload),
-    schema: eventSchema(selection.eventType, adminLanguageFromRequest(request)),
+    schema: eventSchema(selection.eventType),
   };
 }
 

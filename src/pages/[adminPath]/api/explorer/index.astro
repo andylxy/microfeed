@@ -1,12 +1,6 @@
 ---
-import {env} from "cloudflare:workers";
-
-import AdminPageFallback from "@/components/admin/AdminPageFallback.astro";
-import ApiExplorerApp from "@/components/admin/api/ApiExplorerApp";
 import AdminShell from "@/layouts/AdminShell.astro";
-import {readApiAccessSettings} from "@/server/api/api-keys";
 import {ADMIN_MENU_CODES, PERMISSION_CODES} from "@/shared/Constants";
-import {localizedOpenApiDocument} from "@/shared/OpenApiDocument";
 import {adminLanguageFromRequest} from "@/shared/AdminLanguage";
 import {translate} from "@/shared/i18n";
 import {requirePagePermission} from "@/server/rbac/page-guard";
@@ -21,13 +15,6 @@ const denied = requirePagePermission(Astro.locals, PERMISSION_CODES.SYSTEM_API_M
 if (denied) {
   return denied;
 }
-const settings = await readApiAccessSettings(env.FEED_DB);
-
-// The published spec (`/openapi.json`, `/openapi.yaml`) stays English: it is a
-// machine-readable contract consumed by clients and agents. Only the admin
-// explorer renders a localized copy, so the UI language never changes what an
-// API client downloads.
-const explorerDocument = localizedOpenApiDocument(adminLanguage);
 ---
 
 <AdminShell
@@ -38,12 +25,10 @@ const explorerDocument = localizedOpenApiDocument(adminLanguage);
   {onboardingResult}
   pageTitle={translate("pageTitle.apiExplorer", adminLanguage)}
 >
-  <ApiExplorerApp
-    client:only="react"
-    document={explorerDocument as unknown as Record<string, unknown>}
-    origin={Astro.url.origin}
-    {settings}
-  >
-    <AdminPageFallback slot="fallback" kind="settings" />
-  </ApiExplorerApp>
+  <div class="rounded-[14px] border bg-card p-5 text-card-foreground shadow-xs">
+    <h2 class="text-lg font-semibold">{translate("pageTitle.apiExplorer", adminLanguage)}</h2>
+    <p class="mt-2 text-sm text-muted-foreground">
+      {translate("api.explorerPlaceholder", adminLanguage)}
+    </p>
+  </div>
 </AdminShell>

@@ -21,7 +21,6 @@ describe("API terminology", () => {
     const directories = [
       path.join(repositoryRoot, "src", "components", "admin", "api"),
       path.join(repositoryRoot, "src", "server", "api"),
-      path.join(repositoryRoot, "src", "shared", "OpenApiDocument.ts"),
     ];
     const files = (await Promise.all(directories.map(async (entry) =>
       entry.endsWith(".ts") ? [entry] : filesUnder(entry)

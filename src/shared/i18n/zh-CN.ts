@@ -509,6 +509,7 @@ export const zhCN: TranslationKey = {
     credentialForTestRequests: "用于测试请求的凭证",
     apiAccessDisabled: "API 访问已停用。",
     credentialStaysInMemory: "此凭证仅保留在内存中，浏览器不会进行存储。",
+    explorerPlaceholder: "公开 API 参考已下线，当前没有可浏览的端点。",
     // OAuth consent
     oauthAllow: "允许 {{client}} 访问此 microfeed 吗？",
     oauthComputerConnection: "计算机连接",

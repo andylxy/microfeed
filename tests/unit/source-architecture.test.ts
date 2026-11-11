@@ -3,9 +3,6 @@ import path from "node:path";
 import {fileURLToPath} from "node:url";
 
 import {describe, expect, it} from "vitest";
-import {OPENAPI_DOCUMENT} from "@/shared/OpenApiDocument";
-import {API_BASE_PATH, API_MAJOR_VERSION} from "@/shared/ApiVersion";
-import {MICROFEED_VERSION} from "@/shared/Version";
 
 const repositoryRoot = fileURLToPath(new URL("../..", import.meta.url));
 const legacyRoots = [
@@ -64,25 +61,6 @@ describe("source architecture", () => {
       "robots.txt.ts",
     )))
       .resolves.toBeUndefined();
-  });
-
-  it("generates the canonical OpenAPI contract from shared schemas", () => {
-    const openApi = JSON.stringify(OPENAPI_DOCUMENT);
-
-    expect(OPENAPI_DOCUMENT.openapi).toBe("3.1.1");
-    expect(OPENAPI_DOCUMENT.servers).toEqual([{
-      description: "This microfeed instance API",
-      url: API_BASE_PATH,
-    }]);
-    expect(Number(MICROFEED_VERSION.split(".")[0])).toBe(API_MAJOR_VERSION);
-    expect(openApi).toContain("bearerAuth");
-    expect(openApi).not.toContain("legacyApiKey");
-    expect(openApi).not.toContain("X-MicrofeedAPI-Key");
-    expect(openApi).toContain('"created_at"');
-    expect(openApi).toContain('"name":"next_cursor"');
-    expect(openApi).toContain(API_BASE_PATH);
-    expect(openApi).not.toContain("updated_desc");
-    expect(openApi).not.toContain("updated_asc");
   });
 
   it("saves only canonical public feed sorting settings", async () => {

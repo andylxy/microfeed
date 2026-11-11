@@ -56,7 +56,7 @@ const MANUAL_FIX_HINTS: Record<string, string> = {
   adr: "核对 ADR 编号唯一性与 src/migrations 中的裸引用是否解析到 docs/novel-cms/adr/。",
   migrations:
     "核对 0108+ 编号连续、type 合法、data/cleanup 含 -- rollback: 块；0001-0107 文件名已冻结不可改。",
-  endpoints: "将未登记 handler 归入 OpenApiDocument / access.ts 登记表（区分公开、豁免、AppBookRequest 三类）。",
+  endpoints: "将未登记 handler 归入 access.ts 登记表（区分豁免类与 AppBookRequest 两类）。",
   d1scan:
     "按 d1-full-scan-audit 流程取证：建索引迁移、改写查询，或给出量化依据后在 SQL 上方挂 // d1scan:ignore <理由>。",
 };
