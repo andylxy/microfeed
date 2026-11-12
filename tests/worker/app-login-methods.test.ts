@@ -115,6 +115,8 @@ describe("admin ajax login-methods (ADR-0050)", () => {
     expect(body.config).toEqual({
       loginEnabled: true,
       accountPasswordEnabled: true,
+      passwordResetEnabled: true,
+      bindEmailEnabled: true,
       smsEnabled: false,
       wechatEnabled: false,
       qqEnabled: false,
@@ -163,6 +165,8 @@ describe("admin ajax login-methods (ADR-0050)", () => {
     expect(await readLoginMethodsConfig(newDb())).toEqual({
       loginEnabled: true,
       accountPasswordEnabled: true,
+      passwordResetEnabled: true,
+      bindEmailEnabled: true,
       smsEnabled: false,
       wechatEnabled: false,
       qqEnabled: false,

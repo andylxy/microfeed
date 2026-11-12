@@ -17,7 +17,7 @@ async function filesUnder(directory: string): Promise<string[]> {
 }
 
 describe("API terminology", () => {
-  it("presents API keys as the public REST authentication method", async () => {
+  it("retires API keys and keeps OAuth access tokens as the only credential", async () => {
     const directories = [
       path.join(repositoryRoot, "src", "components", "admin", "api"),
       path.join(repositoryRoot, "src", "server", "api"),
@@ -30,7 +30,8 @@ describe("API terminology", () => {
 
     expect(source).not.toMatch(/\bAPI tokens?\b/iu);
     expect(source).not.toMatch(/\bAPI access tokens?\b/iu);
-    expect(source).toContain("API key");
-    expect(source).not.toContain("OAuth access token");
+    // ADR-0075 下线 API Key 直连通道后，这两个目录只剩 OAuth 凭证链路。
+    expect(source).toContain("verifyOAuthAccessToken");
+    expect(source).toContain("OAUTH_SCOPES");
   });
 });

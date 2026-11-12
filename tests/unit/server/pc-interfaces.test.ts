@@ -119,8 +119,9 @@ describe("listPcInterfaces matches the real admin ajax routes", () => {
     // 自建账号端点（account/*、auth/credential-login 等）只要求活跃账号、不绑
     // 权限码，不在授权树里出现，因此不进这份清单。
     // 注意：`/admin/ajax/feed` 是多门码条目（跨行），listPcInterfaces 按实际
-    // 端点计（ADR-0069 删 6 看板 23 个条目后为 126）。
-    expect(rows).toHaveLength(126);
+    // 端点计（ADR-0069 删 6 看板 23 个条目后为 126；ADR-0075/0076 下线
+    // API Key / OpenAPI 相关后台端点后再减 5，现为 121）。
+    expect(rows).toHaveLength(121);
   });
 
   it("keeps every path unique per method", () => {

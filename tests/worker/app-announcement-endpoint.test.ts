@@ -9,6 +9,7 @@ import {
 } from "@/server/app/announcement/store";
 import {createLoginCredential} from "@/server/auth/login-credentials";
 import {permissionId} from "@/server/rbac/seed";
+import {refreshUserSnapshotStatements} from "@/server/rbac/snapshot";
 
 /**
  * 端点 `GET /api/app/announcements` 的运行时契约（DESIGN §5.3）。
@@ -75,6 +76,9 @@ async function grantCode(userId: string, code: string): Promise<void> {
   )
     .bind(roleId, permId)
     .run();
+  // 端点从 ext_user_permissions 快照取权限码；夹具用原生 SQL 写真源表，
+  // 需补一次重算，否则快照里没有该码，请求一律 403。
+  await db.batch(refreshUserSnapshotStatements(db, userId));
 }
 
 /** 默认凭证（持 `app:announcement:read`）；传 `null` 走匿名路径。 */

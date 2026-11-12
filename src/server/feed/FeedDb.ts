@@ -521,14 +521,32 @@ export default class FeedDb {
 
     let contentJson = await this._getContent(things);
     const storedSettings = (contentJson as any).settings;
-    const hasSettings = !!storedSettings && Object.keys(storedSettings).length > 0;
     const storedChannel = (contentJson as any).channel;
     const hasChannel = !!storedChannel && Object.keys(storedChannel).length > 0;
+    // `settings` 非空不再等于「出厂初始化已跑过」：0172/0174/0178 起，迁移会直接
+    // 往里播 book_groups、book_info_statuses、ming_ci_groups 等业务分类，全新实例
+    // 走完迁移就已经有行。判据收窄到出厂默认分类 `webGlobalSettings`——它只由
+    // initDb() 写入，缺它就说明 publicBucketUrl / favicon / itemsPerPage 从未落库。
+    const initialized = !!storedSettings &&
+      Object.prototype.hasOwnProperty.call(
+        storedSettings,
+        SETTINGS_CATEGORIES.WEB_GLOBAL_SETTINGS,
+      );
 
-    if (!hasSettings) {
+    if (!initialized) {
       // 首次安装：settings 与 channel 同时为空，走完整出厂初始化。
       // initDb() 用 INSERT OR IGNORE，即便此时库中已有部分数据也不会覆盖。
-      contentJson = await this.initDb();
+      const defaults = await this.initDb();
+      // initDb() 只返回出厂默认值。迁移已播的业务分类与库里真实的主频道要保留，
+      // 否则调用方拿到的是「只剩默认项」的 settings、以及出厂占位频道。
+      contentJson = {
+        ...defaults,
+        // `_getContent` 已经读出的 activeTheme / themeMigrationCompleted 也要留住：
+        // 调用方（`server/feed/feed.ts`）靠后者判断是否还欠一次主题迁移，丢掉会重跑。
+        ...contentJson,
+        settings: {...defaults.settings, ...storedSettings},
+        channel: hasChannel ? storedChannel : defaults.channel,
+      };
     } else if (!hasChannel) {
       // 主频道被隐藏（unpublished）或未发布——这是有意行为，不应连带丢弃
       // 已持久化的站点设置，否则后台保存的 siteTitle 等会凭空消失，

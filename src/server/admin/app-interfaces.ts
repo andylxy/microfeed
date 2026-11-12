@@ -53,7 +53,7 @@ function credentialRow(path: string): AppInterfaceRow {
 }
 
 /**
- * 全部 App 接口（15 行 = 8 内容 + 3 匿名 + 4 个 `/api/app/*`）。
+ * 全部 App 接口（29 行 = 8 内容 + 17 匿名 + 4 个 `/api/app/*`）。
  * 顺序即展示顺序：先内容端点，再匿名端点，最后 `/api/app/*`。
  */
 export function listAppInterfaces(): AppInterfaceRow[] {

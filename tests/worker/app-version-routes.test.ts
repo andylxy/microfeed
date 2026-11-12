@@ -18,6 +18,7 @@ import {
 import {createLoginCredential} from "@/server/auth/login-credentials";
 import {requireAccountAccess, requireAppVersion} from "@/server/rbac/guard";
 import {permissionId} from "@/server/rbac/seed";
+import {refreshUserSnapshotStatements} from "@/server/rbac/snapshot";
 import {
   deviceIdFromRequest,
   isDeviceRevoked,
@@ -88,6 +89,9 @@ async function grantCode(userId: string, code: string): Promise<void> {
   await db.prepare("INSERT OR IGNORE INTO ext_role_permissions (role_id, permission_id) VALUES (?, ?)")
     .bind(roleId, permId)
     .run();
+  // 端点从 ext_user_permissions 快照取权限码；夹具用原生 SQL 写真源表，
+  // 需补一次重算，否则快照里没有该码，端点读不到授权。
+  await db.batch(refreshUserSnapshotStatements(db, userId));
 }
 
 /** 持 `app:version:read` 的凭证；`beforeEach` 里刷新。 */

@@ -332,8 +332,8 @@ describe("反向引用索引已从前台下线", () => {
     expect(layer.runtimeHtml).not.toContain("引用此中药的条文");
     expect(layer.runtimeHtml).not.toContain("references");
     expect(popoverData(layer).F1!).not.toHaveProperty("references");
-    // 浮层底部改为「查看条目」直达新路由，不再是旧 /i/ 链接
-    expect(layer.runtimeHtml).toContain("查看条目");
+    // 浮层只认新条目路由前缀；「查看条目」直达按钮与旧 /i/ 链接均已下线。
+    expect(layer.runtimeHtml).toContain('a[href^="/fang-yao/"]');
     expect(layer.runtimeHtml).not.toContain('href="/i/');
   });
 

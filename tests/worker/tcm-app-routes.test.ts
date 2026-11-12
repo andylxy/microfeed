@@ -28,18 +28,29 @@ import {workerCache} from "@/server/cache/worker-cache";
 
 const db = env.FEED_DB;
 const ORIGIN = "https://app.example.com";
-const CAT = "rtcat001";
+/** `book_info.id`（11 位串）——wire 上的 `bookId` / `bookNo`。 */
 const CH = "rtbook001";
+/** `book_info.book_no`（netcore 数值书号）——《目录/正文/方剂》的 JOIN 键。 */
+const BOOK_LEGACY_NO = 9900001;
 const CHAP = "rtchap001";
-const SEC = "rtsec001";
+const LINE = "rtline001";
 const FANG = "rtfang001";
+const FANG_LINE = "rtfangline01";
+/** 分类直接用迁移种子里已有的分组 key（`settings.book_groups`，0172）。 */
+const DIVISION = "shanghan";
+const DIVISION_LABEL = "伤寒金匮";
 /** 会员书用例专用：独立 id，避免撞上同文件早前用例写进的公开桶缓存。 */
 const MEMBER_BOOK = "rtbook002";
+const MEMBER_BOOK_NO = 9900002;
 const MEMBER_CHAP = "rtchap002";
 
-const INSERTED: string[] = [];
-/** 播种的频道（含用例里另建的会员书），afterEach 一并清掉。 */
-const SEEDED_CHANNELS: string[] = [CH];
+/** `{table, id}` 逆序删除：body → 主表，避免外键/唯一索引挡住清理。 */
+const INSERTED: {table: string; id: string}[] = [];
+
+function track(table: string, id: string): string {
+  INSERTED.push({table, id});
+  return id;
+}
 
 /**
  * 构造 Astro APIContext（仅路由实际用到的字段）；`as never` 让 tsc 放行。
@@ -56,102 +67,147 @@ function ctxReq(path: string, init: RequestInit): never {
   return {request: new Request(ORIGIN + path, init)} as never;
 }
 
-async function insertItem(
+/**
+ * 播种一本书（`book_info`）。`book_no` 是 netcore 数值书号，目录/正文/方剂
+ * 都靠它与 `source_book_legacy_id` JOIN，不是 `book_info.id`。
+ */
+async function seedBook(
   id: string,
-  kind: string,
-  parentId: string | null,
-  bookId: string | null,
-  status: number,
-  data: Record<string, unknown>,
-): Promise<void> {
-  INSERTED.push(id);
+  legacyNo: number,
+  opts: {hotBook?: number; name?: string} = {},
+): Promise<string> {
+  track("book_info", id);
   await db
     .prepare(
-      "INSERT OR REPLACE INTO items (id, status, data, pub_date, created_at, updated_at, " +
-        "content_text, content_text_updated_at, content_text_revision, review_status, book_id, " +
-        "tcm_kind, tcm_parent_id) VALUES (?, ?, ?, '2024-09-17T00:57:25.000Z', " +
-        "'2024-09-17T00:57:25.000Z', '2024-09-17T00:57:25.000Z', '', " +
-        "'2024-09-17T00:57:25.000Z', 1, NULL, ?, ?, ?)",
+      "INSERT INTO book_info (id, book_name, case_division, case_tag, book_no, " +
+        "author, cheng_shu, image_url, hot_book, is_enable) " +
+        "VALUES (?, ?, ?, '5', ?, '张仲景', '汉', 'Upload/a.jpg', ?, 1)",
     )
-    .bind(id, status, JSON.stringify(data), bookId, kind, parentId)
+    .bind(id, opts.name ?? "伤寒金匮・(测)", DIVISION, String(legacyNo), opts.hotBook ?? 0)
     .run();
+  return id;
+}
+
+async function seedChapter(
+  id: string,
+  legacyNo: number,
+  chapterNo: number,
+  section: number,
+  header: string,
+): Promise<string> {
+  track("book_chapter", id);
+  // `chapter_no` 全局唯一（0181），`chapter_section` 才是书内序号。
+  await db
+    .prepare(
+      "INSERT INTO book_chapter (id, chapter_no, chapter_header, source_book_legacy_id, " +
+        "chapter_section, is_enable) VALUES (?, ?, ?, ?, ?, 1)",
+    )
+    .bind(id, chapterNo, header, String(legacyNo), String(section))
+    .run();
+  return id;
+}
+
+async function seedBody(
+  id: string,
+  chapterId: string,
+  receiptNo: number,
+  text: string,
+  opts: {note?: string | null; fangJi?: string | null} = {},
+): Promise<string> {
+  track("book_chapter_body", id);
+  await db
+    .prepare(
+      "INSERT INTO book_chapter_body (id, book_chapter_id, receipt_no, section_text, " +
+        "section_note, fang_ji, bencao_level, is_enable) VALUES (?, ?, ?, ?, ?, ?, '0', 1)",
+    )
+    .bind(id, chapterId, receiptNo, text, opts.note ?? null, opts.fangJi ?? null)
+    .run();
+  return id;
+}
+
+async function seedFang(
+  id: string,
+  legacyNo: number,
+  fangNo: number,
+  name: string,
+  text: string,
+  opts: {yaoCount?: number | null; drinkNum?: string | null; yaoList?: string; legacyId?: string} = {},
+): Promise<string> {
+  track("fang_yao", id);
+  await db
+    .prepare(
+      "INSERT INTO fang_yao (id, fang_no, fang_name, fang_text, source_book_legacy_id, " +
+        "source_fang_legacy_id, yao_list, fang_drink_num, yao_count, is_enable) " +
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)",
+    )
+    .bind(
+      id,
+      fangNo,
+      name,
+      text,
+      String(legacyNo),
+      opts.legacyId ?? "880001",
+      opts.yaoList ?? "",
+      opts.drinkNum ?? null,
+      opts.yaoCount ?? null,
+    )
+    .run();
+  return id;
+}
+
+async function seedFangBody(
+  id: string,
+  fangId: string,
+  position: number,
+  showName: string,
+  opts: {amount?: string | null; weight?: string | null; extraProcess?: string | null; yaoLegacyId?: string | null} = {},
+): Promise<string> {
+  track("fang_yao_body", id);
+  await db
+    .prepare(
+      "INSERT INTO fang_yao_body (id, fang_yao_id, position, show_name, amount, weight, " +
+        "extra_process, yao_legacy_id, is_enable) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)",
+    )
+    .bind(
+      id,
+      fangId,
+      position,
+      showName,
+      opts.amount ?? null,
+      opts.weight ?? null,
+      opts.extraProcess ?? null,
+      opts.yaoLegacyId ?? null,
+    )
+    .run();
+  return id;
 }
 
 beforeEach(async () => {
-  await db
-    .prepare(
-      "INSERT OR IGNORE INTO ext_category (id, name, slug, parent_id, sort, visible) VALUES (?, '伤寒', 'rtcat', NULL, 30, 1)",
-    )
-    .bind(CAT)
-    .run();
-  INSERTED.push(CAT);
-  INSERTED.push(CH);
-  await db
-    .prepare(
-      "INSERT OR REPLACE INTO channels (id, status, is_primary, data, genre) VALUES (?, 1, NULL, ?, ?)",
-    )
-    .bind(
-      CH,
-      JSON.stringify({
-        title: "伤寒金匮・测试",
-        description: "测试",
-        // `_microfeed.genre` 必须给：迁移 0113 的 `AFTER INSERT` 触发器会用
-        // `json_extract(NEW.data, '$._microfeed.genre')` 覆写 `genre` 列（JSON 是 SSOT、
-        // 列是镜像）。只写列不写 JSON ⇒ 列被覆盖成 NULL ⇒ `getAppNav` 的
-        // `ch.genre = c.id` JOIN 匹配不上，分类凭空消失（本测试曾因此失败）。
-        _microfeed: {
-          author: "张仲景",
-          chengShu: "汉",
-          sourceImagePath: "Upload/a.jpg",
-          case: "5",
-          genre: CAT,
-        },
-      }),
-      CAT,
-    )
-    .run();
-
-  await insertItem(CHAP, "chapter", null, CH, 1, {
-    title: "第一章",
-    description: "<p>条文甲</p>",
-    content_format: "html",
-    _microfeed: {bookId: CH, section: 1},
+  // ADR-0074：App 端点读 `book_info` / `book_chapter(+body)` / `fang_yao(+body)`，
+  // 分类取迁移已播的 `settings.book_groups`（`shanghan`），不再造 `ext_category`。
+  await seedBook(CH, BOOK_LEGACY_NO);
+  await seedChapter(CHAP, BOOK_LEGACY_NO, 99000001, 1, "第一章");
+  await seedBody(LINE, CHAP, 1, "$u{桂枝}", {note: "注", fangJi: "桂枝汤"});
+  await seedFang(FANG, BOOK_LEGACY_NO, 1, "桂枝汤", "$f{桂枝汤}", {
+    yaoCount: 5,
+    drinkNum: "3",
+    yaoList: "桂枝",
   });
-  await insertItem(SEC, "section", CHAP, CH, 4, {
-    title: "第1条",
-    description: "<p>$u{桂枝}</p>",
-    content_format: "html",
-    _microfeed: {bookId: CH, receiptNo: 1, note: "注", videoMemo: "", fangList: [], bieMing: ""},
-  });
-  await insertItem(FANG, "fang", null, "tcmfang0001", 1, {
-    title: "桂枝汤",
-    description: "<p>$f{桂枝汤}</p>",
-    content_format: "html",
-    _microfeed: {
-      bookId: "tcmfang0001",
-      sourceBookId: CH,
-      yaoCount: 5,
-      drinkNum: 3,
-      yaoList: ["桂枝"],
-      fangList: [],
-      fangYaoList: [
-        {yaoId: "rtyao001", amount: "三两", weight: 300, suffix: "", showName: "桂枝", extraProcess: "去皮"},
-      ],
-    },
+  await seedFangBody(FANG_LINE, FANG, 1, "桂枝", {
+    amount: "三两",
+    weight: "300",
+    extraProcess: "去皮",
+    yaoLegacyId: "1001",
   });
 });
 
 afterEach(async () => {
   if (INSERTED.length === 0) return;
-  const itemIds = INSERTED.filter((id) => id !== CAT && id !== CH)
-    .map((id) => `'${id}'`)
-    .join(",");
-  if (itemIds) await db.exec(`DELETE FROM items WHERE id IN (${itemIds});`);
-  const channelIds = SEEDED_CHANNELS.map((id) => `'${id}'`).join(",");
-  if (channelIds) await db.exec(`DELETE FROM channels WHERE id IN (${channelIds});`);
-  await db.exec(`DELETE FROM ext_category WHERE id = '${CAT}';`);
+  // 逆序清理：正文 → 章节/方剂 → 表本体。
+  for (const {table, id} of [...INSERTED].reverse()) {
+    await db.prepare(`DELETE FROM ${table} WHERE id = ?`).bind(id).run();
+  }
   INSERTED.length = 0;
-  SEEDED_CHANNELS.length = 0;
 });
 
 async function bodyOf(res: Response): Promise<Record<string, unknown>> {
@@ -165,9 +221,17 @@ describe("TCM app route wire contract", () => {
     expect(body.code).toBe(200);
     expect(body.msg).toBe("请求成功");
     expect(Array.isArray(body.data)).toBe(true);
-    const cats = body.data as Array<{caseId: string; navList: Array<{bookNo: string}>}>;
-    const cat = cats.find((c) => c.caseId === CAT);
+    const cats = body.data as Array<{
+      caseId: string;
+      name: string;
+      navList: Array<{bookNo: string}>;
+    }>;
+    // 分类来自 `settings.book_groups`，种子里这本测试书只落在 shanghan 组；
+    // 种子书 hot_book 全为 1（不进公开档），所以组内只有我们这一本，
+    // `caseId`（组内第一本书的 id）就是 CH。
+    const cat = cats.find((c) => c.name === DIVISION_LABEL);
     expect(cat).toBeDefined();
+    expect(cat!.caseId).toBe(CH);
     expect(cat!.navList.some((b) => b.bookNo === CH)).toBe(true);
   });
 
@@ -198,40 +262,29 @@ describe("TCM app route wire contract", () => {
       await GetBookIdFang.GET(ctx(`/api/AppBookRequest/GetBookIdFang?bookId=${CH}`)),
     );
     expect(body.code).toBe(200);
-    const rows = body.data as Array<{ID: string; yaoCount: string; standardYaoList: Array<{weight: string}>}>;
+    const rows = body.data as Array<{
+      id: string;
+      yaoCount: number | null;
+      drinkNum: number | null;
+      standardYaoList: Array<{weight: string | null; amount: string | null}>;
+    }>;
     expect(rows.length).toBeGreaterThanOrEqual(1);
-    // Fang.ID 是「本方在本书内的 0-based 序号」而非 11 位 tcmId：App Gson 的
-    // IntegerTypeAdapter 只接受数值/数值字符串，下发 tcmId 会让 App 崩。
-    // 2026-10-03 拍板 A（.scratch/tcm-import/golden/compare.mts:36-39）。
-    // 本断言曾写 toBe(FANG)（11 位 id），21eb535 改实现后未同步。
-    expect(rows[0]!.ID).toBe("0");
-    expect(rows[0]!.yaoCount).toBe("5");
+    // ADR-0074 起 wire 逐字节照 netcore：方剂主键是小写 `id`（源 FangYao 主键
+    // 数值串，取 `source_fang_legacy_id`），`yaoCount` 是 JSON 数字。
+    // 旧断言写的是 `ID === "0"`（本方在书内的 0-based 序号）与字符串 "5"，
+    // 那是切换前的形状。
+    expect(rows[0]!.id).toBe("880001");
+    expect(rows[0]!.yaoCount).toBe(5);
+    expect(rows[0]!.drinkNum).toBe(3);
     expect(rows[0]!.standardYaoList[0]!.weight).toBe("300");
+    expect(rows[0]!.standardYaoList[0]!.amount).toBe("三两");
   });
 
   it("会员书：公开档端点读不到，会员档端点能读到（接线到 locals.appMember）", async () => {
-    INSERTED.push(MEMBER_BOOK);
-    SEEDED_CHANNELS.push(MEMBER_BOOK);
-    await db
-      .prepare(
-        "INSERT OR REPLACE INTO channels (id, status, is_primary, data, genre) VALUES (?, 10, NULL, ?, ?)",
-      )
-      .bind(
-        MEMBER_BOOK,
-        JSON.stringify({
-          title: "会员书",
-          description: "测试",
-          _microfeed: {author: "张仲景", genre: CAT},
-        }),
-        CAT,
-      )
-      .run();
-    await insertItem(MEMBER_CHAP, "chapter", null, MEMBER_BOOK, 1, {
-      title: "会员章",
-      description: "<p>会员条文</p>",
-      content_format: "html",
-      _microfeed: {bookId: MEMBER_BOOK, section: 1},
-    });
+    // 会员书：`book_info.hot_book = 2`（0 公开 / 1 隐藏 / 2 会员，ADR-0044）。
+    await seedBook(MEMBER_BOOK, MEMBER_BOOK_NO, {hotBook: 2, name: "会员书(测)"});
+    await seedChapter(MEMBER_CHAP, MEMBER_BOOK_NO, 99000002, 1, "会员章");
+    await seedBody("rtline002", MEMBER_CHAP, 1, "会员条文");
 
     const chaptersOf = async (appMember: boolean) => {
       const body = await bodyOf(await GetBookChapter.GET(ctxTier(

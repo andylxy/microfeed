@@ -83,6 +83,13 @@ function emptyDatabase(): SqliteFangYaoDb {
     );
     CREATE INDEX fang_yao_body_fang ON fang_yao_body (fang_yao_id);
     CREATE UNIQUE INDEX fang_yao_body_position ON fang_yao_body (fang_yao_id, position);
+
+    -- 方剂写的清桶要按源书号 JOIN 回 book_info.id，列只取
+    -- app-write-purge.ts 的 bookIdOfLegacyBookNo / bookIdOfFang 用到的两个。
+    CREATE TABLE book_info (
+      id       VARCHAR(11) PRIMARY KEY,
+      book_no  TEXT NOT NULL DEFAULT ''
+    );
   `);
   return new SqliteFangYaoDb(database);
 }

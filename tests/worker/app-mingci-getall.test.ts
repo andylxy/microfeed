@@ -4,6 +4,7 @@ import {env} from "cloudflare:workers";
 import * as GetAllMingCi from "@/pages/api/AppBookRequest/GetAllMingCi";
 import {createLoginCredential} from "@/server/auth/login-credentials";
 import {permissionId} from "@/server/rbac/seed";
+import {refreshUserSnapshotStatements} from "@/server/rbac/snapshot";
 
 /**
  * `GET /api/AppBookRequest/GetAllMingCi` 服务端纵深防御（T04 / R1 两者都做之一）。
@@ -59,6 +60,9 @@ async function grantCodes(userId: string, codes: string[]): Promise<void> {
       .bind(roleId, row.id)
       .run();
   }
+  // 端点从 ext_user_permissions 快照取权限码；夹具用原生 SQL 写真源表，
+  // 需补一次重算，否则快照里没有该码，端点读不到授权。
+  await db.batch(refreshUserSnapshotStatements(db, userId));
 }
 
 async function bearerFor(userId: string): Promise<string> {

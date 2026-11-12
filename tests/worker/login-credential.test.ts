@@ -19,12 +19,14 @@ import {
   listLoginCredentialsForUser,
   markLoginCredentialUsed,
   revokeLoginCredential,
+  verifiedLoginCredentialFromRow,
   verifyLoginCredentialToken,
 } from "@/server/auth/login-credentials";
 import {createLoginSessionCookies} from "@/server/auth/login-session";
 import {LOGIN_FAILURE} from "@/server/rate-limit/kinds";
 import {quotaSelectStatement} from "@/server/rbac/app-quota";
 import {permissionId} from "@/server/rbac/seed";
+import {refreshUserSnapshotStatements} from "@/server/rbac/snapshot";
 import {registerUserDevice} from "@/server/rbac/resolve";
 import {MAX_LOGIN_CREDENTIALS_PER_USER} from "@/shared/LoginCredential";
 
@@ -53,10 +55,16 @@ async function seedUser(id: string, role = "user", banned = 0): Promise<void> {
   ).bind(id, id.toUpperCase(), `${id}@example.com`, role, banned).run();
 }
 
+/** 夹具用原生 SQL 改真源表，需同步权限快照（ADR-0053）。 */
+async function refreshSnapshot(userId: string): Promise<void> {
+  await env.FEED_DB.batch(refreshUserSnapshotStatements(env.FEED_DB, userId));
+}
+
 async function grantRole(userId: string, roleId: string): Promise<void> {
   await env.FEED_DB.prepare(
     "INSERT OR IGNORE INTO ext_user_roles (user_id, role_id) VALUES (?, ?)",
   ).bind(userId, roleId).run();
+  await refreshSnapshot(userId);
 }
 
 // 给账号挂一个合成角色并授予一组权限码；码行不存在时补建（INSERT OR IGNORE），
@@ -82,6 +90,7 @@ async function grantCodes(userId: string, codes: string[]): Promise<void> {
       "INSERT OR IGNORE INTO ext_role_permissions (role_id, permission_id) VALUES (?, ?)",
     ).bind(roleId, row.id).run();
   }
+  await refreshSnapshot(userId);
 }
 
 beforeEach(async () => {
@@ -164,11 +173,18 @@ describe("login credential storage", () => {
     expect(after?.banned).toBe(true);
 
     // 凭证指向已删除账号：`auth_user` 缺行按封禁处理，与 `accountIsBlocked` 同口径。
-    await env.FEED_DB.prepare('DELETE FROM "auth_user" WHERE id = ?')
-      .bind("u_live_ban")
-      .run();
-    const orphan = await verifyLoginCredentialToken(env.FEED_DB, live.secret);
-    expect(orphan?.banned).toBe(true);
+    // ext_login_credentials.user_id 是无 CASCADE 的外键（0036），删账号必须先删
+    // 凭证行，库里造不出孤儿凭证；这一分支由导出的行判定函数覆盖。
+    expect(
+      verifiedLoginCredentialFromRow({
+        account_id: null,
+        banned: null,
+        expires_at_ms: null,
+        id: live.id,
+        revoked: 0,
+        user_id: "u_live_ban",
+      })?.banned,
+    ).toBe(true);
   });
 
   it("caps a user at the configured maximum and frees a slot on revoke", async () => {
@@ -304,6 +320,9 @@ describe("credential sign-in endpoint", () => {
 
   it("exchanges a body token for a cookie better-auth accepts", async () => {
     await seedUser("u_login");
+    // 后台登录门读权限快照的 admin_login_allowed（ADR-0053）；零角色账号
+    // 没有快照行，需挂一个允许登录后台的角色。
+    await grantRole("u_login", "r_editor");
     const credential = await createLoginCredential(env.FEED_DB, {
       name: "login",
       userId: "u_login",
@@ -328,6 +347,8 @@ describe("credential sign-in endpoint", () => {
 
   it("accepts a header bearer without an Origin (programmatic sign-in)", async () => {
     await seedUser("u_header");
+    // 同上：凭证换会话要过后台登录门，夹具需带允许登录的角色。
+    await grantRole("u_header", "r_editor");
     const credential = await createLoginCredential(env.FEED_DB, {
       name: "hdr",
       userId: "u_header",
@@ -791,6 +812,11 @@ describe("login credential usage tracking", () => {
       credentialId: credential.id,
       userId: "u_used",
     });
+    // 决策本身不再写 last_used（改由 middleware 在 allow 之后经 waitUntil 标记），
+    // 夹具直接调决策函数时，记录由调用方显式 stamp。
+    const beforeStamp = await listLoginCredentialsForUser(env.FEED_DB, "u_used");
+    expect(beforeStamp[0]?.lastUsedAtMs).toBeNull();
+    await markLoginCredentialUsed(env.FEED_DB, credential.id);
     const after = await listLoginCredentialsForUser(env.FEED_DB, "u_used");
     expect(typeof after[0]?.lastUsedAtMs).toBe("number");
   });

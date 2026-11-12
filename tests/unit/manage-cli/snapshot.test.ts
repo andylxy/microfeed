@@ -469,6 +469,18 @@ describe("migration upgrades from historical snapshot positions", () => {
         "utf8",
       ))
     ));
+    // 「建新表 → 拷数据 → 删旧表 → 重命名」是仓库里的重建写法（0173、0176）。
+    // DROP TABLE 会带走该表全部索引，迁移里没有对应的 DROP INDEX，故单独记一份。
+    const migrationDropTables = await Promise.all(migrations.map(async (migration) => {
+      const sql = await readFile(
+        path.join(repositoryRoot, "migrations", migration.filename),
+        "utf8",
+      );
+      const code = sql.replace(/^\s*--.*$/gmu, "");
+      return [...code.matchAll(
+        /DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?[^A-Za-z0-9_]*([A-Za-z0-9_]+)/giu,
+      )].map((match) => match[1] ?? "");
+    }));
     // 最终索引集：按迁移顺序重放每一条 create/drop，扣除像 0091 那样被后续 DROP 掉的
     // 冗余索引，同时保留 0102/0022 那种「先删后建」重建出来的索引——只看语句顺序才分得清。
     // 表被 DROP 时它的索引随表一起消失（SQLite 语义），迁移里没有对应的 DROP INDEX，
@@ -476,7 +488,12 @@ describe("migration upgrades from historical snapshot positions", () => {
     const {retired} = await migrationTableLifecycle();
     const expectedIndexes: string[] = (() => {
       const names = new Map<string, string>();
-      for (const operations of migrationIndexOps) {
+      migrationIndexOps.forEach((operations, index) => {
+        for (const table of migrationDropTables[index] ?? []) {
+          for (const [name, owner] of names) {
+            if (owner === table) names.delete(name);
+          }
+        }
         for (const operation of operations) {
           if (operation.kind === "create") {
             names.set(operation.name, indexOwnerTable(operation.sql));
@@ -484,7 +501,7 @@ describe("migration upgrades from historical snapshot positions", () => {
             names.delete(operation.name);
           }
         }
-      }
+      });
       return [...names]
         .filter(([, owner]) => !retired.has(owner) && !isDerivedTable(owner))
         .map(([name]) => name)
@@ -508,7 +525,14 @@ describe("migration upgrades from historical snapshot positions", () => {
         `PRAGMA defer_foreign_keys=ON; BEGIN TRANSACTION;\n${exported.data}\nCOMMIT;`,
       );
       const repairedIndexes = new Map<string, string>();
-      for (const operations of migrationIndexOps.slice(0, position)) {
+      migrationIndexOps.slice(0, position).forEach((operations, index) => {
+        // 与终态索引集同理：DROP TABLE 带走该表全部索引，避免把
+        // 0173/0176 重建 book_info 之前建的索引重新建回去。
+        for (const table of migrationDropTables[index] ?? []) {
+          for (const [name, sql] of repairedIndexes) {
+            if (indexOwnerTable(sql) === table) repairedIndexes.delete(name);
+          }
+        }
         for (const operation of operations) {
           if (operation.kind === "create") {
             const owner = indexOwnerTable(operation.sql);
@@ -522,7 +546,7 @@ describe("migration upgrades from historical snapshot positions", () => {
             repairedIndexes.delete(operation.name);
           }
         }
-      }
+      });
       restored.exec([...repairedIndexes.values()].join("\n"));
       // 快照 schema 会剔除派生的 FTS 虚拟表。当 released head 位于 0013（建 site_search
       // 表）之后、0090（重建触发器）之前时，重放的 0090 会 CREATE TRIGGER 引用不存在的
@@ -1414,7 +1438,8 @@ describe("snapshot archive validation", () => {
       "SELECT instanceId FROM microfeed_installation",
     ).get()).toEqual({instanceId: "target-instance"});
     expect(database.prepare(
-      "SELECT json_extract(data, '$.publicBucketUrl') AS url FROM settings",
+      "SELECT json_extract(data, '$.publicBucketUrl') AS url FROM settings " +
+        "WHERE category = 'webGlobalSettings'",
     ).get()).toEqual({url: "/media/"});
     expect(database.prepare(
       "SELECT password FROM auth_account WHERE id = 'credential'",

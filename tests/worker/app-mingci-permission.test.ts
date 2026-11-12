@@ -5,6 +5,7 @@ import {GET as mingCiPermissionGet} from "@/pages/api/app/mingci-permission";
 import {createLoginCredential} from "@/server/auth/login-credentials";
 import {RBAC_WILDCARD} from "@/server/rbac/resolve";
 import {permissionId} from "@/server/rbac/seed";
+import {refreshUserSnapshotStatements} from "@/server/rbac/snapshot";
 
 /**
  * 端点 `GET /api/app/mingci-permission` 的运行时约定（G3 单开关 → 一个布尔 `allowed`）。
@@ -63,6 +64,9 @@ async function grantCodes(userId: string, codes: string[]): Promise<void> {
       .bind(roleId, row.id)
       .run();
   }
+  // 端点从 ext_user_permissions 快照取权限码；夹具用原生 SQL 写真源表，
+  // 需补一次重算，否则快照里没有该码，端点读不到授权。
+  await db.batch(refreshUserSnapshotStatements(db, userId));
 }
 
 async function bearerFor(userId: string): Promise<string> {
@@ -137,12 +141,13 @@ describe("GET /api/app/mingci-permission", () => {
 
   it("reports a resolve failure as 500 rather than false", async () => {
     // 客户端对 500 与 false 都是静默，但运维必须能区分「服务端炸了」和「没权限」。
-    // 临时改名 ext_permissions 制造 DB 错误，`finally` 保证复原。
+    // 权限解析读 ext_user_permissions 快照（ADR-0053），临时改名它制造 DB 错误，
+    // `finally` 保证复原。
     await seedUser("u_db");
     await grantCodes("u_db", ["app:mingci:view"]);
     const secret = await bearerFor("u_db");
     await db
-      .prepare("ALTER TABLE ext_permissions RENAME TO ext_permissions_hidden")
+      .prepare("ALTER TABLE ext_user_permissions RENAME TO ext_user_permissions_hidden")
       .run();
     try {
       const response = await callWithBearer(secret);
@@ -150,7 +155,7 @@ describe("GET /api/app/mingci-permission", () => {
     } finally {
       await db
         .prepare(
-          "ALTER TABLE ext_permissions_hidden RENAME TO ext_permissions",
+          "ALTER TABLE ext_user_permissions_hidden RENAME TO ext_user_permissions",
         )
         .run();
     }

@@ -192,7 +192,8 @@ describe("admin Page editor routes", () => {
     );
     expect(editor).toContain('t("pages.needUrlPath")');
     expect(editor).toContain('t("pages.needNavLabel")');
-    expect(editor).toContain('t("pages.helpNavRssJsonNote")');
+    // ADR-0075 下线 RSS/JSON 输出后，该提示不再出现在页面编辑器里。
+    expect(editor).not.toContain('t("pages.helpNavRssJsonNote")');
     expect(editor).toContain('t("pages.helpVisibilityDescription")');
     expect(editor).toContain('t("pages.helpNavUnlistedCantAppear")');
     expect(editor).toContain('t("pages.helpNavChangeOrder")');

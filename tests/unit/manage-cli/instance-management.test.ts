@@ -956,6 +956,9 @@ describe("first-class local instances", () => {
       const command = args.join(" ");
       const itemSearch = itemSearchCommandResult(args);
       if (itemSearch) return itemSearch;
+      if (command.startsWith("d1 execute FEED_DB --local --command ")) {
+        return commandResult(JSON.stringify([{results: []}]));
+      }
       if (command.startsWith("d1 migrations apply FEED_DB --local ")) {
         return commandResult("Migrations applied");
       }

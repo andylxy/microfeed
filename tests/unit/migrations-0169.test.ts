@@ -162,7 +162,7 @@ describe("0169 在真实库上的效果", () => {
       {label: "运维建的", value: "admin"},
       {label: "邮箱注册", value: "email"},
       {label: "QQ 登录", value: "qq"},
-      {label: "back", value: "back"},
+      {label: "后台创建", value: "back"},
     ]);
   });
 
@@ -203,7 +203,7 @@ describe("0169 在真实库上的效果", () => {
 
   it("无角色的账号补上 r_readonly，已有角色的账号一条不多", async () => {
     const database = freshDatabase();
-    database.exec("INSERT INTO \"ext_roles\" VALUES ('r_editor', 'editor')");
+    database.exec("INSERT INTO \"ext_roles\" (\"id\", \"code\") VALUES ('r_editor', 'editor')");
     const insert = database.prepare('INSERT INTO "auth_user" VALUES (?, ?)');
     insert.run("u-orphan", "qq");
     insert.run("u-editor", "email");
@@ -219,8 +219,8 @@ describe("0169 在真实库上的效果", () => {
         .prepare('SELECT "user_id", "role_id" FROM "ext_user_roles" ORDER BY "user_id"')
         .all(),
     ).toEqual([
-      {role_id: "r_readonly", user_id: "u-orphan"},
       {role_id: "r_editor", user_id: "u-editor"},
+      {role_id: "r_readonly", user_id: "u-orphan"},
     ]);
   });
 });

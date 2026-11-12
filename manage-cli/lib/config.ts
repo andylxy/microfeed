@@ -815,7 +815,10 @@ export async function generateWranglerConfig(
     .replace("__REQUIRED_SECRETS__", JSON.stringify(secrets))
     .replace("__R2_BINDING__", r2Binding)
     .replace("__WEBHOOK_BINDINGS__", webhookBindings)
-    .replace("__ROUTES__", routes);
+    .replace("__ROUTES__", routes)
+    // 模板里用 JSONC 行注释说明发信变量；生成物扩展名是 .json，
+    // 写出前剥掉这些行注释，保证它是可被 JSON.parse 读取的纯 JSON。
+    .replace(/^[ \t]*\/\/.*$/gmu, "");
   await mkdir(path.dirname(targetPath), {recursive: true});
   const temporaryPath = `${targetPath}.tmp`;
   await writeFile(temporaryPath, rendered, "utf8");

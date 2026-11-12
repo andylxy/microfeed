@@ -75,14 +75,18 @@ async function seedChapter(
   bookLegacyNo: number,
   section: number,
   header: string,
+  chapterNo: number = section,
 ): Promise<string> {
   track("book_chapter", id);
+  // `chapter_no` 是全局 UNIQUE（0181 的 book_chapter_no_unique），与
+  // `chapter_section`（每本书内自己的序号）不是一回事：多本书出现同一 section
+  // 时，chapter_no 必须另给值，否则撞唯一索引。
   await db
     .prepare(
       "INSERT INTO book_chapter (id, chapter_no, chapter_header, " +
         "source_book_legacy_id, chapter_section, is_enable) VALUES (?, ?, ?, ?, ?, 1)",
     )
-    .bind(id, section, header, String(bookLegacyNo), String(section))
+    .bind(id, chapterNo, header, String(bookLegacyNo), String(section))
     .run();
   return id;
 }
@@ -269,9 +273,15 @@ describe("TCM app read functions（新模块表数据源）", () => {
     await seedBookInfo(BOOK_ID);
     const ch1 = await seedChapter("tcmchapter01", BOOK_NO, 99000001, "伤寒杂病论序(张机序)");
     await seedChapter("tcmchapter02", BOOK_NO, 99000002, "辨太阳病脉证并治");
-    // 另一本书的同名章不应串进来（书号不同）。
+    // 另一本书的同名章（同 section、同标题）不应串进来（书号不同）。
     await seedBookInfo(MEMBER_BOOK_ID, {no: MEMBER_BOOK_NO, hotBook: 2});
-    await seedChapter("tcmchapter09", MEMBER_BOOK_NO, 99000001, "别的书");
+    await seedChapter(
+      "tcmchapter09",
+      MEMBER_BOOK_NO,
+      99000001,
+      "伤寒杂病论序(张机序)",
+      99000009,
+    );
 
     const chapters = await getAppBookChapters(db, BOOK_ID);
     expect(chapters).toHaveLength(2);

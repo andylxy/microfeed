@@ -1616,7 +1616,10 @@ describe("RBAC user CRUD endpoints", () => {
     expect(deleted.status).toBe(200);
     const afterDelete = await deleted.json() as Awaited<ReturnType<typeof readRbacUsers>>;
     expect(afterDelete.users.find((entry) => entry.id === newUser?.id)).toBeUndefined();
-  });
+    // 本用例要走 4 次口令哈希（bootstrap 建管理员、邮箱登录校验、后台建两个账号），
+    // 单文件跑约 20s；全量套件下 worker 池争抢时超过默认 30s 的 testTimeout。
+    // 只放宽这一条，不抬全局上限，免得掩盖别的慢用例。
+  }, 120_000);
 });
 
 describe("RBAC device administration (Gap E)", () => {

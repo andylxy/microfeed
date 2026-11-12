@@ -329,8 +329,10 @@ describe("共享边界", () => {
     expect(source.match(/^export\s+(?!default\b)/gmu)).toBeNull();
   });
 
-  it("全仓只有一个倒计时定时器与一份卡片网格", async () => {
-    const files = await filesUnder(path.join(repositoryRoot, "src"));
+  it("cloud-usage 模块内只有一个倒计时定时器与一份卡片网格", async () => {
+    // 只扫 cloud-usage 目录：AppCacheApp 的页面时钟也有 setInterval，
+    // 它属于另一个模块，不参与这份共享件的唯一性约束。
+    const files = await filesUnder(cloudUsageDirectory);
     const sources = await Promise.all(files.map((file) => readFile(file, "utf8")));
 
     expect(sources.join("\n").match(/setInterval\(/gu)?.length).toBe(1);

@@ -70,6 +70,13 @@ function emptyDatabase(): SqliteBookInfoDb {
       ext1 VARCHAR(255), ext2 VARCHAR(255), ext3 VARCHAR(255), ext4 VARCHAR(255), ext5 VARCHAR(255),
       ext6 VARCHAR(255), ext7 VARCHAR(255), ext8 VARCHAR(255), ext9 VARCHAR(255), ext10 VARCHAR(255)
     );
+    -- 0181 起的写路径清桶会在删书前反查该书全部章 id，列只取
+    -- app-write-purge.ts 的 chapterIdsOfBook / bookIdOfChapter 用到的三个。
+    CREATE TABLE book_chapter (
+      id                     VARCHAR(11) PRIMARY KEY,
+      source_book_id         VARCHAR(11),
+      source_book_legacy_id  VARCHAR(64)
+    );
   `);
   return new SqliteBookInfoDb(database);
 }

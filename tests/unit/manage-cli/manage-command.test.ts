@@ -52,7 +52,6 @@ describe("repository management command", () => {
         "tests/worker/api-item-service.test.ts " +
         "tests/worker/bootstrap-admin.test.ts " +
         "tests/worker/installation-identity.test.ts " +
-        "tests/worker/item-idempotency.test.ts " +
         "tests/worker/item-search.test.ts " +
         "tests/worker/pages-site-files.test.ts " +
         "tests/worker/password-setup.test.ts " +

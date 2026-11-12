@@ -133,10 +133,11 @@ describe("seed.ts 的生成标记区", () => {
 
   it("标记区里每个码恰好出现一次", () => {
     const codes = [...region.matchAll(/\{code:\s*"([^"]+)"/gu)].map((item) => item[1]);
-    // 先断言「确实匹配到了东西」。少了这一句，切片一旦切错地方，`codes` 为空，
-    // 下面那条 `duplicated` 恒为 `[]`，用例静默通过——本轮之前就吃过一次这种亏。
+    // 先断言「确实匹配到了东西」，并与 seed 导出的真源条目数对齐
+    // （通配码不进标记区，故先排除）。少了这一句，切片一旦切错地方，
+    // `codes` 为空，下面那条 `duplicated` 恒为 `[]`，用例静默通过。
     expect(codes.length, `标记区里没解析出任何码，切片可能切错了：\n${region.slice(0, 200)}`)
-      .toBeGreaterThan(60);
+      .toBe(RBAC_PERMISSIONS.filter((permission) => permission.code !== "*").length);
     const duplicated = codes.filter((code, index) => codes.indexOf(code) !== index);
     expect(duplicated, `这些码在标记区里重复：${duplicated.join(", ")}`).toEqual([]);
   });

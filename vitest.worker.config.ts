@@ -41,5 +41,10 @@ export default defineConfig({
     env: {TZ: "UTC"},
     include: ["tests/worker/**/*.test.ts"],
     setupFiles: ["./tests/worker/setup.ts"],
+    // 每个 worker 实例都要重放 migrations 目录里的全部种子（10 本书 / 445 章 /
+    // 8066 条正文 / 804 方）。本机 Windows 上 miniflare 冷启动常超过默认的
+    // 5 秒，超时会连带污染该实例的 D1 状态，制造出与业务无关的连锁失败。
+    testTimeout: 30_000,
+    hookTimeout: 120_000,
   },
 });

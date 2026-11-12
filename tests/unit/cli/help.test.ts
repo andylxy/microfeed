@@ -31,7 +31,7 @@ describe("microfeed CLI help", () => {
     expect(HELP).toContain("--json");
     expect(HELP).toContain("MICROFEED_API_KEY");
     expect(HELP).toContain("MICROFEED_URL");
-    expect(HELP).toContain("yarn microfeed item create --help");
+    expect(HELP).toContain("item create --help");
     expect(HELP).toContain("https://docs.microfeed.org/microfeed-cli/");
     expect(HELP).not.toContain("<origin>");
     expect(HELP).not.toContain("<profile>");
@@ -108,7 +108,7 @@ describe("microfeed CLI help", () => {
   });
 
   it("recommends the ignored microfeed workspace for webhook scaffolds", () => {
-    const help = renderCliHelp(["webhook", "scaffold"]);
+    const help = renderCliHelp(["webhook", "scaffold"], YARN_CLI_INVOCATION);
     expect(help).toContain(".microfeed/webhooks/<endpoint-name>/");
     expect(help).toContain(
       "yarn microfeed webhook scaffold .microfeed/webhooks/endpoint1",
@@ -164,7 +164,7 @@ describe("microfeed CLI help", () => {
 
   it("renders comprehensive help for every command and subcommand", () => {
     for (const topic of CLI_HELP_TOPICS) {
-      const help = renderCliHelp(topic.path);
+      const help = renderCliHelp(topic.path, YARN_CLI_INVOCATION);
       expect(help).toContain(
         topic.usage.replaceAll(NPX_CLI_INVOCATION, YARN_CLI_INVOCATION),
       );

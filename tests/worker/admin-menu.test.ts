@@ -61,6 +61,15 @@ async function groupCodes(): Promise<Set<string>> {
   return new Set((rows.results ?? []).map((row) => row.code));
 }
 
+/** 侧栏只取 is_visible = 1 的 desktop page 节点（0198 起 page_api 隐藏）。 */
+async function visiblePageCount(): Promise<number> {
+  const row = await env.FEED_DB.prepare(
+    "SELECT COUNT(*) AS count FROM ext_permission_nodes " +
+      "WHERE audience = 'desktop' AND kind = 'page' AND is_visible = 1",
+  ).first<{count: number}>();
+  return Number(row?.count ?? 0);
+}
+
 afterEach(async () => {
   await env.FEED_DB.batch([
     env.FEED_DB.prepare("DELETE FROM ext_user_roles"),
@@ -215,7 +224,7 @@ describe("readAdminMenu", () => {
   });
 
   it("shows a wildcard holder everything, and a legacy admin only its grants", async () => {
-    const pageCount = Object.values(ADMIN_MENU_CODES).length;
+    const pageCount = await visiblePageCount();
     const groupCount = (await groupCodes()).size;
 
     const superPermissions = await seedAccount(SUPERS, "r_super_admin", "user");
@@ -316,7 +325,7 @@ describe("readAdminMenu", () => {
       ADMIN_MENU_CODES.SITE_FILES,
       ADMIN_MENU_CODES.SETTINGS,
       "group_integration",
-      ADMIN_MENU_CODES.API,
+      // ADR-0075 下线三张 api 页后，0198 把 page_api 节点设为隐藏，侧栏不再有它。
       ADMIN_MENU_CODES.WEBHOOKS,
       "group_account",
       ADMIN_MENU_CODES.RBAC,

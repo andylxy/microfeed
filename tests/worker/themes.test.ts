@@ -584,6 +584,10 @@ describe("versioned theme storage", () => {
       previewFixture: "fixtures/preview.json",
     };
     source.bundle.webHeader = "<script>document.body.dataset.theme='ran'</script>";
+    // 站点数据预览要能从渲染结果里看出「用的是真实站点条目」。搜索索引
+    // （`data-microfeed-search-*`）已从主题契约下线（`theme-kit.test.ts`
+    // 现在断言它不存在），所以改用模板直接输出条目标题。
+    source.bundle.webFeed = "<main>{{title}}|{{items.0.title}}</main>";
     const previewFixture = {
       items: [{
         _microfeed: {
@@ -654,9 +658,9 @@ describe("versioned theme storage", () => {
       ),
       theme,
     );
-    expect(await sitePreview.text()).toContain(
-      '"url":"https://publisher.example/preview-search-result"',
-    );
+    const sitePreviewHtml = await sitePreview.text();
+    expect(sitePreviewHtml).toContain("Theme preview search destination");
+    expect(sitePreviewHtml).not.toContain("Theme-specific fixture preview");
 
     const unknownData = await themePreviewResponse(
       env,

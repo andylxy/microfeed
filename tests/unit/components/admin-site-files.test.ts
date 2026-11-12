@@ -98,7 +98,8 @@ describe("Site File editor", () => {
     );
 
     expect(output).toContain('href="https://mustache.github.io/"');
-    expect(output).toContain('href="/json/"');
+    // ADR-0075 下线公开 JSON 输出后，编辑器不再链到 /json/。
+    expect(output).not.toContain('href="/json/"');
     expect(output).toContain('rel="noopener noreferrer"');
     expect(output).toContain('target="_blank"');
     expect(output).toContain("up to 100 newest Published items");

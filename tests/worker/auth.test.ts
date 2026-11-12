@@ -19,6 +19,7 @@ import {
   revokeOAuthConnectionAndTokens,
   revokeOAuthConsentAndTokens,
 } from "@/server/auth/oauth-admin";
+import {refreshUserSnapshotStatements} from "@/server/rbac/snapshot";
 import {API_BASE_PATH} from "@/shared/ApiVersion";
 import {OAUTH_ACCESS_TOKEN_PREFIX, OAUTH_REFRESH_TOKEN_PREFIX} from "@/shared/OAuth";
 import {ALL, hasExactRegisteredRedirect} from "@/pages/api/auth/[...all]";
@@ -841,6 +842,9 @@ describe("账号密码登录的「角色允许登录后台」门", () => {
     await env.FEED_DB.prepare(
       "INSERT OR IGNORE INTO ext_user_roles (user_id, role_id) VALUES (?, 'r_editor')",
     ).bind(deniedId).run();
+    // 后台登录门读权限快照的 admin_login_allowed（ADR-0053）；夹具用原生 SQL
+    // 加角色后需补一次重算，并集才会落到快照行。
+    await env.FEED_DB.batch(refreshUserSnapshotStatements(env.FEED_DB, deniedId));
     const response = await signInDeniedUser();
     expect(response.status).toBe(200);
     expect(response.headers.get("set-cookie")).toBeTruthy();
