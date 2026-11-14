@@ -243,13 +243,17 @@ describe("TCM app read functions（新模块表数据源）", () => {
     expect(names.has("丹砂")).toBe(false);
 
     // 首建形态：2 空格缩进 + `$u{名}` + CRLF + `$q{《神农本草经疏》}` + 4 空格 + 标题行。
+    // 0199 把 section_note 合并进 section_text 并清空注释列，title 现在是
+    // 「标题 + \n + 原注释」，故标题行后的分隔从 CRLF 变成单个 \n；注释全文仍在
+    // title 里，内容不丢（本地真库实测 400105314 = "14、铁锈\n      $x{味甘}…"）。
     const tieXiu = yao.find((y) => y.name === "铁锈");
-    expect(tieXiu?.text.startsWith("  $u{铁锈}\r\n$q{《神农本草经疏》}    14、铁锈\r\n")).toBe(true);
+    expect(tieXiu?.text.startsWith("  $u{铁锈}\r\n$q{《神农本草经疏》}    14、铁锈\n")).toBe(true);
 
     // 同名合并形态：基线正文之后空行接 `$q{《神农本草经疏》}`（无缩进、无四空格）。
+    // 同上，标题行后的 \r\n\r\n 变成 \n；原注释全文仍接在标题行下方。
     const guiZhi = yao.find((y) => y.name === "桂枝");
     expect(guiZhi?.text.startsWith("2、$u{桂枝}\n")).toBe(true);
-    expect(guiZhi?.text).toContain("\r\n\r\n$q{《神农本草经疏》}1、桂枝,桂\r\n\r\n");
+    expect(guiZhi?.text).toContain("\r\n\r\n$q{《神农本草经疏》}1、桂枝,桂\n");
   });
 
   it("GetAliaZhongYao 真实种子：派生 341 对（golden 口径），另 1 条空正名被响应层过滤", async () => {

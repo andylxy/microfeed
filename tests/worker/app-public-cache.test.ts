@@ -16,6 +16,7 @@ import * as GetAliaZhongYao from "@/pages/api/AppBookRequest/GetAliaZhongYao";
 import * as GetBookChapter from "@/pages/api/AppBookRequest/GetBookChapter";
 import * as GetNav from "@/pages/api/AppBookRequest/GetNav";
 import {purgeAppBookCache, purgeAppNavCache} from "@/server/cache/app-cache";
+import {APP_BOOK_CHAPTERS_CACHE} from "@/server/cache/app-cache-keys";
 
 const CACHE_ORIGIN = "https://app-cache.microfeed.internal";
 const ORIGIN = "https://app.example.com";
@@ -48,7 +49,7 @@ function peekCache(): WorkerCache {
 
 /**
  * `cacheKey` 是 `CACHE_ORIGIN` 之下的完整路径——`caches.default` 的键就是整个
- * URL，所以带分键的端点要传 `"/app/book-chapters/<bookId>:<tier>"` 这样的完整路径，不能只传裸名字。
+ * URL，所以带分键的端点要传 `"/app/" + APP_BOOK_CHAPTERS_CACHE + "/<bookId>:<tier>"` 这样的完整路径，不能只传裸名字。
  */
 async function expectCachedAfterFirst(
   path: string,
@@ -107,7 +108,7 @@ describe("App 公共端点服务端缓存", () => {
     await expectCachedAfterFirst(
       `/api/AppBookRequest/GetBookChapter?bookId=${EMPTY_BOOK_ID}`,
       GetBookChapter.GET,
-      `/app/book-chapters/${EMPTY_BOOK_ID}:public`,
+      `/app/${APP_BOOK_CHAPTERS_CACHE}/${EMPTY_BOOK_ID}:public`,
     );
   });
 
@@ -142,7 +143,7 @@ describe("App 公共端点服务端缓存", () => {
     }
     expect(
       await peekCache().match(
-        new URL(`/app/book-chapters/${failBookId}:public`, CACHE_ORIGIN),
+        new URL(`/app/${APP_BOOK_CHAPTERS_CACHE}/${failBookId}:public`, CACHE_ORIGIN),
       ),
     ).toBeUndefined();
   });
@@ -171,7 +172,7 @@ describe("App 公共端点服务端缓存", () => {
     expect(await peekCache().match(keyOf("/app/nav-v3/public"))).toBeDefined();
     expect(await peekCache().match(keyOf("/app/nav-v3/member"))).toBeDefined();
     expect(
-      await peekCache().match(keyOf(`/app/book-chapters/${EMPTY_BOOK_ID}:public`)),
+      await peekCache().match(keyOf(`/app/${APP_BOOK_CHAPTERS_CACHE}/${EMPTY_BOOK_ID}:public`)),
     ).toBeDefined();
 
     await purgeAppBookCache(EMPTY_BOOK_ID);
@@ -179,14 +180,14 @@ describe("App 公共端点服务端缓存", () => {
     expect(await peekCache().match(keyOf("/app/nav-v3/public"))).toBeUndefined();
     expect(await peekCache().match(keyOf("/app/nav-v3/member"))).toBeUndefined();
     expect(
-      await peekCache().match(keyOf(`/app/book-chapters/${EMPTY_BOOK_ID}:public`)),
+      await peekCache().match(keyOf(`/app/${APP_BOOK_CHAPTERS_CACHE}/${EMPTY_BOOK_ID}:public`)),
     ).toBeUndefined();
   });
 
   it("purgeAppNavCache 只清目录两桶，不碰书章节表（分组/状态写路径）", async () => {
     // 分组清单与状态清单的整表写只动目录的分类名 / 顺序 / 分档口径，书数据不动，
     // 所以那条清缓存路径只清 nav-v3 两桶，不能顺手清掉书章节表。若误清章节表，
-    // 下面这条 book-chapters 断言会失败。
+    // 下面这条章节目录桶断言会失败。
     // （GetNav 已改读 `settings.book_groups` + `book_info`，`extCategory` 不再是
     //  调用方——ADR-0074。）
     await warmPurgeBuckets();
@@ -194,7 +195,7 @@ describe("App 公共端点服务端缓存", () => {
     expect(await peekCache().match(keyOf("/app/nav-v3/public"))).toBeDefined();
     expect(await peekCache().match(keyOf("/app/nav-v3/member"))).toBeDefined();
     expect(
-      await peekCache().match(keyOf(`/app/book-chapters/${EMPTY_BOOK_ID}:public`)),
+      await peekCache().match(keyOf(`/app/${APP_BOOK_CHAPTERS_CACHE}/${EMPTY_BOOK_ID}:public`)),
     ).toBeDefined();
 
     await purgeAppNavCache();
@@ -203,7 +204,7 @@ describe("App 公共端点服务端缓存", () => {
     expect(await peekCache().match(keyOf("/app/nav-v3/member"))).toBeUndefined();
     // 章节表两桶必须保留：分类写路径不负责清它们。
     expect(
-      await peekCache().match(keyOf(`/app/book-chapters/${EMPTY_BOOK_ID}:public`)),
+      await peekCache().match(keyOf(`/app/${APP_BOOK_CHAPTERS_CACHE}/${EMPTY_BOOK_ID}:public`)),
     ).toBeDefined();
   });
 });

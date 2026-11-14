@@ -50,19 +50,42 @@ export async function loadFangRefsForBook(
   return map;
 }
 
-export async function findYaoRefByName(
+/** 按正名点查 `zhong_yao`，可见性只认 `deleted_at IS NULL`。 */
+async function findZhongYaoRow(
   db: D1Database,
-  pureName: string,
-): Promise<MarkerRef | null> {
-  const name = normalizeYaoName(pureName);
-  if (!name) return null;
-  const row = await db
+  name: string,
+): Promise<{id: string; zhong_yao_name: string | null} | null> {
+  return db
     .prepare(
       "SELECT id, zhong_yao_name FROM zhong_yao " +
         "WHERE zhong_yao_name = ? AND deleted_at IS NULL LIMIT 1",
     )
     .bind(name)
     .first<{id: string; zhong_yao_name: string | null}>();
+}
+
+/**
+ * 中药引用按名解析。先按正名直查 `zhong_yao`；未命中且调用方给了别名映射
+ * （`getDerivedYaoAliases` 的「别名 → 正名」）时，用别名换正名再回查一次。
+ *
+ * 传 `aliasToCanonical` 的意义：本草等书正文常写别名（如 `吴萸`），直查
+ * `zhong_yao` 落空，靠映射接到正名条目页。不传则维持旧的正名直查行为，
+ * 现有调用与测试不受影响。别名单一真源是 `getDerivedYaoAliases`，这里只消费。
+ */
+export async function findYaoRefByName(
+  db: D1Database,
+  pureName: string,
+  aliasToCanonical?: Map<string, string>,
+): Promise<MarkerRef | null> {
+  const name = normalizeYaoName(pureName);
+  if (!name) return null;
+  let row = await findZhongYaoRow(db, name);
+  if (!row && aliasToCanonical) {
+    const canonical = aliasToCanonical.get(name);
+    if (canonical && canonical !== name) {
+      row = await findZhongYaoRow(db, canonical);
+    }
+  }
   if (!row) return null;
   const id = String(row.id);
   return {

@@ -83,7 +83,7 @@ describe("bucket → TTL tier mapping", () => {
   it("maps each cache name to its bucket", () => {
     expect(BUCKET_OF_CACHE).toEqual({
       "nav-v3": "nav",
-      "book-chapters": "chapters",
+      "book-chapters-v2": "chapters",
       "chapter-content-v1": "content",
       "book-fang-v1": "fang",
       zhongyao: "zhongyao",

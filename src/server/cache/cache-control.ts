@@ -54,7 +54,7 @@ export const APP_CACHE_CONTROL_TTL = 300;
 /** 缓存名 → 桶。`app-cache-keys.ts` 的常量值作键，改缓存名时要同步这里。 */
 export const BUCKET_OF_CACHE: Record<string, AppCacheBucket> = {
   "nav-v3": "nav",
-  "book-chapters": "chapters",
+  "book-chapters-v2": "chapters",
   "chapter-content-v1": "content",
   "book-fang-v1": "fang",
   zhongyao: "zhongyao",

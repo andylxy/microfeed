@@ -15,7 +15,7 @@ import {
   renderTcmMarkers,
   type TcmMarkerStyle,
 } from "@/shared/TcmMarkers";
-import {getAppStyleConfig, type AppStyleItem} from "./reads";
+import {getAppStyleConfig, getDerivedYaoAliases, type AppStyleItem} from "./reads";
 import {
   findYaoRefByName,
   getFangPopoverData,
@@ -306,10 +306,18 @@ export async function buildTcmMarkerLayer(
     ? await loadFangRefsForBook(db, opts.currentBookId)
     : new Map<string, MarkerRef>();
   const yaoCache = new Map<string, MarkerRef | null>();
+  // 别名映射懒加载：正名直查落空才拉一次「别名 → 正名」（整页共享），
+  // 避免每个药名都跑三表查询；全命中时零开销。
+  let aliasToCanonical: Map<string, string> | null = null;
   const loadYao = async (pureName: string): Promise<MarkerRef | null> => {
     const key = normalizeYaoName(stripYaoNo(pureName));
     if (!yaoCache.has(key)) {
-      yaoCache.set(key, await findYaoRefByName(db, key));
+      let ref = await findYaoRefByName(db, key);
+      if (ref === null) {
+        aliasToCanonical ??= await getDerivedYaoAliases(db);
+        ref = await findYaoRefByName(db, key, aliasToCanonical);
+      }
+      yaoCache.set(key, ref);
     }
     return yaoCache.get(key) ?? null;
   };

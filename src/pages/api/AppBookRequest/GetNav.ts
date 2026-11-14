@@ -7,8 +7,9 @@ import {
 } from "@/server/cache/app-cache";
 import {getAppNav, tierFromAppMember, type AppNavTier} from "@/server/tcm/reads";
 
-// 缓存键带版本号：GetNav 的 24h 共享缓存不随部署失效，改收录状态后必须换键，
-// 否则旧响应会继续吐最多一天。旧键自然过期，无需清理。缓存名走
+// 缓存键带版本号：GetNav 的共享缓存（`nav` 档默认 TTL 3600s，即 1 小时）不随
+// 部署失效，改收录状态后必须换键，否则旧响应会继续吐最多 1 小时。旧键自然过期，
+// 无需清理。缓存名走
 // `APP_NAV_CACHE` 常量——写桶与清桶（`purgeAppBookCache`）共用同一个值。
 //
 // 两个内容桶：会员与公开各一份（键后缀就是档位值）。桶只由「是否会员」这一位

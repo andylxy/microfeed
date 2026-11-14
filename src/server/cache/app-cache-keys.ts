@@ -23,8 +23,13 @@ const APP_CACHE_ORIGIN = "https://app-cache.microfeed.internal";
 export const APP_NAV_CACHE = "nav-v3";
 /** 目录的两只内容桶：会员与公开。 */
 export const APP_NAV_TIERS = ["member", "public"] as const;
-/** 一本书的章节目录缓存名（键后缀是 `<bookId>:<tier>`）。 */
-export const APP_BOOK_CHAPTERS_CACHE = "book-chapters";
+/** 一本书的章节目录缓存名（键后缀是 `<bookId>:<tier>`）。
+ *
+ *  带 `-v2`：目录口径改过一次（排序键 `chapter_section` → `chapter_no`，并去掉
+ *  `is_enable` 过滤），旧键里的响应是错的且 TTL 24h、部署不会失效，换名字让新
+ *  响应落到新键，旧条目自然过期。改这里必须同步 `cache-control.ts` 的
+ *  `BUCKET_OF_CACHE`。 */
+export const APP_BOOK_CHAPTERS_CACHE = "book-chapters-v2";
 /** 章节正文缓存名（ADR-0048 D2；键后缀是 `<chapterId>:<tier>`）。 */
 export const APP_CHAPTER_CONTENT_CACHE = "chapter-content-v1";
 /** 一本书的方剂缓存名（ADR-0048 D2；键后缀是 `<bookId>:<tier>`）。 */

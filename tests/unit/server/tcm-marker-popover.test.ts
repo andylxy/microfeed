@@ -104,6 +104,19 @@ function makeRealDb(options: {
       id TEXT PRIMARY KEY, zhong_yao_no INTEGER, zhong_yao_name TEXT,
       zhong_yao_bei_ming TEXT, zhong_yao_text TEXT, zhong_yao_list TEXT, deleted_at TEXT
     );
+    -- 别名回退（中药名直查落空后走 getDerivedYaoAliases）会读这三张表；
+    -- 空表即可：本夹具不造别名，只保证缺表不崩、回退查空后按未命中处理。
+    CREATE TABLE yao_alia (
+      id TEXT PRIMARY KEY, yao_alia_no INTEGER, yao_alia_bie_ming TEXT,
+      yao_alia_name TEXT, is_enable INTEGER, deleted_at TEXT
+    );
+    CREATE TABLE book_chapter (
+      id TEXT PRIMARY KEY, source_book_legacy_id TEXT, deleted_at TEXT
+    );
+    CREATE TABLE book_chapter_body (
+      id TEXT PRIMARY KEY, book_chapter_id TEXT, bie_ming TEXT,
+      receipt_no INTEGER, deleted_at TEXT
+    );
   `);
 
   const markerInsert = database.prepare(

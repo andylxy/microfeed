@@ -273,9 +273,9 @@ async function withEmpty<T>(label: string, op: () => Promise<T>): Promise<T> {
  * 与 {@link withEmpty} 的差别只在失败处理：读取失败留痕后就地抛出。
  *
  * 走共享缓存的读取（getAppNav / getAppBookChapters）用这一支：失败降级成空值
- * 会被 `cachedAppResponse` 当成成功响应写进 24h 缓存，一次瞬时故障会让整只桶
- * 持续吐空；抛出的失败既不进缓存、也不再读库，调用方（端点）把 500 交还给
- * App，由 App 按既有失败路径保留旧快照。
+ * 会被 `cachedAppResponse` 当成成功响应写进共享缓存（1~24 小时，按桶而定），
+ * 一次瞬时故障会让整只桶持续吐空；抛出的失败既不进缓存、也不再读库，调用方
+ * （端点）把 500 交还给 App，由 App 按既有失败路径保留旧快照。
  */
 async function withRethrow<T>(label: string, op: () => Promise<T>): Promise<T> {
   try {
@@ -321,8 +321,8 @@ export async function getAppNav(
   db: D1Database,
   tier: AppNavTier = "public",
 ): Promise<AppNavCategory[]> {
-  // 失败抛出而非降级空值：本函数的结果进 24h 共享缓存，空值会被当成成功响应
-  // 写入缓存（见 withRethrow）。
+  // 失败抛出而非降级空值：本函数的结果进 `nav` 档共享缓存（默认 1 小时），
+  // 空值会被当成成功响应写入缓存（见 withRethrow）。
   return withRethrow("getAppNav", async () => {
     const groups = await loadBookGroups(db);
     if (groups.length === 0) return [];
@@ -387,6 +387,15 @@ async function bookIsMemberOnly(db: D1Database, bookId: string): Promise<boolean
 /**
  * 一本书的目录——数据源切到 `book_chapter`（按 `source_book_legacy_id` = `book_no`）。
  *
+ * 排序键 `chapter_no`（INTEGER）：`chapter_section` 只是源 `ChapterSection` 的保真副本，
+ * 列类型是 VARCHAR，按它排序会把「10」排在「2」前面，App 目录整本错位。web 前台
+ * `listVolumesByBook` 同样用 `chapter_no`，两端口径一致。
+ *
+ * 不筛 `is_enable`：前台 web 目录（`listVolumesByBook`）与卷正文（`getVolumeWithSections`）
+ * 都只挡软删，不挡 `is_enable`。App 曾按源 .NET 的 `Status.ENABLE` 复刻这条过滤，结果
+ * 源数据里 102 行 `is_enable = 0` 的卷在 App 整本消失（神农本草经疏 79 卷只剩 2 卷、
+ * 金匮要略・(人纪) 25 卷全空），与 web 不一致；此处对齐 web。
+ *
  * 公开档请求会员书时返回空目录：会员门与正文接口同一口径，避免「目录看不到、
  * 正文却读得到」。一次主键查 `book_info.hot_book` 判断；该端点有 24h 缓存，只在
  * 未命中时多这一行读取。
@@ -400,14 +409,13 @@ export async function getAppBookChapters(
   return withRethrow("getAppBookChapters", async () => {
     if (tier !== "member" && await bookIsMemberOnly(db, bookId)) return [];
     const {results} = await db
-      // d1scan:ignore 单本书目录 ORDER BY chapter_section：TEMP B-TREE 只排该书章节（单书上界 81 行，实测 0.02ms），小表排序不值得为它加索引；结果进 24h 共享缓存。
+      // d1scan:ignore 单本书目录 ORDER BY chapter_no：TEMP B-TREE 只排该书章节（单书上界 81 行，实测 0.02ms），小表排序不值得为它加索引；结果进 24h 共享缓存。
       .prepare(
         "SELECT bc.id, bc.chapter_section, bc.chapter_header " +
           "FROM book_chapter bc " +
           "JOIN book_info bi ON bi.book_no = bc.source_book_legacy_id " +
           "WHERE bi.id = ? AND bi.deleted_at IS NULL AND bc.deleted_at IS NULL " +
-          "AND bc.is_enable = 1 " +
-          "ORDER BY bc.chapter_section, bc.id",
+          "ORDER BY bc.chapter_no, bc.id",
       )
       .bind(bookId)
       .all();
