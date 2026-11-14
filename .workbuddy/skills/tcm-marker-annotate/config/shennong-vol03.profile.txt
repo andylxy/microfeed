@@ -1,0 +1,15 @@
+# 标注 profile：一批「同规则」标注的范围 + 策略。换批 = 另建 profile，脚本不动。
+# 《神农本草经疏》卷之三~卷三十（本草正条·各部，有药名药条，标 section_note）。
+# 规则全文 = docs/plan/2026-11-13-shennong-bencao-markers.md §标注规则
+
+[profile]
+# 书 key（book_chapter.source_book_id）
+source_book_id = OsOP62cyp3j
+# 领域词典（相对 config/ 目录）
+dict = shennong.dict.txt
+# 炮制/修饰前缀字。卷三不含「汁」（与卷二 profile 的唯一前缀差异）。
+prefix = 炙生熟炒煨煅制酒盐姜醋蜜焦炭飞陈
+# 性味策略：standalone = 味甘/性微寒/无毒 三规则 + STOP_AFTER 边界，病证叙述句单字寒热温平不误标。
+flavor = standalone
+# 本批正文所在列
+column = section_note

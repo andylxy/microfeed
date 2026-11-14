@@ -1,0 +1,17 @@
+# 标注 profile：一批「同规则」标注的范围 + 策略。换批 = 另建 profile，脚本不动。
+# 《神农本草经疏》卷之二（续序例下·诸病主治，无药名类，标 section_text）。
+# 规则全文 = docs/plan/2026-11-13-shennong-bencao-markers.md §标注规则
+
+[profile]
+# 书 key（book_chapter.source_book_id）
+source_book_id = OsOP62cyp3j
+# 领域词典（相对 config/ 目录）
+dict = shennong.dict.txt
+# 炮制/修饰前缀字：仅当紧跟词典药名时并入药名（如 炙+甘草=炙甘草）。卷二含「汁」。
+prefix = 炙生熟炒煨煅制酒盐姜汁醋蜜焦炭飞陈
+# 性味策略（命名策略，引擎内实现，二选一）：
+#   xing        = 味+性(+发散/伤胃后缀) 整体标 $x，如 甘寒/苦寒/辛温发散（卷二/续序例用）
+#   standalone  = 味甘/性微寒/无毒 三规则 + STOP_AFTER 边界（卷三~三十药条 note 用）
+flavor = xing
+# 本批正文所在列（抽取与写回同一列）
+column = section_text
