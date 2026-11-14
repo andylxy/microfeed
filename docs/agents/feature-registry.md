@@ -14,3 +14,4 @@
 - 阶段变化时改「最近更新」，不写变更历史。进入 `done` 时填「完成」列，30 天从该日期算起；`done` 之后的优化只改「最近更新」。
 - `done` 与 `accepted` 满 30 天、`dropped` 满 7 天，从表中移出。移出不代表删除，`.scratch/<slug>/` 与 git log 仍然保留。
 - 历史功能没有批量回填。需要总览时跑 `node .scratch/agents-md-opt/aggregate-status.mjs`，它读 `.scratch/*/issues/*.md` 的 `**Status:**` 行，覆盖 24 个功能目录、195 条状态。
+- 本表是**阶段视图**，不是进度总开关。功能与 Bug 的进度总账是 `docs/plan/featureList.md` / `docs/bugs/bugsList.md` 的状态列；标 ✅ / 🟢 须在 plan「完成记录」段贴真实证据（见两个模板），触发分流见根 `AGENTS.md` §0。

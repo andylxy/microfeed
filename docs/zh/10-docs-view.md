@@ -28,9 +28,13 @@ description: microfeed 项目文档存放位置、本地/线上查看方式，�
 | `docs/automation/` | 自动化：`ai-agents` `cli` `index` |
 | `docs/contribute/` | 贡献指南 |
 | `docs/reference/` | 术语表 |
-| `docs/adr/` | **架构决策记录**（ADR），编号 `NNNN-kebab.md` |
+| `docs/novel-cms/adr/` | **架构决策记录**（ADR），编号 `NNNN-kebab.md`，单一编号空间 |
 | `docs/src/` | 文档站源码（`content.config.ts`、组件、样式、资源） |
 | `docs/zh/` | **中文协作分册**（`01`~`14`，按功能/用途分册） |
+| `docs/plan/` | **计划与设计**：`featureList.md` 功能总账、`feature-template.md` / `fix-plan-template.md` 模板、各 `YYYY-MM-DD-*.md` 设计文档（进程日志触发分流见 `AGENTS.md` §0） |
+| `docs/bugs/` | **Bug 总账**：`bugsList.md` 单文件多行表格（一 bug 一行，含关联 Plan 列 + 状态列） |
+| `AGENTS.md`（项目根） | **唯一标准入口**，工具链自动全量加载：`## Agent skills` 块（技能路由 + 本地 D1 强制指针）+ 项目骨架 §0~§8（用途 / 技术栈 / 分层铁律 / 模块清单 / 扩展点速查 / 文档索引 / 常用命令 / 注释规范） |
+| `docs/agents/` | **本机 / 领域分册**（14 册）：`core-rules.md` 规则全文、`project-notes.md` 技术细节，由 `AGENTS.md` §6 / 首段指针进入 |
 
 **内容收录**：`docs/src/content.config.ts` 用 `glob` 收录 `index.mdx`、三个 CLI 参考、以及 `start-here/` `dashboard/` `themes/` `manage/` `api/` `automation/` `webhooks/` `reference/` `contribute/` 子目录的 md/mdx。**新增文档要进站，必须在此新增 glob 模式**。
 
@@ -51,7 +55,7 @@ description: microfeed 项目文档存放位置、本地/线上查看方式，�
 ## 3. 「所有规则与文档统一放 ./docs」的约定
 
 - **本仓库的一切规则、规范、指南**（开发流程、架构边界、API 契约、DB 规范、新建模块指南、触发词路由）**统一收敛在项目根目录 `./docs` 下**，与代码同仓、可随版本演进。
-- 本仓库规则统一为**中文**，权威版为根目录 `AGENTS.md`，详细分册在 `docs/zh/`；不保留英文规则版。
-- 规则变化时：改 `docs/zh/` 对应分册 + 同步 `AGENTS.md` / 对应领域文档；涉及架构决策补一条 `docs/adr/NNNN-*.md`；CLI 行为变化同步 `manage-cli/help.ts`、`packages/cli/src/help.ts`。
+- 本仓库规则统一为**中文**：唯一标准入口是项目根 `AGENTS.md`（骨架 + 技能入口合并，自动全量加载），协作规则全文在 `docs/agents/core-rules.md`，详细分册在 `docs/zh/`；不保留英文规则版。
+- 规则变化时：改 `docs/zh/` 对应分册 + 同步 `AGENTS.md` / 对应领域文档；涉及架构决策补一条 `docs/novel-cms/adr/NNNN-*.md`；CLI 行为变化同步 `manage-cli/help.ts`、`packages/cli/src/help.ts`。
 - 文档校验：`yarn docs:check` + `git diff --check`（执行时机归 AGENTS.md「最高指令：门禁仅在手动触发时运行」）；**不要**为文档内容加断言测试。
 - 产出文档、分析、指南时，**优先落到 `./docs`**（而不是散落在临时目录），保持「规则与文档一个地方」。

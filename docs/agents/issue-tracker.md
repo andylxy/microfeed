@@ -16,6 +16,10 @@ Issues and specs (you may know a spec as a PRD) for this repo live as markdown f
 
 `/wayfinder` 用的 `claimed` / `resolved` 是票据认领状态，与阶段词分属两套，不要混用。
 
+## Layering with the project process log
+
+`docs/plan/featureList.md` and `docs/bugs/bugsList.md` are the ledger (one row per feature/bug; the Status column is the progress switch, and a ✅/🟢 status requires real evidence in the linked plan's "完成记录" section). The `.scratch/<slug>/issues/` tickets described here are the decomposition layer beneath a plan document. The layers do not overlap. See `AGENTS.md` §0.
+
 ## When a skill says "publish to the issue tracker"
 
 Create a new file under `.scratch/<feature-slug>/` (creating the directory if needed).

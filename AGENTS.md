@@ -1,135 +1,59 @@
-# microfeed — 仓库协作规范（中文常驻骨架）
+# AGENTS.md — microfeed
 
-> **门禁只在手动触发时运行**，详见下方「最高指令」小节；普通任务不跑测试、类型检查、构建与 `scripts/check-*`。
+> 项目的**标准 agent 入口**：常驻骨架（用途 / 技术栈 / 分层铁律 / 模块清单 / 扩展点）+ agent 工程技能配置入口；具体操作步骤、护栏、验收流程拆到 `docs/` 各分册，按需查阅（见 §6）。
+>
+> 规则全文 `docs/agents/core-rules.md`，技术细节 `docs/agents/project-notes.md`；`.workbuddy/memory/MEMORY.md` 每轮自动注入浓缩红线。
 
-microfeed 是一个自托管在 Cloudflare 上的智能体化 CMS（Workers + D1 + R2，AGPL-3.0，Listen Notes 出品）。
-项目根目录：`D:/git/AiCode/microfeed`（Git Bash：`/d/git/AiCode/microfeed`）。
+---
 
-## 本地数据位置（D1/R2/DO 的真实存储路径）
+## Agent skills
 
-> **本小节优先级最高**：对本地实例做任何 D1 / R2 / DO 操作前必须先读本节，避免改错库。
+命中触发词先完整读 `.agents/skills/<skill-name>/SKILL.md`；完整触发表见规则册 §触发词路由。
 
-`manage-cli` 的 dev/deploy/快照用 `persistTo = localPersistencePath()`（`manage-cli/lib/config.ts:103`），
-指向 **instance 专属目录**，**不是** wrangler 的默认 `.wrangler/state/v3/`：
+### 代码注释
 
-- **唯一真库（dev server 实际读写）**：`.microfeed/instances/<instance>/local-state/`
-  - 本项目当前 instance = `ctwh-881019-xyz`（见 `dev-local.bat` 的 `INSTANCE`）
-  - D1 主库 = `.microfeed/instances/ctwh-881019-xyz/local-state/v3/d1/miniflare-D1DatabaseObject/e60aa88374…sqlite`（约 86MB）
-- **`.wrangler/state/v3/` 是干扰源，勿信**：裸 `npx wrangler d1 … --local`（**不带** `--persist-to`）会落到这个默认目录，
-  在那里建一个**平行的、陈旧的库**，与 dev server 读的真库**完全独立**。改它对 dev 无任何效果（曾导致本草换行修复反复失败）。
+新增/修改代码用中文注释解释「为什么这么写」，术语保留英文，不过度注释；fast-fail、不绕行既有依赖、一次写完整。规则全文见 §8 与规则册 §行为管理。
 
-**铁律：对本地实例做任何 D1/R2/DO 操作（迁移、查询、回滚、快照），必须同时带 `--persist-to` 与 `--config`**：
+### 本地数据位置（强制指针）
 
-```bash
-PERSIST="$(pwd)/.microfeed/instances/ctwh-881019-xyz/local-state"
-CFG="$(pwd)/.microfeed/instances/ctwh-881019-xyz/wrangler.jsonc"
-npx wrangler d1 execute      FEED_DB --local --persist-to "$PERSIST" --config "$CFG" --command "…"
-npx wrangler d1 migrations apply FEED_DB --local --persist-to "$PERSIST" --config "$CFG"
-```
+本地 D1/R2/DO 操作前**必须先完整读 `docs/agents/local-env.md` 的「本地 D1/R2/DO 操作的真库与参数」节**：真库在 instance 专属 `local-state/`；裸 `wrangler d1 --local` 会建平行陈旧库；一切本地 D1 操作必须同时带 `--persist-to` 与 instance 的 `--config`。
 
-- **`--config` 不可省**：wrangler 的 D1 文件名由 `database_id` 的 hash 决定。根 `wrangler.jsonc` 的 `FEED_DB`
-  只有 `binding` + `migrations_dir`、**没有 `database_id`**；instance 的 `wrangler.jsonc` 才有
-  `database_id: a7188289-f30d-44c2-881a-28e262ea74ae`。只带 `--persist-to` 会用根配置 → 在同目录下另建
-  `bbb0c7ba…sqlite`（71 表、18 items、迁移只到 0180），与 dev 真库 `e60aa883…sqlite`（79 表、9506 items、
-  迁移到 0182）**同名不同物**。改错这个库，dev 永远看不到（本草换行问题为此反复失败三轮）。
-- **自检当前连的是哪个库**（一条命令即可判定，勿靠猜）：
-  ```bash
-  npx wrangler d1 execute FEED_DB --local --persist-to "$PERSIST" --config "$CFG" \
-    --command "SELECT (SELECT COUNT(*) FROM items) items, (SELECT COUNT(*) FROM d1_migrations) migCount, (SELECT MAX(name) FROM d1_migrations) maxName"
-  ```
-  真库基线：`items=9506`、`migCount=180`、`maxName=0182_seed_book_chapter_rows.sql`。
-  若 `items=18` / `migCount≈176` 则连错了（那是根配置产生的空壳库）。
-  注意 `ORDER BY id DESC` 取「最后应用的」会误导——重放旧迁移（如重放 0180）会拿到新自增 id，故用 `MAX(name)` 与总条数判定。
-- **验证迁移结果必须走 wrangler CLI（带 `--persist-to --config`）**，不要用 `node:sqlite` 直读 `.sqlite` 文件——
-  WAL 未 checkpoint 时只读连接看不到最新页，会误判为「迁移没生效」。
-- `.wrangler/` 与 `.microfeed/` 均已被 `.gitignore`（115 行等），不入库。
+### Issue tracker
 
-所有 Astro/Worker 代码在 `src/`。外部 API 契约的唯一真相来源是 `src/shared/ApiSchemas.ts`（Zod）与
-`src/shared/OpenApiDocument.ts`（`OPENAPI_DOCUMENT`）。D1 迁移在 `migrations/`（`NNNN_snake_case.sql`，只追加）。
-本文件是仓库唯一的常驻协作规范（中文）；详细规则按功能/用途分册列在 `docs/zh/`，命中触发词后按需加载。本仓库不保留英文规则版。
+票据与 spec 以 markdown 存在 `.scratch/<feature-slug>/`（一票一文件，blockers-first），功能清单在 `docs/agents/feature-registry.md`。See `docs/agents/issue-tracker.md`.
 
-## 最高指令：门禁仅在手动触发时运行
+### Triage labels
 
-> 本小节优先级高于本文件其他任何内容，也高于 `CONTRIBUTING.md`、`docs/zh/` 各分册、`.agents/skills/` 下所有技能。与之冲突的表述一律以本小节为准。
+五个标准 triage 角色，标签名 = 角色名（`needs-triage` / `needs-info` / `ready-for-agent` / `ready-for-human` / `wontfix`）。See `docs/agents/triage-labels.md`.
 
-**核心**：普通开发任务不跑门禁；门禁只由用户手动触发。
+### Domain docs
 
-- **普通任务一律不跑**：实现、修复、重构、文档、主题、迁移等常规任务，不跑 `yarn check`、`yarn test`、`yarn typecheck`、`yarn lint:openapi`、`yarn docs:check`、构建，也不跑任何 `scripts/check-*.ts`；**任务轮次结束时也不补跑**。
-- **唯一触发方式**：用户手动触发 `.microfeed-gate-subset` 技能。本文件与所有被引用文档（含 `docs/zh/` 各分册、`.agents/skills/` 下 `develop-*` / `document-*` 技能）中「运行测试 / 类型检查 / 构建 / lint / `scripts/check-*`」「边改边跑 targeted tests」「提交前 `yarn check`」的要求，**执行时机一律交给该技能**。
-- **测试只写不跑**（对一切任务生效，含 spec、工单、票据、计划、技能流程）：写测试文件属于任务范围，运行测试不属于。验收条目只允许「写出 xxx 测试（不运行）」这类措辞；禁止「运行 `yarn test`」「跑 targeted tests」「本地实测」「起 dev server 验证」「登录后抓响应」等步骤。测试是否通过，由用户在任务完成后统一手动触发门禁来判定。
-- **不主动起 dev server 做端到端实测**：不为「交还前确认真实行为」自行启动 `manage dev`、登录后台、抓取真实响应字节或页面渲染。需要代价数字时用只读探针（`EXPLAIN QUERY PLAN`、行数、字节数），把数字写进代码注释或票据。
-- **唯一例外**：用户当场明确要求「跑测试 / 跑门禁 / 验证 / 起服务 / 实测」时，按用户指定的范围执行；范围未指定则先问，不自行扩大。
+Single-context 布局：领域语汇与 ADR 在 `docs/novel-cms/adr/`，授权语境在根 `CONTEXT.md`。See `docs/agents/domain.md`.
 
-## git 提交检查（优先级最高 · 红线）
+---
 
-- **提交前 `git diff --check` 必须无输出**。检查命令的执行时机归「门禁仅在手动触发时运行」。
-- **只提交与当前任务相关的文件**；绝不提交无关变更、临时目录（`.zcode/`、`.workbuddy/`）或任何凭证类文件。
-- **提交信息用简洁的中文标题**，格式 `type(scope): 描述`（`type` 取 `feat` / `fix` / `docs` / `refactor` / `perf` / `test` / `chore`）。
-- **不得直接提交到 `main`**；在按规范命名的任务分支上提交。
-- **禁止自动创建分支**：未获用户明确指令，不得执行 `git checkout -b` / `git branch <新名>` / `git switch -c`。分支由用户决定，或在既有任务分支上继续。
-- **禁止自动提交**：`commit` / `push` 永远不是默认或优先动作，AI 不代为提交，必须由用户手动执行。
+## 0. 开工前置门（自动触发，无需提醒）
 
-## 硬性红线（常驻，违反即违规）
+**本节是硬前置规则。** 聊天里出现「改功能 / 加功能 / 新增模块 / 修复 Bug / 架构决策」任一意图时，先出方案待用户「进入执行」再动代码，不接受「先简单实现一版」。
 
-- **D1 导入一律绑定参数**：`?` 占位、值走 `params`，不占 SQL 文本长度。见 `docs/zh/08-db-schema.md`。
-- **绝不在 `main` 上直接改**。建分支 `<type>/<short-kebab-case>`（`feature` | `fix` | `docs` | `refactor` | `test` | `ci` | `chore`）。
-- **保留不相关改动**。绝不用 `stash` / `reset` / `discard` / `stage` 去“清理”分支；必要时用独立 worktree。
-- **绝不手改 OpenAPI JSON/YAML、Scalar 输入、`llms.txt`、`llms-full.txt`** 作为独立契约——必须由 `OPENAPI_DOCUMENT` 生成。
-- **绝不在聊天里索要或接受 Cloudflare Token 或 microfeed 密码**；编码智能体**绝不用** `--admin-password`。
-- **发布前**：为每个改动/新增端点加契约测试 + 运行时测试（**只写不跑**）；执行时机归「最高指令」。
-- **停掉你启动的所有开发服务器**；不要停你没启动的。
-- **不要**写断言 `docs/` 或 `README.md` 里散文/标题/链接/命令片段/侧边栏标签的单元测试；文档校验用 `yarn docs:check`，执行时机归「最高指令」。
-- **绝不删除或覆盖无关的 Cloudflare 资源**；删除前先 `yarn manage destroy --dry-run`，转述资源清单，取得批准后再 `--confirm`。
+| 触发意图              | 固定动作                                           | 指针                                                             |
+| ----------------- | ---------------------------------------------- | -------------------------------------------------------------- |
+| 改功能 / 加功能 / 新模块   | 先查重（给证据）→ 优先扩展既有实现 → 不能附加才新建；方案落 `.tasks/`     | `docs/zh/09-new-module.md` §0                                  |
+| 修复 Bug / 行为不对     | 定位到具体文件与行，出方案待确认；票据落 `.scratch/<slug>/issues/` | `docs/agents/issue-tracker.md`                                 |
+| 架构决策 / 加迁移 / 加权限码 | 先写 ADR 再引用；权限码三镜像同批改                           | `docs/novel-cms/adr/`、`docs/zh/14-authorization-data-model.md` |
+| 部署 / 实例变更         | 按部署技能流程；删资源先 dry-run 再取得批准                     | `.agents/skills/deploy-microfeed/SKILL.md`                     |
 
-## 内容回复量化（协作规范）
+**触发后的固定动作**（按意图分流，两条分支对称）：**功能增加/修改**走 `docs/plan/featureList.md` 闭环，**修复 Bug** 走 `docs/bugs/bugsList.md` 闭环——都是「列表加一行（状态=📋规划中/🟡定位中）→ 建对应 plan 设计（复制模板）→ 先给用户过目确认 → 实现后回写那一行状态（✅已完成/🟢已修）」。功能、Bug 是两个不同载体，分开管理。
 
-给用户的所有结论与描述，必须**可量化、可核实**，与仓库「先验证，再断言」的气质一致：
+- **反虚假报备**：状态标 ✅🟢 不是 agent 说了算，plan「完成记录」段必须贴真实证据（`git diff --stat` / 测试构建输出 / commit hash 至少其一），禁止自我叙述；用户可 `/process-log-audit` 抽查。证据要求见两个模板的「完成记录」段。
+- **两层分工**：列表行状态 = 进度总开关；plan 设计文档 = 执行细节（落点/影响面/证据）。改进度只动列表状态。
+- 模板：`docs/plan/feature-template.md`（功能）、`docs/plan/fix-plan-template.md`（Bug）；测试构建证据须来自用户手动触发的门禁，普通任务不得为凑证据自行运行（见下方门禁规则）。
 
-- **结论三档制**：只给「**可以** / **不可以** / **有条件可以（写明条件）**」。禁止「应该可以」「大概没问题」「理论上可行」等模糊结论。
-- **禁无数字程度词**：不用「好一些、比较大、稍微、大幅」；要比较就给出**前后两个数**。**禁无范围时间词**：不用「以后、稍后、近期、尽快」；要承诺就给出**具体日期或触发条件**。
-- **禁无主体被动句**：不用「会被处理、已经优化」；写出**谁**、**哪个文件**、**改了什么**。
-- **量化断言**：说「优化了」给**前后两个数**；说「没问题」说明**验证了什么、没验证什么**；说「够用」给**余量数字与耗尽条件**。
-- **缺数据时**：给不出数字就写明**缺什么数据、从哪个命令或文件取**；引用实测数据要带**时间与范围**（如「实测于 2026-10-31，单条字面量约 100KB」）。
+**最高指令：门禁仅在手动触发时运行**：普通任务不跑 `yarn test` / `typecheck` / `check` / 构建 / `scripts/check-*.ts` / dev server；测试只写不跑；唯一触发 = 用户手动 `.microfeed-gate-subset` 技能。用户当场明确要求「跑测试 / 验证 / 起服务」时按指定范围执行，范围未指定先问。规则全文见 `docs/agents/core-rules.md` §最高指令；§7 的命令清单受本节约束。
 
-## 行为管理（协作规范）
+**进程日志三层，互不覆盖**：总账 = `docs/plan/featureList.md`（功能）+ `docs/bugs/bugsList.md`（Bug），状态列是进度总开关；阶段视图 = `docs/agents/feature-registry.md`（上限 30 行、30 天移出，词表见 `feature-log.md`）；拆解层 = `.scratch/<slug>/issues/NN-*.md` 工单（见 `issue-tracker.md`）与 `.tasks/` 方案，五个 triage 标签见 `triage-labels.md`，改动在 git log。
 
-- **import 不包 try-except**：需要的库直接 `import`。
-- **不用 git 回滚代码**：对话中的「回滚」一律指用**文件编辑工具**恢复到上一个状态，全程不经过 git；`theme rollback` 等产品命令按该命令自身文档执行。
-- **先读完整链接再执行**：提供网页链接时先读完整内容再执行任务；发现库的用法错误时，重新查看该链接的完整内容。
-- **参考页面必须读全**：参考项目里的页面、组件、模板时，必须把**整个被指定的参考页面读完再动手**，不许只看片段、片段引用或凭印象拼接。读全的范围包括：页面本体文件全文、它实际渲染引用的子组件与布局、它对应的样式与数据来源；不得以「看到关键部分了」为由提前开工。用户点名「参考 A 的 X 页面」时，X 就是完整分析对象，不是抽样对象。
-- **不绕行**：不要求最小化依赖；禁止任何绕行方式（含造轮子）绕过既有依赖、禁止手写 parser 解析成熟格式、禁止简化任何设计。三者都属「绕开既有实现」，与上方「先查重再扩展」同源。
-- **fast-fail**：代码在出错位置就地崩溃，不捕获错误，不做 fallback。
-- **禁止 mock/伪造**：禁止 mock、伪造、只为让测试通过的 workaround。
-- **用户改动后重读**：用户撤回或修改过你的更改后，重新读取文件内容再继续；用户删掉了 B，就在 A、C 的状态下继续，不把 B 加回去。
-- **插入问题即时回应**：用户中途插入别的问题时，能立即回应就直接回应，处理完马上继续原来的任务。
-- **不用 ASCII Art**：需要画图时使用 mermaid。
-- **不长命令 inline**：禁止在 Bash 命令里 inline 超长命令或超长 Python 脚本；需要脚本先写成文件。
-- **Python 文件头**：开头不加 docstring、不加 shebang。
-- **注释**：用中文，术语保留英文，不过度注释。
-- **不再复述错误**：用户指出错误 A 之后，不要再复述「为什么 A 是错的」，直接在「A 是错的」这个前提下继续。
-- **不程序化改代码**：禁止用程序化方式修改任何代码（heredocs、python 脚本、sed、perl 等），用户要求也不允许。
-- **一次写完整**：功能实现要一次写完整，不允许在初步实现后就停下要求用户测试；验证时机归「最高指令」。
-- **不评判工作量**：禁止对工作量作出评判（「That's a lot」「This is a substantial rewrite」等）。
-- **临时文件管理**：agent 执行中产生的临时文件/脚本/一次性内容统一放项目根 `.agent-tmp/`（已在 `.gitignore`）；**执行完成后删除**，仓库内不残留一次性文件与空目录。
-- **工具环境复用**：需要 agent-browser / CDP 等工具时，安装到项目根 `.agent-tools/`（已在 `.gitignore`，**持久**目录，区别于临时 `.agent-tmp/`）；**一次安装后复用、不每次重装**，需要时直接使用。
-
-## 新增功能 / 模块：先查重，再扩展，最后才新建
-
-**动手写新代码前必走三步（查重给证据 → 优先扩展 → 不能附加才新建），跳第 1 步就开写不允许**；三步判定细节与 10 步新建清单见 09 册 §0。重复实现会让数据模型分叉，日后合并成本远高于当初扩展。
-
-## 触发词路由（先路由，再动手）
-
-| 用户意图                                   | 路由                                          |
-| -------------------------------------- | ------------------------------------------- |
-| 实现 / 修复 / 重构 / 测试 / 更新 CI（改仓库）         | `develop-microfeed`                         |
-| 改文档                                    | `document-microfeed`（+ `develop-microfeed`） |
-| 部署 / 实例 / 快照 / 销毁 / 域名 / Access / 内置登录 | `deploy-microfeed`                          |
-| 主题 init / export / fork / 检查           | `export-microfeed-theme`                    |
-| 内容 增删改查 / 上传媒体                         | `manage-microfeed-content`                  |
-| **加 / 改 / 删权限码**                       | 读 14 册（生成器用法 + 加码四步）                        |
-| **加后台页面 / 加模块**                        | 读 09 册 §3「新页面要不要新权限码」，**别默认要加码**            |
-| **新功能 / 新模块 / 改功能（动手前）**               | 读 09 册 §0：先查重、再扩展、最后才新建                     |
-| 分析项目 / 文档在哪 / 数据库 / API 规范 / 新建模块      | 加载下方对应**分册**                                |
+---
 
 ## 分册索引（命中触发词后加载对应分册）
 
@@ -150,16 +74,27 @@ npx wrangler d1 migrations apply FEED_DB --local --persist-to "$PERSIST" --confi
 | 13 | 链路、中间件、关卡、请求流程、鉴权流程、权限判定、401、403、426、429、防重放、限流、版本门、配额、guard、middleware                                                                         | 请求链路与关卡         | `docs/zh/13-request-pipeline.md`         |
 | 14 | 授权模型、权限码、加权限码、rbac:gen、rbac:check、rbac-catalog、seed.ts 标记区、RbacPermissionDocs、ext_user_roles、ext_user_permissions、权限快照、权限树、快照重算、permissionId、级联 | 授权数据模型 + 权限码生成器 | `docs/zh/14-authorization-data-model.md` |
 
-> 已完成 / 作废的工作记录与历史提案统一放 `docs/zh/archive/`（`role-extension-plan.md`、
-> `user-system-optimization-spec.md`、`2026-11-02-admin-user-groups.md`），不索引、不路由；
-> 现行规范以对应分册（12 / 13 / 14 册）与 ADR 为准。组件使用指南（AdminGroupTree 分组树）
-> 挂在 07 册下作附录：`docs/zh/admin-group-tree.md`，由 07 册正文指针进入。
+> 已完成 / 作废的工作记录与历史提案统一放 `docs/zh/archive/`，不索引、不路由：
+>
+> - `role-extension-plan.md`
+> - `user-system-optimization-spec.md`
+> - `2026-11-02-admin-user-groups.md`
+>
+> 现行规范以对应分册（12 / 13 / 14 册）与 ADR 为准。组件使用指南（AdminGroupTree 分组树）挂在 07 册下作附录：`docs/zh/admin-group-tree.md`，由 07 册正文指针进入。
 
-## 如何加载分册
+---
 
-当用户意图命中某分册触发词时，用 `Read` 工具把对应路径读入上下文并遵循它。若意图是**只读**分析/解释/状态报告，
-直接回答，**不要**路由到 `develop-microfeed`；若是改仓库，按上表路由。
+---
 
-## 加页面 / 加模块 ≠ 加权限码
+## 1. 代码注释与协作规范（新增/修改代码必守）
 
-**别默认新页面就要新码**（35 页只用 20 码，详情 / 新建页复用列表页码是惯例）；**新增页面必做的是登记不是生成**（`AdminPageGuards.ts` 加「路由 → 码」，否则 `admin-page-guards` 测试红）；**守卫码 ≠ 侧栏节点**（前者管能不能打开，`ext_permission_nodes` 管侧栏显示在哪）。判定表与两把锁见 09 册 §3；确实要加码时的四步（`Constants` 加行 → `rbac:gen` 两次 → 补长说明）细节见 14 册。
+> 本规范对 agent 生效靠三处：本节 + 上方 Agent skills「代码注释」子块 + `.workbuddy/memory/MEMORY.md`（每次会话自动注入）。
+
+- **注释**：一律中文，术语保留英文，不过度注释；复杂逻辑写「为什么这么写」。Python 文件头不加 docstring / shebang。禁「要…而不是…」「不是…而是…」句式与黑话；禁 ASCII Art，画图用 mermaid。
+- **fast-fail**：出错位置就地崩溃，不捕获错误、不做 fallback；禁 mock、伪造、只为过测的 workaround；`import` 不包 try-except。
+- **不绕行既有依赖**：禁造轮子、禁手写 parser 解析成熟格式、禁简化设计；禁程序化改代码（heredoc / python / sed / perl 改源码）。
+- **协作**：一次写完整，不在初步实现后停下要求用户测试；用户改动后重读文件；插入问题即时回应后继续原任务；用户指出错误后不重复复述；不评判工作量。
+- **临时文件**：一次性内容放 `.agent-tmp/`（已在 `.gitignore`，用完删除），工具装 `.agent-tools/`（持久，一次安装复用）。
+- **回复**：结论三档制（可以 / 不可以 / 有条件并写明条件），给前后两个数，缺数据写明从哪个命令取。
+
+规则全文见 `docs/agents/core-rules.md` §内容回复量化 / §行为管理；本机命令细节见 `docs/agents/local-env.md`。**硬性红线（常驻，违反即违规）** 8 条、**内容回复量化（协作规范）**（三档制、禁模糊词、断言给前后两个数、缺数据写明来源）、**行为管理（协作规范）** 13 条与 6 条提交检查亦在规则册。

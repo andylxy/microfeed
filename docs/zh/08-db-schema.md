@@ -10,7 +10,7 @@ description: microfeed 的 Cloudflare D1 数据库规范：迁移文件、建表
 > **加载时机**：新增 `migrations/` 文件、改表结构、或排查数据层问题时读取本册。
 
 - **迁移文件**：位置 `migrations/`；命名 `NNNN_snake_case.sql`，4 位零填充递增（下一个编号以 `migrations/` 里现有的最大编号为准，不在这里写具体数字）。**只追加，不改历史**。
-- **应用命令**：本地 `yarn migrate:local`（`wrangler d1 migrations apply FEED_DB --local`）；部署时管理引擎自动应用。**改动 D1 后必须清相关缓存并重启 dev server**（miniflare 缓存持久化在文件里）。
+- **应用命令**：本地 `yarn migrate:local`（`wrangler d1 migrations apply FEED_DB --local`）；**直接操作本地实例真库时必须同时带 `--persist-to` 与 instance 的 `--config`**，完整命令与自检基线见 `docs/agents/local-env.md`「本地 D1/R2/DO 操作的真库与参数」节。部署时管理引擎自动应用。**改动 D1 后必须清相关缓存并重启 dev server**（miniflare 缓存持久化在文件里）。
 - **建表约定**（照 `0001_initial.sql`、`0017_webhooks.sql` 风格）：
   - 主键：内容表 `id VARCHAR(11) PRIMARY KEY`；配置/端点类用 `TEXT PRIMARY KEY`。
   - 时间戳：`created_at` / `updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP`。

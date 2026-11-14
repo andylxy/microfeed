@@ -11,6 +11,45 @@
 - 更改 UI 文案（i18n）时，既有测试可能断言旧英文文案；运行测试并把断言更新为对应的 i18n 键调用或新的渲染文本。
 - GitHub 的 git 推送（receive-pack）必须走本机出口代理：系统 IE/WinINET 代理为 `127.0.0.1:10808`（浏览器也走它）。Git for Windows 默认不读取 IE 代理；push 长时间无响应时执行 `git config --global http.proxy http://127.0.0.1:10808`（撤销：`git config --global --unset http.proxy`）。该代理由本机 VPN/代理客户端提供，客户端运行时普通 push 可直接成功，客户端未启动时间接推送会失败。
 
+## 本地 D1/R2/DO 操作的真库与参数
+
+> 本节是本地 D1 / R2 / DO 操作的强制前置读取项：对本地实例做任何 D1 / R2 / DO 操作前必须先读本节，避免改错库。
+
+`manage-cli` 的 dev/deploy/快照用 `persistTo = localPersistencePath()`（`manage-cli/lib/config.ts:103`），
+指向 **instance 专属目录**，**不是** wrangler 的默认 `.wrangler/state/v3/`：
+
+- **唯一真库（dev server 实际读写）**：`.microfeed/instances/<instance>/local-state/`
+  - 本项目当前 instance = `ctwh-881019-xyz`（见 `dev-local.bat` 的 `INSTANCE`）
+  - D1 主库 = `.microfeed/instances/ctwh-881019-xyz/local-state/v3/d1/miniflare-D1DatabaseObject/e60aa88374…sqlite`（约 86MB）
+- **`.wrangler/state/v3/` 是干扰源，勿信**：裸 `npx wrangler d1 … --local`（**不带** `--persist-to`）会落到这个默认目录，
+  在那里建一个**平行的、陈旧的库**，与 dev server 读的真库**完全独立**。改它对 dev 无任何效果（曾导致本草换行修复反复失败）。
+
+**铁律：对本地实例做任何 D1/R2/DO 操作（迁移、查询、回滚、快照），必须同时带 `--persist-to` 与 `--config`**：
+
+```bash
+PERSIST="$(pwd)/.microfeed/instances/ctwh-881019-xyz/local-state"
+CFG="$(pwd)/.microfeed/instances/ctwh-881019-xyz/wrangler.jsonc"
+npx wrangler d1 execute      FEED_DB --local --persist-to "$PERSIST" --config "$CFG" --command "…"
+npx wrangler d1 migrations apply FEED_DB --local --persist-to "$PERSIST" --config "$CFG"
+```
+
+- **`--config` 不可省**：wrangler 的 D1 文件名由 `database_id` 的 hash 决定。根 `wrangler.jsonc` 的 `FEED_DB`
+  只有 `binding` + `migrations_dir`、**没有 `database_id`**；instance 的 `wrangler.jsonc` 才有
+  `database_id: a7188289-f30d-44c2-881a-28e262ea74ae`。只带 `--persist-to` 会用根配置 → 在同目录下另建
+  `bbb0c7ba…sqlite`（71 表、18 items、迁移只到 0180），与 dev 真库 `e60aa883…sqlite`（79 表、9506 items、
+  迁移到 0182）**同名不同物**。改错这个库，dev 永远看不到（本草换行问题为此反复失败三轮）。
+- **自检当前连的是哪个库**（一条命令即可判定，勿靠猜）：
+  ```bash
+  npx wrangler d1 execute FEED_DB --local --persist-to "$PERSIST" --config "$CFG" \
+    --command "SELECT (SELECT COUNT(*) FROM items) items, (SELECT COUNT(*) FROM d1_migrations) migCount, (SELECT MAX(name) FROM d1_migrations) maxName"
+  ```
+  真库基线：`items=9506`、`migCount=180`、`maxName=0182_seed_book_chapter_rows.sql`。
+  若 `items=18` / `migCount≈176` 则连错了（那是根配置产生的空壳库）。
+  注意 `ORDER BY id DESC` 取「最后应用的」会误导——重放旧迁移（如重放 0180）会拿到新自增 id，故用 `MAX(name)` 与总条数判定。
+- **验证迁移结果必须走 wrangler CLI（带 `--persist-to --config`）**，不要用 `node:sqlite` 直读 `.sqlite` 文件——
+  WAL 未 checkpoint 时只读连接看不到最新页，会误判为「迁移没生效」。
+- `.wrangler/` 与 `.microfeed/` 均已被 `.gitignore`（115 行等），不入库。
+
 ## 本地 D1 数据库文件管理
 
 - 本地 D1 业务库**只保留一个文件**：`.microfeed/instances/<实例>/local-state/v3/d1/miniflare-D1DatabaseObject/<hash>.sqlite`。同目录下任何 `*.bak-*`、`*.sqlite.bak`、`*.sqlite.old` 副本都属于**过时临时文件，必须删除**；实例目录下不得出现第二个 D1 业务库文件。
