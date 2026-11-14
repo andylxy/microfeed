@@ -24,7 +24,6 @@ ext_app_login_log
 ext_app_rollout
 ext_app_version
 ext_book_stats
-ext_book_status
 ext_category
 ext_cloud_usage_token
 ext_content_audit
