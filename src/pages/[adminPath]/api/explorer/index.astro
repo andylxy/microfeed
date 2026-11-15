@@ -1,4 +1,6 @@
 ---
+import ApiExplorerApp from "@/components/admin/api/ApiExplorerApp";
+import AdminPageFallback from "@/components/admin/AdminPageFallback.astro";
 import AdminShell from "@/layouts/AdminShell.astro";
 import {ADMIN_MENU_CODES, PERMISSION_CODES} from "@/shared/Constants";
 import {adminLanguageFromRequest} from "@/shared/AdminLanguage";
@@ -25,10 +27,7 @@ if (denied) {
   {onboardingResult}
   pageTitle={translate("pageTitle.apiExplorer", adminLanguage)}
 >
-  <div class="rounded-[14px] border bg-card p-5 text-card-foreground shadow-xs">
-    <h2 class="text-lg font-semibold">{translate("pageTitle.apiExplorer", adminLanguage)}</h2>
-    <p class="mt-2 text-sm text-muted-foreground">
-      {translate("api.explorerPlaceholder", adminLanguage)}
-    </p>
-  </div>
+  <ApiExplorerApp client:only="react">
+    <AdminPageFallback slot="fallback" kind="list" />
+  </ApiExplorerApp>
 </AdminShell>
