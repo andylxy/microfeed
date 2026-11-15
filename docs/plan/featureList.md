@@ -8,6 +8,9 @@
 
 | 日期 | 类型 | 功能描述 | 关联 Plan | 状态 |
 | --- | --- | --- | --- | --- |
+| 2026-11-15 | 新增 | 项目级技能 `api-explorer-endpoint`（4 文件：SKILL.md + 2 references + 1 assets）：固化「新增 App 接口登记到 API Explorer」流程，5 组触发词含「把 X 接口加到 API Explorer / API 浏览器」；含两条命名空间必改清单（含 `DOMAIN_RULES` 与 `api-permissions.test.ts`）、4 个 helper 选择表、测试 7 处硬编码清单 + 4 处标题数字、真源核对路径；`src/` 源码零改动 | [plan](./2026-11-15-api-explorer-endpoint-skill.md) | 🔨 进行中 |
+| 2026-11-14 | 修改 | API Explorer 详情页补使用示例与参数说明：29 端点各 1 段 curl 派生示例 + 响应示例，参数表覆盖 query 4 条 / body 36 条 / header 4 类，新增 20 个双语叶子键 | [plan](./2026-11-14-api-explorer-usage-examples.md) | ✅ 已完成 |
+| 2026-11-14 | 修改 | API Explorer 接入 App 相关功能 API 目录：用分组树展示 29 个 `/api/AppBookRequest/*` + `/api/app/*` 端点（5 分类），恢复 retired v1 后空白的 explorer 页 | [plan](./2026-11-14-api-explorer-app-catalog.md) | ✅ 已完成 |
 | 2026-11-14 | 修改 | 本草经疏标记粒度修正·方剂整名 `$f{}`（对齐伤寒样板）：外科手术式补丁只把裸奔成方名就地包 `$f{}`，78 条新增 102 个 `$f{}`（33 去重），原有 `$u{}/$w{}/$x{}` 与卷一历史 `$m{}` 零改动，原文一字未动 | [plan](./2026-11-13-shennong-bencao-markers.md) | ✅ 已完成 |
 | 2026-11-14 | 修改 | 卷级启用全量点亮 + `0200` 幂等迁移：`book_chapter` 102 行 `is_enable=0`→1（经疏 77 + 金匮人纪 25），读取层 `getAppBookChapters` 不筛 `is_enable` 保持不变，避免「整本丢卷」回归 | （本轮小改，证据见今日 agent 日志） | ✅ 已完成 |
 | 2026-11-14 | 修改 | 本草两书数据层合并 + `0199` 幂等迁移固化：930 行注释并入正文、清空 `section_note`（577 行补 `\n`）；回退读取层误修、同步 601 味测试断言，`$码{}` 标记 12432 前后相等 | [plan](./2026-11-14-bencao-note-leading-newline.md) | ✅ 已完成 |

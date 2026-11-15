@@ -77,6 +77,7 @@
 | 部署 / 实例 / 快照 / 销毁 / 域名 / Access / 内置登录 | `deploy-microfeed`                                |
 | 主题 init / export / fork / 检查           | `export-microfeed-theme`                          |
 | 内容 增删改查 / 上传媒体                         | `manage-microfeed-content`                        |
+| 把接口加到 API Explorer / API 浏览器 / 新增 App 端点登记 | `api-explorer-endpoint`（项目级，完整读 `.workbuddy/skills/api-explorer-endpoint/SKILL.md`） |
 | **加 / 改 / 删权限码**                       | 读 14 册（生成器用法 + 加码四步）                              |
 | **加后台页面 / 加模块**                        | 读 09 册 §3「新页面要不要新权限码」，**别默认要加码**                  |
 | **新功能 / 新模块 / 改功能（动手前）**               | 读 09 册 §0：先查重、再扩展、最后才新建                           |
