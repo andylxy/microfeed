@@ -173,4 +173,58 @@ describe("Wrangler configuration template", () => {
     expect(first).not.toBe(second);
     expect(first).toMatch(/-[a-f0-9]{10}-webhooks$/u);
   });
+
+  // Pi 助手（ADR-0077）：模板漏了三段静态 JSON 或 `vars.PI_MODEL_ID`，
+  // `yarn typecheck` 照样通过（它读根配置），但 `yarn manage` 生成的实例配置
+  // 会缺绑定 —— 部署后 Pi 页面 500，且本地全绿，最难发现的一类缺口。
+  it("carries the Pi AI binding, DO class and model id", async () => {
+    const rendered = await renderTemplate('["UPLOAD_SIGNING_KEY"]') as {
+      ai?: {binding?: string};
+      durable_objects?: {bindings?: {name?: string; class_name?: string}[]};
+      migrations?: {tag?: string; new_sqlite_classes?: string[]}[];
+      vars?: Record<string, string>;
+    };
+
+    expect(rendered.ai?.binding).toBe("AI");
+
+    expect(rendered.durable_objects?.bindings).toContainEqual({
+      name: "PI_ASSISTANT",
+      class_name: "PiAssistant",
+    });
+
+    expect(rendered.migrations?.[0]?.new_sqlite_classes).toContain("PiAssistant");
+
+    expect(rendered.vars?.PI_MODEL_ID).toBe("@cf/zai-org/glm-4.7-flash");
+  });
+
+  it("keeps the Pi static blocks free of inline comments (JSON.parse would throw)", async () => {
+    const template = await readFile(
+      new URL("../../../wrangler.template.jsonc", import.meta.url),
+      "utf8",
+    );
+    // 只剥整行 `//` 注释后必须仍能解析：静态段里的行内注释会让 :31 的
+    // JSON.parse 抛 SyntaxError，而错误信息指向的是模板而非调用点。
+    expect(() => JSON.parse(stripLineComments(
+      template
+        .replace("__WORKERS_DEV__", "true")
+        .replace("__WORKERS_CACHE_ENABLED__", "true")
+        .replace("__REQUIRED_SECRETS__", "[]")
+        .replace("__R2_BINDING__", '"r2_buckets": [],')
+        .replace("__WEBHOOK_BINDINGS__", "")
+        .replace("__R2_SETUP_MODE__", "automatic")
+        .replace("__ROUTES__", "[]"),
+    ))).not.toThrow();
+  });
+
+  it("keeps the DO migration tag off the D1 migrations_dir namespace", async () => {
+    const rendered = await renderTemplate('["UPLOAD_SIGNING_KEY"]') as {
+      migrations?: {tag?: string; new_sqlite_classes?: string[]}[];
+      d1_databases?: {migrations_dir?: string}[];
+    };
+
+    // 顶层 migrations 是 DO 类记账，与 d1_databases[0].migrations_dir 同名不同物；
+    // 意外合并会让 wrangler 把 SQL 目录当成 DO 迁移。
+    expect(rendered.migrations?.[0]?.tag).toBe("v1");
+    expect(rendered.d1_databases?.[0]?.migrations_dir).toMatch(/migrations$/u);
+  });
 });

@@ -150,7 +150,9 @@ export async function softDeletePiSession(
   const result = await db.prepare(
     "UPDATE pi_session SET deleted_at = ?, updated_at = ? WHERE owner_user_id = ? AND id = ? AND deleted_at IS NULL",
   ).bind(now, now, ownerUserId, id).run();
-  return result.success;
+  // 判 changes 而不是 success：success 只表示语句执行成功，恒为 true，会让
+  // 「会话不存在 / 已软删」也返回 200（handlers 用 false 判 404）。
+  return (result.meta?.changes ?? 0) > 0;
 }
 
 export async function purgePiSession(
@@ -161,7 +163,8 @@ export async function purgePiSession(
   const result = await db.prepare(
     "DELETE FROM pi_session WHERE owner_user_id = ? AND id = ? AND deleted_at IS NOT NULL",
   ).bind(ownerUserId, id).run();
-  return result.success;
+  // 同上：未软删 / 不存在时 0 行，handler 据此抛 purgeNeedsDelete 409。
+  return (result.meta?.changes ?? 0) > 0;
 }
 
 export async function touchPiSessionOperation(
@@ -191,7 +194,8 @@ export async function markDeleting(
   const result = await db.prepare(
     "UPDATE pi_session SET deleting = 1 WHERE owner_user_id = ? AND id = ?",
   ).bind(ownerUserId, id).run();
-  return result.success;
+  // 判 changes：会话不存在时 handler 要抛 404，而不是当成「标记成功」继续物删。
+  return (result.meta?.changes ?? 0) > 0;
 }
 
 export async function clearDeleting(

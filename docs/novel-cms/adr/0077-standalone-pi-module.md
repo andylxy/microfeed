@@ -28,7 +28,7 @@
 ## 后果
 
 - **数据载体双轨**：D1 存 11 张 `pi_*` 表（会话元数据 + 账号级共享），DO 存会话级 transcript/inbox/tasks，两库物理隔离、互不 join、互不迁移；快照 fail-open 须守卫（`last_operation_id` 非空 + `watch()==0` → `transcriptMissing` 409，`transcript_epoch` 比对 DO meta 表为第二判据）。
-- **横切登记**：新增 `ADMIN_MENU_CODES.PI` + 2 权限码；`ext_permission_nodes` 1 page 节点（sort=118、path='pi'）+ 2 code 叶子；`USER_OWNED_TABLES` 16→27、`SNAPSHOT_TABLES.durable` 40→51（各 11 张）；文档站 glob 15→16；`check-server-layout` WHITELIST 25→26。
+- **横切登记**：新增 `ADMIN_MENU_CODES.PI` + 2 权限码（`PERMISSION_CODES` 61→63、`ext_permissions` 61→63 行、`ADMIN_PAGE_GUARDS` 41→42）；`ext_permission_nodes` 1 page 节点（sort=118、path='pi'）+ 2 code 叶子；`USER_OWNED_TABLES` 16→26（10 张带 `owner_user_id` 的 `pi_*` 表 —— `pi_rule_run` 无该列、经 `rule_id` 从属，不进删号清单）；`SNAPSHOT_TABLES.durable` 50→57 + `ephemeral` +4（11 张 `pi_*` 表全部登记：7 张用户数据进 durable，`pi_rule_run` / `pi_pending_action` / `pi_usage_daily` / `pi_ai_provider` 归 ephemeral）；文档站 glob 15→16；`check-server-layout` WHITELIST 31→32。
 - **门禁与生成**：ADR 须先于任何引用落盘（`check-adr.ts` 扫 migrations 注释）；`no_bundle:true` 使 dry-run 的 `notExportedDOs` 检查触发 0 次，DO 导出改用 2 条替代验证（entry.mjs 命名 export + worker 测试绑定断言）。
 - **配额**：Workers AI 免费 10,000 Neurons/天（00:00 UTC = GMT+8 08:00 重置）+ 300 rpm（模型推理限速，非 Worker HTTP）；默认模型 `@cf/zai-org/glm-4.7-flash`（Function calling Yes、131,072 tokens、$0.0605/$0.40 per M）。按 19 工具口径 83–217 轮/天耗尽，300 rpm 余量 1,991 倍，免费额度先成瓶颈。
 - **Pi 1.5 破坏性变更**：`session.watch()` 取代 `events()`（默认 50 条、增长到 100 后淘汰旧条目）；`entries()` 分页；`pending()` status 仅 queued/running；`submit()` 新增 `whenIdle:"reject"`；`defaults.maxTurns=12` 触发 unanswered + turn_limit；流式写 `persistWithinMs=1000ms` 崩溃丢约 1 秒；`afterFailedRun:"keep"` 排队输入在 idle 时等待。工具 schema 走 `@earendil-works/pi-schema` builder（pi-ai 不再导出 TypeBox `Type`）。

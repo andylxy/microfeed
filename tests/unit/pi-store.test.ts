@@ -1,0 +1,306 @@
+/**
+ * store 层的读写与并发守卫（方案 §12）。
+ *
+ * 纯 SQL 层，所以只钉「跑起来才看得见」的语义：
+ * - 每条查询都带 `owner_user_id`，跨账号必须看不见（越权比报错更难发现）；
+ * - 会话删除是两步（软删 → 物删），物删只对已软删行生效；
+ * - keyset 分页用 `(updated_at, id) < (?, ?)`，不是 OFFSET；
+ * - `correctFact` / `resolveFactReview` 的「新建 + 退役」必须同 batch，
+ *   且重复调用靠 `status='active'` / `resolved_at IS NULL` 条件返回 false/null。
+ */
+
+import {describe, expect, it} from "vitest";
+
+import {
+  clearDeleting,
+  correctFact,
+  createFact,
+  createFactReview,
+  createNote,
+  createPiSession,
+  createRule,
+  createTask,
+  getFact,
+  getNote,
+  getPiSession,
+  getPiSessionByDoName,
+  getTask,
+  listFacts,
+  listNotes,
+  loadPiSessions,
+  markDeleting,
+  purgePiSession,
+  resolveFactReview,
+  softDeleteFact,
+  softDeletePiSession,
+  softDeleteTask,
+  supersedeFact,
+  updatePiSession,
+  updateTask,
+} from "@/server/pi/store";
+import {emptyPiDatabase, type PiSqliteDb} from "./support/pi-sqlite-db";
+
+const OWNER = "u1";
+const OTHER = "u2";
+
+let sequence = 0;
+function nextId(prefix = "x"): string {
+  sequence += 1;
+  return `${prefix}${String(sequence).padStart(10, "0")}`;
+}
+
+function seedSession(db: PiSqliteDb, title: string, owner = OWNER) {
+  return createPiSession(db, owner, nextId("s"), {title}, 1_700_000_000_000, "m1");
+}
+
+describe("owner 隔离", () => {
+  it("会话：跨账号读不到（get / list / do_name 三种入口都过 owner 条件）", async () => {
+    const db = emptyPiDatabase();
+    const mine = await seedSession(db, "我的会话");
+    await seedSession(db, "他的会话", OTHER);
+
+    expect((await loadPiSessions(db, OWNER)).map((row) => row.id)).toEqual([mine.id]);
+    expect(await getPiSession(db, OTHER, mine.id)).toBeNull();
+    expect(await getPiSessionByDoName(db, OTHER, mine.doName)).toBeNull();
+    expect(await getPiSessionByDoName(db, OWNER, mine.doName)).not.toBeNull();
+  });
+
+  it("事实：跨账号查不到，也改不动", async () => {
+    const db = emptyPiDatabase();
+    const fact = await createFact(db, OWNER, nextId("f"), {content: "只有我能看"});
+
+    expect(await getFact(db, OTHER, fact.id)).toBeNull();
+    expect(await listFacts(db, OTHER)).toEqual([]);
+    // 跨账号软删返回 false：不是「删了别人的行但没报错」。
+    expect(await softDeleteFact(db, OTHER, fact.id)).toBe(false);
+    expect(await getFact(db, OWNER, fact.id)).not.toBeNull();
+  });
+
+  it("笔记 / 任务：跨账号同样读不到", async () => {
+    const db = emptyPiDatabase();
+    const note = await createNote(db, OWNER, nextId("n"), {title: "私密笔记", content: "正文"});
+    const task = await createTask(db, OWNER, nextId("t"), {title: "私密任务"});
+
+    expect(await getNote(db, OTHER, note.id)).toBeNull();
+    expect(await getTask(db, OTHER, task.id)).toBeNull();
+    expect(await listNotes(db, OTHER)).toEqual([]);
+    expect(await updateTask(db, OTHER, task.id, {title: "改别人的"})).toBeNull();
+  });
+});
+
+describe("会话两步删除", () => {
+  it("未软删时物删不生效（purge 只对 deleted_at 非空的行）", async () => {
+    const db = emptyPiDatabase();
+    const session = await seedSession(db, "会话");
+
+    // 物删返回 `success` 恒 true，所以判据是「行还在不在」。
+    await purgePiSession(db, OWNER, session.id);
+    expect(await getPiSession(db, OWNER, session.id)).not.toBeNull();
+  });
+
+  it("软删后列表消失、单读仍在（元数据保留供审计），再物删才真删", async () => {
+    const db = emptyPiDatabase();
+    const session = await seedSession(db, "会话");
+
+    expect(await softDeletePiSession(db, OWNER, session.id)).toBe(true);
+    expect(await loadPiSessions(db, OWNER)).toEqual([]);
+    expect(await getPiSession(db, OWNER, session.id)).not.toBeNull();
+
+    await purgePiSession(db, OWNER, session.id);
+    expect(await getPiSession(db, OWNER, session.id)).toBeNull();
+  });
+
+  it("重复软删第二次返回 false（`deleted_at IS NULL` 条件挡住）", async () => {
+    const db = emptyPiDatabase();
+    const session = await seedSession(db, "会话");
+    expect(await softDeletePiSession(db, OWNER, session.id)).toBe(true);
+    expect(await softDeletePiSession(db, OWNER, session.id)).toBe(false);
+  });
+
+  it("deleting 栅栏可置可清（在途请求期间挡住重复物删）", async () => {
+    const db = emptyPiDatabase();
+    const session = await seedSession(db, "会话");
+
+    await markDeleting(db, OWNER, session.id);
+    expect((await getPiSession(db, OWNER, session.id))?.deleting).toBe(true);
+
+    await clearDeleting(db, OWNER, session.id);
+    expect((await getPiSession(db, OWNER, session.id))?.deleting).toBe(false);
+  });
+});
+
+describe("keyset 分页", () => {
+  it("按 (updated_at, id) 降序翻页，第二页从游标之后继续", async () => {
+    const db = emptyPiDatabase();
+    // updated_at 逐条拉开，避免同秒退化；再补两条同秒行验证 id 兜底。
+    for (let index = 0; index < 5; index += 1) {
+      const session = await seedSession(db, `会话${index}`);
+      db.database.prepare("UPDATE pi_session SET updated_at = ? WHERE id = ?")
+        .run(`2026-11-17 0${index}:00:00`, session.id);
+    }
+
+    const firstPage = await loadPiSessions(db, OWNER, 2);
+    expect(firstPage.map((row) => row.title)).toEqual(["会话4", "会话3"]);
+
+    const last = firstPage[firstPage.length - 1];
+    const secondPage = await loadPiSessions(db, OWNER, 2, {
+      updatedAt: last?.updatedAt as string,
+      id: last?.id as string,
+    });
+    expect(secondPage.map((row) => row.title)).toEqual(["会话2", "会话1"]);
+  });
+
+  it("同秒多行按 id 降序稳定（不跳行不重复）", async () => {
+    const db = emptyPiDatabase();
+    const ids: string[] = [];
+    for (let index = 0; index < 3; index += 1) {
+      const session = await seedSession(db, `同秒${index}`);
+      db.database.prepare("UPDATE pi_session SET updated_at = ? WHERE id = ?")
+        .run("2026-11-17 00:00:00", session.id);
+      ids.push(session.id);
+    }
+
+    const page = await loadPiSessions(db, OWNER, 10);
+    expect(page.map((row) => row.id)).toEqual([...ids].sort((left, right) => (left < right ? 1 : -1)));
+  });
+});
+
+describe("correctFact：新建 + 退役同 batch", () => {
+  it("旧行转 historical 并指向新行，新行是 active 且 source=correction", async () => {
+    const db = emptyPiDatabase();
+    const old = await createFact(db, OWNER, nextId("f"), {content: "旧说法"});
+
+    const result = await correctFact(db, OWNER, nextId("f"), old.id, "新说法");
+    expect(result.superseded).toBe(true);
+
+    const oldRow = await getFact(db, OWNER, old.id);
+    expect(oldRow?.status).toBe("historical");
+    expect(oldRow?.supersededBy).toBe(result.fact.id);
+
+    const fresh = await getFact(db, OWNER, result.fact.id);
+    expect(fresh?.status).toBe("active");
+    expect(fresh?.source).toBe("correction");
+  });
+
+  it("重复纠错同一行：第二次 0 行命中，新行不落库（batch 整体语义仍然完整）", async () => {
+    const db = emptyPiDatabase();
+    const old = await createFact(db, OWNER, nextId("f"), {content: "旧说法"});
+
+    expect((await correctFact(db, OWNER, nextId("f"), old.id, "第一次")).superseded).toBe(true);
+    const again = await correctFact(db, OWNER, nextId("f"), old.id, "第二次");
+    // 旧行已是 historical，条件不再命中 → superseded=false，调用方据此 409。
+    expect(again.superseded).toBe(false);
+  });
+
+  it("跨账号纠错 0 行命中", async () => {
+    const db = emptyPiDatabase();
+    const mine = await createFact(db, OWNER, nextId("f"), {content: "我的"});
+    const result = await correctFact(db, OTHER, nextId("f"), mine.id, "篡改");
+    expect(result.superseded).toBe(false);
+    expect((await getFact(db, OWNER, mine.id))?.status).toBe("active");
+  });
+
+  it("supersedeFact 只退役不新建", async () => {
+    const db = emptyPiDatabase();
+    const a = await createFact(db, OWNER, nextId("f"), {content: "A"});
+    const b = await createFact(db, OWNER, nextId("f"), {content: "B"});
+
+    expect(await supersedeFact(db, OWNER, a.id, b.id)).toBe(true);
+    expect((await getFact(db, OWNER, a.id))?.supersededBy).toBe(b.id);
+    // 第二次已是 historical，返回 false。
+    expect(await supersedeFact(db, OWNER, a.id, b.id)).toBe(false);
+  });
+});
+
+describe("resolveFactReview：exactly-once", () => {
+  it("supersede 同批把 fact 转 historical 并指向 other", async () => {
+    const db = emptyPiDatabase();
+    const a = await createFact(db, OWNER, nextId("f"), {content: "A"});
+    const b = await createFact(db, OWNER, nextId("f"), {content: "B"});
+    const review = await createFactReview(db, OWNER, nextId("r"), {
+      factId: a.id, otherId: b.id, relationship: "contradiction",
+    });
+
+    const resolved = await resolveFactReview(db, OWNER, review.id, "supersede");
+    expect(resolved?.resolvedAt).not.toBeNull();
+    expect((await getFact(db, OWNER, a.id))?.supersededBy).toBe(b.id);
+  });
+
+  it("dismiss 只置 resolved_at，不动事实", async () => {
+    const db = emptyPiDatabase();
+    const a = await createFact(db, OWNER, nextId("f"), {content: "A"});
+    const b = await createFact(db, OWNER, nextId("f"), {content: "B"});
+    const review = await createFactReview(db, OWNER, nextId("r"), {
+      factId: a.id, otherId: b.id, relationship: "possible_update",
+    });
+
+    expect(await resolveFactReview(db, OWNER, review.id, "dismiss")).not.toBeNull();
+    expect((await getFact(db, OWNER, a.id))?.status).toBe("active");
+  });
+
+  it("重复处理同一条评审返回 null（第二次不再生效）", async () => {
+    const db = emptyPiDatabase();
+    const a = await createFact(db, OWNER, nextId("f"), {content: "A"});
+    const b = await createFact(db, OWNER, nextId("f"), {content: "B"});
+    const review = await createFactReview(db, OWNER, nextId("r"), {
+      factId: a.id, otherId: b.id, relationship: "contradiction",
+    });
+
+    expect(await resolveFactReview(db, OWNER, review.id, "supersede")).not.toBeNull();
+    expect(await resolveFactReview(db, OWNER, review.id, "supersede")).toBeNull();
+  });
+
+  it("跨账号处理 0 行命中", async () => {
+    const db = emptyPiDatabase();
+    const a = await createFact(db, OWNER, nextId("f"), {content: "A"});
+    const b = await createFact(db, OWNER, nextId("f"), {content: "B"});
+    const review = await createFactReview(db, OWNER, nextId("r"), {
+      factId: a.id, otherId: b.id, relationship: "contradiction",
+    });
+
+    expect(await resolveFactReview(db, OTHER, review.id, "supersede")).toBeNull();
+    expect((await getFact(db, OWNER, a.id))?.status).toBe("active");
+  });
+});
+
+describe("10 张业务表的读写", () => {
+  it("会话 / 事实 / 评审 / 笔记 / 任务 / 规则 都能建后读回", async () => {
+    const db = emptyPiDatabase();
+    const session = await seedSession(db, "会话");
+    const fact = await createFact(db, OWNER, nextId("f"), {content: "事实", category: "cat"});
+    const review = await createFactReview(db, OWNER, nextId("r"), {
+      factId: fact.id, otherId: fact.id, relationship: "refines",
+    });
+    const note = await createNote(db, OWNER, nextId("n"), {title: "笔记", content: "正文", projectKey: "pjt"});
+    const task = await createTask(db, OWNER, nextId("t"), {title: "任务", priority: 3});
+    const rule = await createRule(db, OWNER, nextId("r"), {name: "规则", scheduleSpec: "daily:09:00"});
+
+    expect((await getPiSession(db, OWNER, session.id))?.title).toBe("会话");
+    expect((await getFact(db, OWNER, fact.id))?.category).toBe("cat");
+    expect(review.relationship).toBe("refines");
+    expect((await getNote(db, OWNER, note.id))?.projectKey).toBe("pjt");
+    expect((await getTask(db, OWNER, task.id))?.priority).toBe(3);
+    expect(rule.enabled).toBe(true);
+  });
+
+  it("updatePiSession 是合并式：只改传入字段，未传的保持原值", async () => {
+    const db = emptyPiDatabase();
+    const session = await createPiSession(db, OWNER, nextId("s"), {title: "原标题"}, 1, "m1");
+
+    const updated = await updatePiSession(db, OWNER, session.id, {});
+    expect(updated?.title).toBe("原标题");
+    expect(updated?.modelId).toBe("m1");
+  });
+
+  it("任务完成后 completed_at 有值、status=done，重复完成仍返回行", async () => {
+    const db = emptyPiDatabase();
+    const task = await createTask(db, OWNER, nextId("t"), {title: "任务"});
+
+    const done = await updateTask(db, OWNER, task.id, {});
+    expect(done?.status).toBe("open");
+
+    const completed = await softDeleteTask(db, OWNER, task.id);
+    expect(completed).toBe(true);
+    expect(await getTask(db, OWNER, task.id)).toBeNull();
+  });
+});

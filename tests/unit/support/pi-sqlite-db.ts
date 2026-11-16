@@ -19,7 +19,11 @@ import type {
 } from "@/server/pi/types";
 
 const repositoryRoot = fileURLToPath(new URL("../../..", import.meta.url));
-const MIGRATIONS = ["0204_seed_pi_facts_notes.sql", "0205_schema_pi_tasks_rules.sql"];
+const MIGRATIONS = [
+  "0203_seed_pi.sql",
+  "0204_seed_pi_facts_notes.sql",
+  "0205_schema_pi_tasks_rules.sql",
+];
 
 /** 从迁移文件里抽出 `pi_*` 的建表/建索引语句（跳过虚拟表与触发器）。 */
 function piDdl(): string[] {

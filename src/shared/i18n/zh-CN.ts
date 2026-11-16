@@ -2584,6 +2584,7 @@ export const zhCN: TranslationKey = {
     announcements: "公告管理",
     loginLogs: "登录日志",
     cloudUsage: "使用情况",
+    pi: "Pi 助手",
   },
   publicBook: {
     unknownAuthor: "未知作者",
@@ -2688,6 +2689,7 @@ export const zhCN: TranslationKey = {
     appCache: "缓存管理 | microfeed.org",
     announcements: "公告管理 | microfeed.org",
     cloudUsage: "使用情况 | microfeed.org",
+    pi: "Pi 助手 | microfeed.org",
   },
   pageMessage: {
     itemNotFound: "请求的条目不存在或已被删除。",

@@ -2607,6 +2607,7 @@ export const en = {
     announcements: "Announcements",
     loginLogs: "Login log",
     cloudUsage: "Cloud usage",
+    pi: "Pi Assistant",
   },
   publicBook: {
     unknownAuthor: "Unknown author",
@@ -2711,6 +2712,7 @@ export const en = {
     appCache: "Cache control | microfeed.org",
     announcements: "Announcements | microfeed.org",
     cloudUsage: "Cloud usage | microfeed.org",
+    pi: "Pi Assistant | microfeed.org",
   },
   pageMessage: {
     itemNotFound: "The requested item does not exist or has been deleted.",

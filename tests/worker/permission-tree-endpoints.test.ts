@@ -86,11 +86,12 @@ describe("GET /ajax/rbac/permission-tree", () => {
     // 0191（ADR-0069）退役 6 个 legacy 内容看板后，book 码叶重建到 page_book_info。
     expect(codes.has("page_book_info")).toBe(true);
     expect(codes.has("content:book:read")).toBe(true);
-    // 两端合计 99 行（PC 84 + App 15）；菜单管理页的两行已随 0135 退役，
+    // 两端合计 102 行（PC 87 + App 15）；菜单管理页的两行已随 0135 退役，
     // 书籍状态字典的页行与码叶子随 0142 进入 PC 端，关于页的 1 页行 + 2 码行
     // 随 0145 进入 PC 端；0150/0154 加入登录方式与邮件设置；0191 删 22 行建 10 行；
-    // 0194（ADR-0072）退役 book-statuses，删 page_book_statuses + content:book-status:manage 2 行。
-    expect(rows).toHaveLength(84);
+    // 0194（ADR-0072）退役 book-statuses，删 page_book_statuses + content:book-status:manage 2 行；
+    // 0203（ADR-0077）加 Pi 助手 1 页节点 + content:pi:read / content:pi:manage 2 码叶。
+    expect(rows).toHaveLength(87);
     // App 端的行不在 PC 端的树里。
     expect(codes.has("group_app")).toBe(false);
     expect(codes.has("app:nav:read")).toBe(false);

@@ -1,0 +1,186 @@
+/**
+ * `src/shared/Pi.ts` 的 Zod 边界（方案 §12）。
+ *
+ * 这些 schema 是 30 个 ajax 端点与 19 个工具的唯一入参闸门：handler 只判
+ * `parsed.success`，没有第二道校验。边界写错的表现是「空标题建出空会话」这种
+ * 静默脏数据，不会抛错，所以逐条钉住上下界。
+ */
+
+import {describe, expect, it} from "vitest";
+
+import {
+  PI_FACT_CONTENT_MAX,
+  PI_NOTE_CONTENT_MAX,
+  PI_PROMPT_MAX_LENGTH,
+  piFactCorrectSchema,
+  piFactCreateSchema,
+  piFactReviewCreateSchema,
+  piNoteCreateSchema,
+  piNoteUpdateSchema,
+  piPromptSchema,
+  piRuleCreateSchema,
+  piRuleUpdateSchema,
+  piSessionCreateSchema,
+  piTaskCreateSchema,
+  piTaskUpdateSchema,
+} from "@/shared/Pi";
+
+/** 反复填同一个字符到指定长度，比 `"a".repeat(n)` 更能看清是哪个字段越界。 */
+function fill(length: number): string {
+  return "x".repeat(length);
+}
+
+describe("piSessionCreateSchema", () => {
+  it("空对象通过（标题可省略）", () => {
+    expect(piSessionCreateSchema.safeParse({}).success).toBe(true);
+  });
+
+  it("纯空白标题被 trim 成空串 → 失败", () => {
+    expect(piSessionCreateSchema.safeParse({title: "   "}).success).toBe(false);
+  });
+
+  it("200 字通过、201 字失败", () => {
+    expect(piSessionCreateSchema.safeParse({title: fill(200)}).success).toBe(true);
+    expect(piSessionCreateSchema.safeParse({title: fill(201)}).success).toBe(false);
+  });
+});
+
+describe("piPromptSchema", () => {
+  it("空文本失败（不能提交空 prompt）", () => {
+    expect(piPromptSchema.safeParse({text: "", operationId: "op1"}).success).toBe(false);
+  });
+
+  it(`文本上界 ${PI_PROMPT_MAX_LENGTH}：等长通过、多 1 字失败`, () => {
+    expect(piPromptSchema.safeParse({text: fill(PI_PROMPT_MAX_LENGTH), operationId: "op1"}).success)
+      .toBe(true);
+    expect(piPromptSchema.safeParse({text: fill(PI_PROMPT_MAX_LENGTH + 1), operationId: "op1"}).success)
+      .toBe(false);
+  });
+
+  it("缺 operationId 失败（幂等键必填）", () => {
+    expect(piPromptSchema.safeParse({text: "hi"}).success).toBe(false);
+  });
+});
+
+describe("piFactCreateSchema", () => {
+  it("空内容与纯空白内容都失败", () => {
+    expect(piFactCreateSchema.safeParse({content: ""}).success).toBe(false);
+    expect(piFactCreateSchema.safeParse({content: "  \n "}).success).toBe(false);
+  });
+
+  it(`内容上界 ${PI_FACT_CONTENT_MAX}`, () => {
+    expect(piFactCreateSchema.safeParse({content: fill(PI_FACT_CONTENT_MAX)}).success).toBe(true);
+    expect(piFactCreateSchema.safeParse({content: fill(PI_FACT_CONTENT_MAX + 1)}).success).toBe(false);
+  });
+
+  it("category / source 各 64 字上界", () => {
+    expect(piFactCreateSchema.safeParse({content: "c", category: fill(64)}).success).toBe(true);
+    expect(piFactCreateSchema.safeParse({content: "c", category: fill(65)}).success).toBe(false);
+    expect(piFactCreateSchema.safeParse({content: "c", source: fill(65)}).success).toBe(false);
+  });
+
+  it("status 只接受三档枚举", () => {
+    for (const status of ["active", "historical", "uncertain"]) {
+      expect(piFactCreateSchema.safeParse({content: "c", status}).success).toBe(true);
+    }
+    expect(piFactCreateSchema.safeParse({content: "c", status: "deleted"}).success).toBe(false);
+  });
+});
+
+describe("piFactCorrectSchema", () => {
+  it("factId 上界 11 字符（randomShortUUID 的长度）", () => {
+    expect(piFactCorrectSchema.safeParse({factId: fill(11), content: "c"}).success).toBe(true);
+    expect(piFactCorrectSchema.safeParse({factId: fill(12), content: "c"}).success).toBe(false);
+  });
+
+  it("reason 上界 500", () => {
+    expect(piFactCorrectSchema.safeParse({factId: "a", content: "c", reason: fill(500)}).success)
+      .toBe(true);
+    expect(piFactCorrectSchema.safeParse({factId: "a", content: "c", reason: fill(501)}).success)
+      .toBe(false);
+  });
+});
+
+describe("piFactReviewCreateSchema", () => {
+  it("relationship 只接受四档枚举", () => {
+    for (const relationship of ["contradiction", "possible_update", "supersedes", "refines"]) {
+      expect(
+        piFactReviewCreateSchema.safeParse({factId: "a", otherId: "b", relationship}).success,
+      ).toBe(true);
+    }
+    expect(
+      piFactReviewCreateSchema.safeParse({factId: "a", otherId: "b", relationship: "merge"}).success,
+    ).toBe(false);
+  });
+});
+
+describe("piNoteCreateSchema / piNoteUpdateSchema", () => {
+  it("空对象通过（标题与正文都可空）", () => {
+    expect(piNoteCreateSchema.safeParse({}).success).toBe(true);
+  });
+
+  it(`正文上界 ${PI_NOTE_CONTENT_MAX}`, () => {
+    expect(piNoteCreateSchema.safeParse({content: fill(PI_NOTE_CONTENT_MAX)}).success).toBe(true);
+    expect(piNoteCreateSchema.safeParse({content: fill(PI_NOTE_CONTENT_MAX + 1)}).success).toBe(false);
+  });
+
+  it("update 的 append 不能为空串（空追加是无意义写）", () => {
+    expect(piNoteUpdateSchema.safeParse({append: ""}).success).toBe(false);
+    expect(piNoteUpdateSchema.safeParse({append: "补一句"}).success).toBe(true);
+  });
+
+  it("update 不允许传 content（整段覆盖要走 append 语义）", () => {
+    const parsed = piNoteUpdateSchema.safeParse({content: "整段替换"});
+    // 未知键被 strip 掉：解析成功，但结果里没有 content。
+    expect(parsed.success).toBe(true);
+    expect(parsed.success && "content" in parsed.data).toBe(false);
+  });
+});
+
+describe("piTaskCreateSchema", () => {
+  it("空标题失败、200 字上界", () => {
+    expect(piTaskCreateSchema.safeParse({title: ""}).success).toBe(false);
+    expect(piTaskCreateSchema.safeParse({title: fill(200)}).success).toBe(true);
+    expect(piTaskCreateSchema.safeParse({title: fill(201)}).success).toBe(false);
+  });
+
+  it("priority 是 0–9 的整数：-1 / 10 / 1.5 全部失败", () => {
+    for (const priority of [-1, 10, 1.5]) {
+      expect(piTaskCreateSchema.safeParse({title: "t", priority}).success).toBe(false);
+    }
+    for (const priority of [0, 9]) {
+      expect(piTaskCreateSchema.safeParse({title: "t", priority}).success).toBe(true);
+    }
+  });
+
+  it("update 允许把 dueAt 显式置 null（清空截止时间）", () => {
+    expect(piTaskUpdateSchema.safeParse({dueAt: null}).success).toBe(true);
+    // create 不接受 null：新建时没有「清空」语义。
+    expect(piTaskCreateSchema.safeParse({title: "t", dueAt: null}).success).toBe(false);
+  });
+});
+
+describe("piRuleCreateSchema / piRuleUpdateSchema", () => {
+  it("名称与 scheduleSpec 都不能为空", () => {
+    expect(piRuleCreateSchema.safeParse({name: "", scheduleSpec: "daily:09:00"}).success).toBe(false);
+    expect(piRuleCreateSchema.safeParse({name: "r", scheduleSpec: "  "}).success).toBe(false);
+  });
+
+  it("scheduleSpec 上界 200", () => {
+    expect(piRuleCreateSchema.safeParse({name: "r", scheduleSpec: fill(200)}).success).toBe(true);
+    expect(piRuleCreateSchema.safeParse({name: "r", scheduleSpec: fill(201)}).success).toBe(false);
+  });
+
+  it("kind 只接受三档枚举", () => {
+    for (const kind of ["reminder", "digest", "agent_prompt"]) {
+      expect(piRuleCreateSchema.safeParse({name: "r", scheduleSpec: "daily:09:00", kind}).success)
+        .toBe(true);
+    }
+    expect(piRuleCreateSchema.safeParse({name: "r", scheduleSpec: "daily:09:00", kind: "push"}).success)
+      .toBe(false);
+  });
+
+  it("update 全部可选，空对象就能过", () => {
+    expect(piRuleUpdateSchema.safeParse({}).success).toBe(true);
+  });
+});

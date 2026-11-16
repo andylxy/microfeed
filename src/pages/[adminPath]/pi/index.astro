@@ -17,16 +17,14 @@ const denied = requirePagePermission(Astro.locals, PERMISSION_CODES.CONTENT_PI_R
 if (denied) {
   return denied;
 }
-
-const pageTitle = translate("menu.item.pi", adminLanguage);
 ---
 
 <AdminShell
   activeNavItem={ADMIN_MENU_CODES.PI}
-  documentTitle={`${pageTitle} | microfeed.org`}
+  documentTitle={translate("pageDocumentTitle.pi", adminLanguage)}
   {feedContent}
   {onboardingResult}
-  pageTitle={pageTitle}
+  pageTitle={translate("pageTitle.pi", adminLanguage)}
 >
   <PiApp client:only="react" adminPath={Astro.params.adminPath ?? "admin"}>
     <AdminPageFallback slot="fallback" kind="list" />

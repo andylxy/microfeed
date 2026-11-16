@@ -116,9 +116,9 @@ export function roleId(code: string): string { return `r_${code}`; }
 
 ### `ext_permissions` — 权限码目录（`0028`）
 
-只有 `id` / `code` / `name` 三列，65 行。
+只有 `id` / `code` / `name` 三列，63 行。
 
-**关键事实：`rbac-handlers.ts` 里 0 处写入它。** 码目录只由 `src/server/rbac/seed.ts` 的 `RBAC_PERMISSIONS`（65 条）经迁移播种，后台界面不能增删权限码。想加一个码，走的是「改代码 + 写迁移」，不是点界面。
+**关键事实：`rbac-handlers.ts` 里 0 处写入它。** 码目录只由 `src/server/rbac/seed.ts` 的 `RBAC_PERMISSIONS`（63 条）经迁移播种，后台界面不能增删权限码。想加一个码，走的是「改代码 + 写迁移」，不是点界面。
 
 这是刻意的：`code` 是主键来源（见上节），允许在线造码会让主键规则失去封闭性。
 
