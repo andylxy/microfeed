@@ -75,6 +75,10 @@ const WHITELIST = new Set([
   "mail",
   "media",
   "openapi",
+  // 独立「Pi 助手」模块（ADR-0077）：自持 `pi_*` D1 表的纯读写层 + handler，
+  // 外加 PiAssistant Durable Object 运行层（transcript 在 DO 自有 SQLite）。
+  // 2026-11-17 新增，与 `book-info`/`zhong-yao` 先例同为特性目录。
+  "pi",
   "pages",
   "rbac",
   // 限流：ext_rate_limit 常备槽位与窗口/单次/裁剪逻辑（0167 限流表合并），2026-11-02 补登。

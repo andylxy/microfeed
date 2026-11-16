@@ -25,3 +25,5 @@ export default {
     await runScheduledMaintenance(runtimeEnv, controller.scheduledTime);
   },
 } satisfies ExportedHandler<Env, WebhookQueueMessage>;
+
+export {PiAssistant} from "./server/pi/PiAssistant";

@@ -1,0 +1,98 @@
+/**
+ * 独立「Pi 助手」模块（ADR-0077）的后台视图类型 + Zod schema 真源。
+ *
+ * 放 shared 是为了让后台 UI（src/components/admin/pi/）与 server 用同一形状
+ * 给 AJAX 载荷定型——MingCi.ts / ZhongYao.ts 就是这么做的。字段加在这里会
+ * 同时在两侧报编译错，避免载荷悄悄不匹配。
+ *
+ * 分层：本文件只放「视图形状 + 校验 + 长度/状态常量」，不放模型 id 常量
+ * （Workers AI 默认模型 id 在双 wrangler 配置的 vars.PI_MODEL_ID，第三方模型
+ * id 在 pi_ai_provider 表行内——单一真源，见 ADR-0077 D7）。
+ *
+ * API 形状按真实 agents@0.33.0 / pi-durable@1.5.2 校准（方案 §19）：会话状态
+ * 用 pi.live（AgentState/RunState）+ busy() + harness.pending()，不自造
+ * entries/currentModelId 字段。
+ */
+
+import {z} from "zod";
+
+// ── 会话 ──────────────────────────────────────────────────────
+export interface PiSessionAdmin {
+  id: string;
+  /** DO 路由名（pi:<id>），由 pi_session.do_name 读出，物删时 getByName 用它。 */
+  doName: string;
+  title: string;
+  modelId: string | null;
+  lastOperationId: string | null;
+  deleting: boolean;
+  transcriptEpoch: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PiSessionInput {
+  title?: string;
+}
+
+export interface PiBoard {
+  entries: PiSessionAdmin[];
+}
+
+export interface PiSubmitReceipt {
+  operationId: string;
+  accepted: boolean;
+}
+
+/** 会话运行时状态（API 校准后的薄视图，见方案 §19 第 6 项）。 */
+export interface PiAgentState {
+  busy: boolean;
+  /** pi.live 的 AgentState（含 runFailure?），无 run 时为 undefined。 */
+  live: PiLiveState | null;
+  pending: PiPendingOperation[];
+  /** DO storage 内的 transcript_epoch；null = DO 从未收到过提交（与 D1 比对判快照丢失）。 */
+  transcriptEpoch: number | null;
+}
+
+/** 仅取 UI 需要的字段，避免把整个 AgentState 的库内形状固定进 shared。 */
+export interface PiLiveState {
+  runFailure: {reason?: string; message?: string} | null;
+}
+
+export interface PiPendingOperation {
+  id: string;
+  status: "queued" | "running";
+}
+
+export interface PiEntry {
+  id: string;
+  role: "user" | "assistant" | "tool" | "system";
+  text: string;
+  createdAt: string | null;
+}
+
+// ── Zod schema（校验真源） ─────────────────────────────────────
+export const PI_PROMPT_MAX_LENGTH = 8000;
+export const PI_DO_NAME_PREFIX = "pi:";
+export const PI_VIEW_WINDOW = 50;
+export const PI_VIEW_WINDOW_MAX = 100;
+export const PI_MAX_TURNS = 12;
+export const PI_MEMORY_TOKEN_BUDGET = 1500;
+export const PI_MEMORY_MAX_FACTS = 8;
+export const PI_MEMORY_MAX_PREFERENCES = 4;
+export const PI_PENDING_ACTION_TTL_MS = 14 * 24 * 3600_000;
+export const PI_RULE_MAX_DAYS = 400;
+export const PI_ACTION_LOG_KEEP = 2000;
+export const PI_ACTION_FLAG_RULES = ["supersede", "delete", "cross_project"] as const;
+export const PI_PROVIDER_RETRYABLE_STATUS = [429, 500, 502, 503, 504] as const;
+export const PI_PROVIDER_FATAL_STATUS = [400, 401, 403] as const;
+
+export const piSessionCreateSchema = z.object({
+  title: z.string().trim().min(1).max(200).optional(),
+});
+
+export const piSessionUpdateSchema = piSessionCreateSchema.partial();
+
+export const piPromptSchema = z.object({
+  text: z.string().min(1).max(PI_PROMPT_MAX_LENGTH),
+  operationId: z.string().min(1).max(255),
+});

@@ -1,4 +1,5 @@
 ---
+import PiApp from "@/components/admin/pi/PiApp";
 import AdminPageFallback from "@/components/admin/AdminPageFallback.astro";
 import AdminShell from "@/layouts/AdminShell.astro";
 import {ADMIN_MENU_CODES, PERMISSION_CODES} from "@/shared/Constants";
@@ -27,6 +28,7 @@ const pageTitle = translate("menu.item.pi", adminLanguage);
   {onboardingResult}
   pageTitle={pageTitle}
 >
-  <AdminPageFallback slot="fallback" kind="list" />
-  <p>Pi Assistant — 对话 / 记忆 / 笔记 / 任务 / 提醒 / 审计 / AI 提供商</p>
+  <PiApp client:only="react" adminPath={Astro.params.adminPath ?? "admin"}>
+    <AdminPageFallback slot="fallback" kind="list" />
+  </PiApp>
 </AdminShell>

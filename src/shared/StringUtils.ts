@@ -467,6 +467,16 @@ export const ADMIN_URLS = {
     adminUrl(`ajax/zhongyao/${id}`, browserAdminPath()),
   ajaxZhongYaoPurge: (id: string) =>
     adminUrl(`ajax/zhongyao/${id}/purge`, browserAdminPath()),
+  // 独立「Pi 助手」模块（ADR-0077）：会话 CRUD + prompt/state 轮询。
+  ajaxPi: () => adminUrl("ajax/pi", browserAdminPath()),
+  ajaxPiSession: (id: string) =>
+    adminUrl(`ajax/pi/${id}`, browserAdminPath()),
+  ajaxPiPurge: (id: string) =>
+    adminUrl(`ajax/pi/${id}/purge`, browserAdminPath()),
+  ajaxPiPrompt: (id: string) =>
+    adminUrl(`ajax/pi/${id}/prompt`, browserAdminPath()),
+  ajaxPiState: (id: string) =>
+    adminUrl(`ajax/pi/${id}/state`, browserAdminPath()),
   // 独立「药材别名」模块（ADR-0064）：分组纯 UI 派生，无 groups/reassign 端点。
   ajaxYaoAlia: () => adminUrl("ajax/yao-alia", browserAdminPath()),
   ajaxYaoAliaItem: (id: string) =>
