@@ -70,6 +70,49 @@ export interface PiEntry {
   createdAt: string | null;
 }
 
+// ── 记忆（pi_fact / pi_fact_review）────────────────────────────
+export type PiFactStatus = "active" | "historical" | "uncertain";
+
+export interface PiFact {
+  id: string;
+  content: string;
+  category: string;
+  source: string;
+  status: PiFactStatus;
+  supersededBy: string | null;
+  validFrom: string | null;
+  validUntil: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type PiFactRelationship =
+  | "contradiction"
+  | "possible_update"
+  | "supersedes"
+  | "refines";
+
+export interface PiFactReview {
+  id: string;
+  factId: string;
+  otherId: string;
+  relationship: PiFactRelationship;
+  reason: string;
+  resolvedAt: string | null;
+  createdAt: string;
+}
+
+// ── 笔记（pi_note）────────────────────────────────────────────
+export interface PiNote {
+  id: string;
+  title: string;
+  content: string;
+  projectKey: string;
+  updateNote: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 // ── Zod schema（校验真源） ─────────────────────────────────────
 export const PI_PROMPT_MAX_LENGTH = 8000;
 export const PI_DO_NAME_PREFIX = "pi:";
@@ -95,4 +138,63 @@ export const piSessionUpdateSchema = piSessionCreateSchema.partial();
 export const piPromptSchema = z.object({
   text: z.string().min(1).max(PI_PROMPT_MAX_LENGTH),
   operationId: z.string().min(1).max(255),
+});
+
+// ── 记忆/笔记 schema ──────────────────────────────────────────
+export const PI_FACT_CONTENT_MAX = 2000;
+export const PI_NOTE_CONTENT_MAX = 100_000;
+
+export const PI_FACT_STATUSES = ["active", "historical", "uncertain"] as const;
+export const PI_FACT_RELATIONSHIPS = [
+  "contradiction",
+  "possible_update",
+  "supersedes",
+  "refines",
+] as const;
+
+export const piFactCreateSchema = z.object({
+  content: z.string().trim().min(1).max(PI_FACT_CONTENT_MAX),
+  category: z.string().trim().max(64).optional(),
+  source: z.string().trim().max(64).optional(),
+  status: z.enum(PI_FACT_STATUSES).optional(),
+});
+
+export const piFactUpdateSchema = z.object({
+  content: z.string().trim().min(1).max(PI_FACT_CONTENT_MAX).optional(),
+  category: z.string().trim().max(64).optional(),
+  source: z.string().trim().max(64).optional(),
+  status: z.enum(PI_FACT_STATUSES).optional(),
+});
+
+/** 纠错：新内容 + 旧事实 id（旧行转 historical，新行 active）。 */
+export const piFactCorrectSchema = z.object({
+  factId: z.string().min(1).max(11),
+  content: z.string().trim().min(1).max(PI_FACT_CONTENT_MAX),
+  category: z.string().trim().max(64).optional(),
+  reason: z.string().trim().max(500).optional(),
+});
+
+export const piFactReviewCreateSchema = z.object({
+  factId: z.string().min(1).max(11),
+  otherId: z.string().min(1).max(11),
+  relationship: z.enum(PI_FACT_RELATIONSHIPS),
+  reason: z.string().trim().max(500).optional(),
+});
+
+export const piFactReviewResolveSchema = z.object({
+  resolution: z.enum(["supersede", "dismiss"]),
+});
+
+export const piNoteCreateSchema = z.object({
+  title: z.string().trim().max(200).optional(),
+  content: z.string().max(PI_NOTE_CONTENT_MAX).optional(),
+  projectKey: z.string().trim().max(64).optional(),
+});
+
+/** 只改名 / 追加正文（`append` 拼到现有 content 之后），不做整段覆盖。 */
+export const piNoteUpdateSchema = z.object({
+  title: z.string().trim().min(1).max(200).optional(),
+  append: z.string().min(1).max(PI_NOTE_CONTENT_MAX).optional(),
+  updateNote: z.string().trim().max(500).optional(),
+  projectKey: z.string().trim().max(64).optional(),
 });

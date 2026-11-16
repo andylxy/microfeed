@@ -176,6 +176,15 @@ export const SNAPSHOT_TABLES = {
     // ext_user_oauth 已随 ADR-0055 并入 auth_account（迁移 0165 删表）：QQ 绑定
     // 现在是 auth_account 的 providerId='qq' 行，随 durable 清单里的 auth_account
     // 一起快照，无需单独登记。
+    // 独立「Pi 助手」一期四表（migration 0203/0204，ADR-0077）。会话元数据、
+    // 事实、冲突评审、笔记都是用户自建内容：恢复后要保留，否则对话历史指针与
+    // 记忆一起消失。transcript 本体在 Pi DO 自己的 SQLite，不在此清单；恢复后
+    // `pi_session.last_operation_id` 与 DO meta 的 transcript_epoch 不一致时，
+    // state.ts 会以 409 transcriptMissing 暴露（fail-open 守卫，不静默出错）。
+    "pi_session",
+    "pi_fact",
+    "pi_fact_review",
+    "pi_note",
   ],
   ephemeral: [
     "item_create_idempotency",

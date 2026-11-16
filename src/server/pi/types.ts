@@ -5,12 +5,15 @@
  * 实现注入，不绑定真 D1。store 层是纯读写，不 import env。
  */
 
-// 只 re-export 已落地的视图类型；记忆/笔记（T03）、任务/提醒（T04）、
-// 审计/特例（T05）、provider（T06）的类型随各自切片加入，避免引用未定义符号。
+// 只 re-export 已落地的视图类型；任务/提醒（T04）、审计/特例（T05）、
+// provider（T06）的类型随各自切片加入，避免引用未定义符号。
 import type {
   PiAgentState,
   PiBoard,
   PiEntry,
+  PiFact,
+  PiFactReview,
+  PiNote,
   PiSessionAdmin,
   PiSessionInput,
   PiSubmitReceipt,
@@ -20,6 +23,9 @@ export type {
   PiAgentState,
   PiBoard,
   PiEntry,
+  PiFact,
+  PiFactReview,
+  PiNote,
   PiSessionAdmin,
   PiSessionInput,
   PiSubmitReceipt,
@@ -27,6 +33,8 @@ export type {
 
 export interface PiDbRunResult {
   success: boolean;
+  /** D1 的 changes 计数；纠错/退役要判「0 行 = 已处理」，不能用 success 代替。 */
+  meta?: {changes?: number};
 }
 
 export interface PiDbAllResult {
@@ -42,4 +50,6 @@ export interface PiDbPreparedStatement {
 
 export interface PiDb {
   prepare(query: string): PiDbPreparedStatement;
+  /** 原子批：纠错「新建 + 退役旧行」必须同批提交，禁分两次 run。 */
+  batch(statements: PiDbPreparedStatement[]): Promise<PiDbRunResult[]>;
 }

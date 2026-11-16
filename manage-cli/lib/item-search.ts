@@ -5,7 +5,11 @@ import path from "node:path";
 import {
   ADMIN_TYPEAHEAD_TABLE,
   CREATE_ADMIN_TYPEAHEAD_INDEX_SQL,
+  CREATE_PI_FTS_INDEX_SQL,
   DROP_ADMIN_TYPEAHEAD_INDEX_SQL,
+  DROP_PI_FTS_INDEX_SQL,
+  PI_FACT_FTS_TABLE,
+  PI_NOTE_FTS_TABLE,
 } from "@/shared/ItemSearchSql";
 import {ITEM_CONTENT_TEXT_REVISION} from "@/shared/ItemSearch";
 import {htmlToPlainText} from "@/shared/StringUtils";
@@ -13,8 +17,9 @@ import type {MicrofeedConfig} from "../types";
 import type {CloudflareClient} from "./cloudflare";
 
 /** 站点全文搜索索引（site_search 表族）已于迁移 0151 整体退役（ADR-0051）；
- * 本文件只维护后台 typeahead 索引与 items.content_text 列的归一化。 */
-const SEARCH_INDEX_TABLES = [ADMIN_TYPEAHEAD_TABLE];
+ * 本文件只维护后台 typeahead 索引、Pi 记忆/笔记 FTS5 索引与 items.content_text
+ * 列的归一化。 */
+const SEARCH_INDEX_TABLES = [ADMIN_TYPEAHEAD_TABLE, PI_FACT_FTS_TABLE, PI_NOTE_FTS_TABLE];
 
 const NORMALIZATION_BATCH_SIZE = 50;
 const MAX_NORMALIZATION_BATCHES = 10_000;
@@ -101,7 +106,12 @@ export async function rebuildItemSearchIndexes(
   await executeTemporarySql(
     cloudflare,
     config,
-    `${DROP_ADMIN_TYPEAHEAD_INDEX_SQL}\n${CREATE_ADMIN_TYPEAHEAD_INDEX_SQL}`,
+    [
+      DROP_ADMIN_TYPEAHEAD_INDEX_SQL,
+      CREATE_ADMIN_TYPEAHEAD_INDEX_SQL,
+      DROP_PI_FTS_INDEX_SQL,
+      CREATE_PI_FTS_INDEX_SQL,
+    ].join("\n"),
     options,
   );
 }

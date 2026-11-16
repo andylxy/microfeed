@@ -30,6 +30,12 @@ export const USER_OWNED_TABLES = [
   {column: "user_id", table: "ext_user_permissions"},
   {column: "user_id", table: "ext_user_roles"},
   {column: "user_id", table: "ext_user_security"},
+  // Pi 助手（ADR-0077）：全部以 owner_user_id 划账号归属；漏登记时删 1 个账号
+  // 留 N 行孤儿（会话/事实/评审/笔记）。
+  {column: "owner_user_id", table: "pi_session"},
+  {column: "owner_user_id", table: "pi_fact"},
+  {column: "owner_user_id", table: "pi_fact_review"},
+  {column: "owner_user_id", table: "pi_note"},
 ] as const;
 
 /**

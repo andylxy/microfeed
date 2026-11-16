@@ -477,6 +477,21 @@ export const ADMIN_URLS = {
     adminUrl(`ajax/pi/${id}/prompt`, browserAdminPath()),
   ajaxPiState: (id: string) =>
     adminUrl(`ajax/pi/${id}/state`, browserAdminPath()),
+  ajaxPiFacts: () => adminUrl("ajax/pi/facts", browserAdminPath()),
+  ajaxPiFact: (id: string) =>
+    adminUrl(`ajax/pi/facts/${id}`, browserAdminPath()),
+  ajaxPiFactCorrect: (id: string) =>
+    adminUrl(`ajax/pi/facts/${id}/correct`, browserAdminPath()),
+  ajaxPiFactReviews: () => adminUrl("ajax/pi/facts/reviews", browserAdminPath()),
+  ajaxPiFactSearch: (query: string) =>
+    adminUrl(`ajax/pi/facts/search?q=${encodeURIComponent(query)}`, browserAdminPath()),
+  ajaxPiNotes: () => adminUrl("ajax/pi/notes", browserAdminPath()),
+  ajaxPiNote: (id: string) =>
+    adminUrl(`ajax/pi/notes/${id}`, browserAdminPath()),
+  ajaxPiNotePurge: (id: string) =>
+    adminUrl(`ajax/pi/notes/${id}/purge`, browserAdminPath()),
+  ajaxPiNoteSearch: (query: string) =>
+    adminUrl(`ajax/pi/notes/search?q=${encodeURIComponent(query)}`, browserAdminPath()),
   // 独立「药材别名」模块（ADR-0064）：分组纯 UI 派生，无 groups/reassign 端点。
   ajaxYaoAlia: () => adminUrl("ajax/yao-alia", browserAdminPath()),
   ajaxYaoAliaItem: (id: string) =>
