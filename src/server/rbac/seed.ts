@@ -90,6 +90,8 @@ export const RBAC_PERMISSIONS: RbacPermissionDef[] = [
   {code: "content:yao-alia:manage", name: "药材别名维护"},
   {code: "content:fang-yao:read", name: "方剂查看"},
   {code: "content:fang-yao:manage", name: "方剂维护"},
+  {code: "content:pi:read", name: "Pi 助手查看"},
+  {code: "content:pi:manage", name: "Pi 助手维护"},
   {code: "system:device:read", name: "设备查看"},
   {code: "system:device:manage", name: "设备管理"},
   {code: "system:app-version:read", name: "版本查看"},

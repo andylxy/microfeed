@@ -316,6 +316,8 @@ describe("readAdminMenu", () => {
       ADMIN_MENU_CODES.BOOK_CHAPTER,
       ADMIN_MENU_CODES.YAO_ALIA,
       ADMIN_MENU_CODES.FANG_YAO,
+      // ADR-0077 Pi 助手页（0203 播种 sort=118，跟在 group_content 末项之后）。
+      ADMIN_MENU_CODES.PI,
       "group_review",
       ADMIN_MENU_CODES.REVIEW,
       ADMIN_MENU_CODES.AUDIT,

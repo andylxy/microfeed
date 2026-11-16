@@ -259,6 +259,9 @@ export const ADMIN_MENU_CODES = {
   LOGIN_LOGS: 'login_logs',
   ANNOUNCEMENTS: 'announcements',
   CLOUD_USAGE: 'cloud_usage',
+  // 独立「Pi 助手」页（ADR-0077）：后台信息管理助手，侧栏行由 page 节点
+  // `pn_content_pi` 驱动，此键只用于 `activeNavItem` 高亮，非权限。
+  PI: 'pi',
 } as const;
 
 /**
@@ -332,6 +335,10 @@ export const PERMISSION_CODES = {
   // `content:yao:*`（中药）；`content:fang-yao:*` 与路由 `fang-yao` 同源、授权边界独立。
   CONTENT_FANG_YAO_READ: 'content:fang-yao:read',
   CONTENT_FANG_YAO_MANAGE: 'content:fang-yao:manage',
+  // 独立「Pi 助手」模块（ADR-0077）：:read 打开对话/记忆/笔记/任务/提醒/审计
+  // 各 tab，:manage 解锁写操作（5 自动写工具 + provider 配置 + 规则特例确认）。
+  CONTENT_PI_READ: 'content:pi:read',
+  CONTENT_PI_MANAGE: 'content:pi:manage',
   // Device management + app version/rollout administration. Both boards live
   // under the operations group (`group_operations`, migration 0089) and are
   // admin-only: `:read` opens the board, `:manage` unlocks revoke/restore and

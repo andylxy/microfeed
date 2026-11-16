@@ -177,6 +177,7 @@ export const en = {
       book_chapter: "Book chapters",
       yao_alia: "Yao aliases",
       fang_yao: "Formulas (TCM)",
+      pi: "Pi Assistant",
     },
     group: {
       account: "Account",

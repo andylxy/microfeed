@@ -179,6 +179,7 @@ export const zhCN: TranslationKey = {
       book_chapter: "书本卷章",
       yao_alia: "药材别名",
       fang_yao: "方剂",
+      pi: "Pi 助手",
     },
     group: {
       account: "账户",

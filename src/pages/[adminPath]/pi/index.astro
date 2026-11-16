@@ -1,0 +1,32 @@
+---
+import AdminPageFallback from "@/components/admin/AdminPageFallback.astro";
+import AdminShell from "@/layouts/AdminShell.astro";
+import {ADMIN_MENU_CODES, PERMISSION_CODES} from "@/shared/Constants";
+import {adminLanguageFromRequest} from "@/shared/AdminLanguage";
+import {translate} from "@/shared/i18n";
+import {requirePagePermission} from "@/server/rbac/page-guard";
+
+const adminLanguage = adminLanguageFromRequest(Astro.request);
+const {feedContent, onboardingResult} = Astro.locals;
+if (!feedContent || !onboardingResult) {
+  throw new Error(translate("errors.general.adminContextUninitialized", adminLanguage));
+}
+
+const denied = requirePagePermission(Astro.locals, PERMISSION_CODES.CONTENT_PI_READ, adminLanguage);
+if (denied) {
+  return denied;
+}
+
+const pageTitle = translate("menu.item.pi", adminLanguage);
+---
+
+<AdminShell
+  activeNavItem={ADMIN_MENU_CODES.PI}
+  documentTitle={`${pageTitle} | microfeed.org`}
+  {feedContent}
+  {onboardingResult}
+  pageTitle={pageTitle}
+>
+  <AdminPageFallback slot="fallback" kind="list" />
+  <p>Pi Assistant — 对话 / 记忆 / 笔记 / 任务 / 提醒 / 审计 / AI 提供商</p>
+</AdminShell>

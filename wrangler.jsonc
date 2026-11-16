@@ -20,6 +20,23 @@
   "version_metadata": {
     "binding": "CF_VERSION_METADATA"
   },
+  "ai": {
+    "binding": "AI"
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "PI_ASSISTANT",
+        "class_name": "PiAssistant"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["PiAssistant"]
+    }
+  ],
   "secrets": {
     "required": ["UPLOAD_SIGNING_KEY", "BETTER_AUTH_SECRET", "WEBHOOK_SECRET_KEY", "RESEND_API_KEY"]
   },
@@ -35,6 +52,7 @@
   // 发信会明确报错；MAIL_DEV_ECHO 空串不等于 "1"，旁路不生效（旁路只是本地
   // 联调手段，绝不能在线上开出"只打日志不发信"的口子）。
   "vars": {
+    "PI_MODEL_ID": "@cf/zai-org/glm-4.7-flash",
     "RESEND_FROM": "",
     "MAIL_DEV_ECHO": "",
     "QQ_APP_ID": "",

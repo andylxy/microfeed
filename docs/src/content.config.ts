@@ -21,6 +21,7 @@ const docs = defineCollection({
       "webhooks/**/*.md",
       "reference/**/*.md",
       "contribute/**/*.md",
+      "pi/**/*.md",
     ],
   }),
   schema: docsSchema(),

@@ -578,6 +578,26 @@ export const RBAC_PERMISSION_DOCS: Readonly<Record<string, RbacPermissionDoc>> =
     ],
   },
 
+  // ── Pi 助手（ADR-0077） ──────────────────────────────────────
+  "content:pi:read": {
+    summary:
+      "打开后台 Pi 助手页并读取对话 / 记忆 / 笔记 / 任务 / 提醒 / 审计 / AI 提供商各 tab 的数据。没有这个码，侧栏 Pi 入口不显示、直接访问页面被拒（403）。",
+    gates: ["页面 /pi（AdminPageGuards 守卫）", "各读类 ajax（对话 state / 列表 / 搜索 / 审计查询 / 用量）"],
+    caveats: [
+      "只授 super_admin（走通配 *），editor / readonly 默认 0 个。",
+      "与 content:pi:manage 分开授权：能看不等于能写。",
+    ],
+  },
+  "content:pi:manage": {
+    summary:
+      "在 Pi 助手页执行写操作：提交指令、5 个自动写工具（事实 / 笔记 / 任务）、规则特例确认 / 取消、审计回滚、AI 提供商配置。没有这个码时读可用、写被拒（403）。",
+    gates: ["各写类 ajax（对话 prompt / CRUD 写 / 回滚 / 规则确认 / provider 增删改 toggle）"],
+    caveats: [
+      "只授 super_admin（走通配 *）。",
+      "自动写工具在后端静默执行、留 pi_action_log 可事后回滚，本码管的是「谁能发起与审阅」。",
+    ],
+  },
+
   // ── 通配 ────────────────────────────────────────────────────
   "*": {
     summary: "超级管理员：持有即通过所有权限检查（通配）。",

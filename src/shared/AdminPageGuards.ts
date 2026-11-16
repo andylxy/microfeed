@@ -69,4 +69,7 @@ export const ADMIN_PAGE_GUARDS: Readonly<Record<string, PermissionCode>> = {
   // 独立「本草」页（ADR-0061）。复用既有 content:yao:* 码（决策 7），与 items-中药
   // （tcm_kind='yao'，路由 yao）并行共存、互不迁移；路由名 zhongyao 与 items-中药区分。
   zhongyao: PERMISSION_CODES.CONTENT_YAO_READ,
+  // 独立「Pi 助手」页（ADR-0077）：专属码 content:pi:read，与对话/记忆/笔记
+  // 各 tab 共用一个页面守卫；写操作在 ajax handler 层用 content:pi:manage 校验。
+  pi: PERMISSION_CODES.CONTENT_PI_READ,
 };
