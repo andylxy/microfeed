@@ -635,7 +635,8 @@ describe("migration upgrades from historical snapshot positions", () => {
     // The loop runs once per migration and each pass replays the whole history,
     // so its runtime scales with the schema history; raise the cap as the
     // migration list grows rather than let a busy full-suite run time it out.
-  }, 120_000);
+    // 206 migrations measured 116s on a dev box, i.e. right at the old 120s cap.
+  }, 300_000);
 
   it("covers column, data, index, and authentication transformations in fixture history", async () => {
     const fixtureDirectory = path.join(

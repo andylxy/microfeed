@@ -3,7 +3,7 @@
  *
  * 两个口径必须说清：① 日界是 UTC（免费额度 00:00 UTC 重置 = 北京 08:00），
  * 不是本地日；② 只有请求数与 token，不含金额——不是账单或余额。
- * 当日没有记录时后端返回 404 `usageMissing`，这里按 0 展示，不弹错误。
+ * 近 7 天一条记录都没有时后端返回 404 `usageMissing`，这里按空态展示，不弹错误。
  */
 
 import {useCallback, useEffect, useState} from "react";
@@ -12,6 +12,7 @@ import {showToast} from "@/client/ToastUtils";
 import {useTranslation} from "@/client/i18n";
 import {ADMIN_URLS} from "@/shared/StringUtils";
 import type {PiUsageDay} from "@/shared/Pi";
+import {readErrorMessage} from "./piFormat";
 
 interface UsageResponse {
   today: PiUsageDay;
@@ -29,7 +30,10 @@ export function PiUsageTab() {
         setUsage(null);
         return;
       }
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (!res.ok) {
+        showToast(await readErrorMessage(res, t("common.networkError")), "error");
+        return;
+      }
       setUsage(await res.json() as UsageResponse);
     } catch {
       showToast(t("common.networkError"), "error");

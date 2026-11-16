@@ -29,11 +29,12 @@ import {
 } from "@/shared/Pi";
 import {PI_FACT_FTS_TABLE, PI_NOTE_FTS_TABLE, toFtsPhrase} from "@/shared/ItemSearchSql";
 
-function asText(value: unknown): string {
+/** 行解码共用的两个取值函数：`action-log` / `pending-actions` 也 import 这里。 */
+export function asText(value: unknown): string {
   return typeof value === "string" ? value : value == null ? "" : String(value);
 }
 
-function nullableText(value: unknown): string | null {
+export function nullableText(value: unknown): string | null {
   if (value == null) return null;
   const s = String(value);
   return s === "" ? null : s;
@@ -987,23 +988,22 @@ export interface PiUsageDelta {
   aiErrors?: number;
 }
 
+export interface PiUsageOptions {
+  /** 日界，默认 UTC 今天。 */
+  day?: string;
+  /** 计数条件：只在同批次的那次业务写真正生效时才累加。 */
+  guard?: {sql: string; binds: unknown[]};
+}
+
 /** 只生成 statement，不执行——写工具要把它和业务写、审计日志塞进同一 `db.batch`。 */
 export function prepareUsage(
   db: PiDb,
   ownerUserId: string,
   delta: PiUsageDelta,
-  day: string = utcDay(),
+  options: PiUsageOptions = {},
 ): PiDbPreparedStatement {
-  return db.prepare(
-    "INSERT INTO pi_usage_daily (day, owner_user_id, ai_requests, input_tokens, output_tokens, tool_calls, ai_errors) " +
-      "VALUES (?, ?, ?, ?, ?, ?, ?) " +
-      "ON CONFLICT (day, owner_user_id) DO UPDATE SET " +
-      "ai_requests = ai_requests + excluded.ai_requests, " +
-      "input_tokens = input_tokens + excluded.input_tokens, " +
-      "output_tokens = output_tokens + excluded.output_tokens, " +
-      "tool_calls = tool_calls + excluded.tool_calls, " +
-      "ai_errors = ai_errors + excluded.ai_errors",
-  ).bind(
+  const day = options.day ?? utcDay();
+  const values = [
     day,
     ownerUserId,
     delta.aiRequests ?? 0,
@@ -1011,15 +1011,23 @@ export function prepareUsage(
     delta.outputTokens ?? 0,
     delta.toolCalls ?? 0,
     delta.aiErrors ?? 0,
-  );
-}
-
-export async function bumpUsage(
-  db: PiDb,
-  ownerUserId: string,
-  delta: PiUsageDelta,
-): Promise<void> {
-  await prepareUsage(db, ownerUserId, delta).run();
+  ];
+  const upsert =
+    "ON CONFLICT (day, owner_user_id) DO UPDATE SET " +
+    "ai_requests = ai_requests + excluded.ai_requests, " +
+    "input_tokens = input_tokens + excluded.input_tokens, " +
+    "output_tokens = output_tokens + excluded.output_tokens, " +
+    "tool_calls = tool_calls + excluded.tool_calls, " +
+    "ai_errors = ai_errors + excluded.ai_errors";
+  const columns =
+    "(day, owner_user_id, ai_requests, input_tokens, output_tokens, tool_calls, ai_errors)";
+  if (!options.guard) {
+    return db.prepare(`INSERT INTO pi_usage_daily ${columns} VALUES (?, ?, ?, ?, ?, ?, ?) ${upsert}`)
+      .bind(...values);
+  }
+  return db.prepare(
+    `INSERT INTO pi_usage_daily ${columns} SELECT ?, ?, ?, ?, ?, ?, ? WHERE ${options.guard.sql} ${upsert}`,
+  ).bind(...values, ...options.guard.binds);
 }
 
 function rowToUsage(row: Record<string, unknown>): PiUsageDay {
@@ -1045,8 +1053,8 @@ export async function getUsageDay(
   return row ? rowToUsage(row) : null;
 }
 
-/** 近 N 天（含今天）按 day 升序；缺日由调用方补 0（不改库）。 */
-/** d1scan:ignore 走主键 (day, owner_user_id) 的区间扫描，最多 N=7 行。 */
+/** 近 N 天（含今天）按 day 升序；缺日由调用方补 0（不改库）。
+ *  d1scan:ignore 走主键 (day, owner_user_id) 的区间扫描，最多 N=7 行。 */
 export async function listUsageDays(
   db: PiDb,
   ownerUserId: string,

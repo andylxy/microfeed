@@ -1,6 +1,6 @@
 /**
  * Pi 助手后台界面（ADR-0077）。T05 后为 8 个 tab：对话 / 记忆 / 笔记 / 任务 /
- * 提醒 / 审计日志 / 规则待确认 / 用量；AI 提供商 tab 在 T06 落地。
+ * 提醒 / 审计日志 / 规则待确认 / 用量；AI 提供商 tab 在 T06 加入。
  *
  * 数据各自在子 tab 内取：会话列表在这里持有（左侧 nav 用它），
  * 记忆、笔记、任务、提醒、审计、待确认、用量完全自持，互不干扰。
@@ -18,7 +18,7 @@ import {PiAuditTab} from "./PiAuditTab";
 import {PiChatTab} from "./PiChatTab";
 import {PiMemoryTab} from "./PiMemoryTab";
 import {PiNotesTab} from "./PiNotesTab";
-import {PiPendingRulesTab} from "./PiPendingRulesTab";
+import {PiPendingActionsTab} from "./PiPendingActionsTab";
 import {PiRuleTab} from "./PiRuleTab";
 import {PiTaskTab} from "./PiTaskTab";
 import {PiUsageTab} from "./PiUsageTab";
@@ -110,7 +110,7 @@ export default function PiApp(props: PiAppProps) {
       {tab === "tasks" ? <PiTaskTab /> : null}
       {tab === "rules" ? <PiRuleTab /> : null}
       {tab === "audit" ? <PiAuditTab /> : null}
-      {tab === "pending" ? <PiPendingRulesTab /> : null}
+      {tab === "pending" ? <PiPendingActionsTab /> : null}
       {tab === "usage" ? <PiUsageTab /> : null}
     </AdminTreeNavLayout>
   );

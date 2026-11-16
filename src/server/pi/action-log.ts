@@ -5,10 +5,11 @@
  * 1. **不单独成事务**——5 个自动写工具调 `prepareActionLog()` 拿 prepared statement，
  *    和自己的业务写、`prepareUsage()` 一起塞进同一个 `db.batch`，任一步失败整批回滚，
  *    不留「写了目标表却无审计」的行。
- * 2. **回滚前先比对**——目标行当前快照必须等于 `after_json` 才还原；不等就 409，
- *    避免把用户后续的人工修改覆盖掉。
- * 3. **exactly-once**——认领与还原写在同一个 `db.batch`，且还原/新日志的 WHERE 里
- *    都带「本次认领时间戳」子查询；并发第二次调用 0 行命中，返回首次结果。
+ * 2. **回滚的比对与认领同事务**——目标行当前值必须等于 `after_json`，这个等值条件
+ *    写进认领语句的 `WHERE`，不与认领分成两次往返；目标行被人改过时一行都写不进去。
+ * 3. **exactly-once 靠随机令牌**——每次回滚生成一个随机 `claimId` 作为回滚日志行 id，
+ *    后续认领与还原的 `EXISTS` 都检查这一行；不用 `rolled_back_at` 时间戳（只到秒，
+ *    同秒两次并发会互相认成对方）。
  *
  * 表名来自 `TARGET_SNAPSHOT_COLUMNS` 白名单（不接受外部传入），列名全部静态。
  */
@@ -24,7 +25,7 @@ import {
   type PiActionSource,
 } from "@/shared/Pi";
 import type {PiDb, PiDbPreparedStatement} from "./types";
-import {nowIso} from "./store";
+import {asText, nullableText, nowIso} from "./store";
 import {PI_ERRORS} from "./errors";
 
 /**
@@ -37,7 +38,10 @@ const TARGET_SNAPSHOT_COLUMNS: Record<string, readonly string[]> = {
   pi_fact: ["content", "category", "source", "status", "superseded_by", "valid_from", "valid_until"],
   pi_note: ["title", "content", "project_key", "update_note"],
   pi_task: ["title", "description", "status", "priority", "due_at", "project_key", "completed_at"],
-  pi_rule: ["name", "kind", "message", "schedule_spec", "timezone", "enabled", "next_run_at"],
+  // pi_rule 含 `deleted_at`：软删也要能回滚（少了它，回滚只会还原字段、规则仍是删除态）。
+  pi_rule: [
+    "name", "kind", "message", "schedule_spec", "timezone", "enabled", "next_run_at", "deleted_at",
+  ],
 };
 
 const TARGET_TABLES = Object.keys(TARGET_SNAPSHOT_COLUMNS);
@@ -62,16 +66,6 @@ export interface PiActionEntry {
   flag?: PiActionFlag;
 }
 
-function asText(value: unknown): string {
-  return typeof value === "string" ? value : value == null ? "" : String(value);
-}
-
-function nullableText(value: unknown): string | null {
-  if (value == null) return null;
-  const s = String(value);
-  return s === "" ? null : s;
-}
-
 function rowToActionLog(row: Record<string, unknown>): PiActionLog {
   const flag = asText(row.flag);
   const source = asText(row.source);
@@ -94,26 +88,14 @@ function rowToActionLog(row: Record<string, unknown>): PiActionLog {
 /**
  * flag 判定（`PI_ACTION_FLAG_RULES` 三档）。
  *
- * - `supersede`：同一 `pi_fact` 行由 active 转 historical；
- * - `delete`：写操作的目标是软删（本票 5 个工具都不软删，分支保留给软删工具）；
- * - `cross_project`：`pi_note` 的目标 project_key 与调用方所在项目不同。
+ * 现在只可能产出 `normal` 与 `supersede`（同一条 `pi_fact` 由 active 转 historical）。
+ *
+ * 另两档不在这里：`delete` 由规则软删显式传入（见 `confirmPendingAction`）；
+ * `cross_project` 需要「调用方当前项目」的上下文，而 `pi_session` 没有项目列、
+ * 工具层拿不到，本票不产出（方案 §22 偏差记录），值留在枚举里供历史数据读。
  */
-export function resolveFlag(
-  tool: string,
-  targetTable: string,
-  before: Record<string, unknown> | null,
-  after: Record<string, unknown> | null,
-  callerProjectKey?: string,
-): PiActionFlag {
-  if (tool === "writeFactCorrect") return "supersede";
-  if (tool === "softDelete") return "delete";
-  if (
-    targetTable === "pi_note" && callerProjectKey !== undefined &&
-    asText(after?.project_key ?? before?.project_key) !== callerProjectKey
-  ) {
-    return "cross_project";
-  }
-  return "normal";
+export function resolveFlag(tool: string): PiActionFlag {
+  return tool === "writeFactCorrect" ? "supersede" : "normal";
 }
 
 /** 目标行 → 快照 JSON（列顺序固定，便于字符串比对）；行不存在返回 null。 */
@@ -132,20 +114,21 @@ export function snapshotRow(
   return JSON.stringify(snapshot);
 }
 
-/** 目标表当前行的快照 JSON；行不存在（含硬删）返回 null。 */
-export async function readTargetSnapshot(
-  db: PiDb,
-  ownerUserId: string,
-  targetTable: string,
-  targetId: string,
-): Promise<string | null> {
-  const columns = TARGET_SNAPSHOT_COLUMNS[targetTable];
-  if (!columns) throw new Error(`pi action log: unsupported target table ${targetTable}`);
-  // d1scan:ignore 主键 id 点查（extra: owner_user_id 账号隔离前缀），单行。
-  const row = await db.prepare(
-    `SELECT ${columns.join(", ")} FROM ${targetTable} WHERE owner_user_id = ? AND id = ?`,
-  ).bind(ownerUserId, targetId).first();
-  return snapshotRow(targetTable, row);
+/**
+ * 「目标行当前值 = `after_json`」的等值条件。
+ *
+ * 条件与认领写在同一个事务里求值，读与写之间不再留窗口；`IS` 是 SQLite 的
+ * null 安全等号，`null` 字段也能正确比对。
+ */
+function afterSnapshotGuard(
+  columns: readonly string[],
+  afterJson: string | null,
+): {sql: string; binds: unknown[]} {
+  const after = afterJson === null ? null : (JSON.parse(afterJson) as Record<string, unknown>);
+  return {
+    sql: columns.map((column) => `${column} IS ?`).join(" AND "),
+    binds: columns.map((column) => after?.[column] ?? null),
+  };
 }
 
 /** 只生成 statement，不执行——写工具把它塞进同一 `db.batch`。
@@ -173,13 +156,6 @@ export function prepareActionLog(
   return db.prepare(
     `INSERT INTO pi_action_log ${columns} SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${guard.sql}`,
   ).bind(...values, ...guard.binds);
-}
-
-/** 单独落一行（cron 补写、人工动作、测试用）。 */
-export async function writeActionLog(db: PiDb, entry: PiActionEntry): Promise<string> {
-  const id = randomShortUUID();
-  await prepareActionLog(db, entry, nowIso(), id).run();
-  return id;
 }
 
 export interface PiActionLogQuery {
@@ -241,11 +217,13 @@ export interface PiRollbackResult {
 /**
  * 按审计日志 id 回滚一次自动写。
  *
- * 步骤：读日志 → 已回滚则回放 → 读目标行当前快照 → 与 `after_json` 比对（不等 409）
- * → 单 `db.batch` [认领 + 还原 + 新日志]。
+ * 单个 `db.batch` 三步：写回滚日志行（认领凭证）→ 认领原日志 → 还原目标行。
  *
- * 认领与后续写靠「本次认领时间戳」子查询串在一起：并发第二次调用认领 0 行，
- * 还原与插日志的 `EXISTS` 也不成立，因此不会双写。
+ * - **认领令牌用随机 id**，不用 `rolled_back_at` 时间戳：时间戳只到秒，同秒两次
+ *   并发会把对方的认领认成自己的，还原与审计各写两遍。
+ * - **`after_json` 比对内联进第一步的守卫**，与认领在同一事务里求值：目标行在
+ *   「读」与「写」之间被人改过时，第一步写不进任何行，后续两步跟着失效。
+ * - 第一步 0 行 = 已被并发调用认领（回放首次结果）或目标行已变（409）。
  */
 export async function rollbackAction(
   db: PiDb,
@@ -264,70 +242,65 @@ export async function rollbackAction(
   const columns = TARGET_SNAPSHOT_COLUMNS[log.targetTable];
   if (!columns) throw new AppError(PI_ERRORS.actionRollbackFailed, 409);
 
-  const current = await readTargetSnapshot(db, ownerUserId, log.targetTable, log.targetId);
-  if (current !== log.afterJson) {
-    // 目标行在人工改过（或已被删/已被别的回滚还原）→ 拒绝覆盖。
-    throw new AppError(PI_ERRORS.actionRollbackFailed, 409);
-  }
-
   const now = nowIso();
-  const claimGuard =
-    "EXISTS (SELECT 1 FROM pi_action_log WHERE id = ? AND owner_user_id = ? AND rolled_back_at = ?)";
+  const claimId = randomShortUUID();
+  const claimedBy = "EXISTS (SELECT 1 FROM pi_action_log WHERE id = ? AND owner_user_id = ?)";
+  const current = afterSnapshotGuard(columns, log.afterJson);
 
-  // 认领必须排第一条：还原与插日志的 EXISTS 都在检查「本次认领写下的时间戳」，
-  // 反过来（先还原后认领）会让守卫恒为假，还原一行都不生效。
   const statements: PiDbPreparedStatement[] = [
+    prepareActionLog(
+      db,
+      {
+        ownerUserId,
+        tool: log.tool,
+        targetTable: log.targetTable,
+        targetId: log.targetId,
+        beforeJson: log.afterJson,
+        afterJson: log.beforeJson,
+        source: "user",
+        flag: "rollback",
+      },
+      now,
+      claimId,
+      {
+        sql:
+          "EXISTS (SELECT 1 FROM pi_action_log WHERE id = ? AND owner_user_id = ? AND rolled_back_at IS NULL) " +
+          `AND EXISTS (SELECT 1 FROM ${log.targetTable} WHERE owner_user_id = ? AND id = ? AND ${current.sql})`,
+        binds: [log.id, ownerUserId, ownerUserId, log.targetId, ...current.binds],
+      },
+    ),
     db.prepare(
-      "UPDATE pi_action_log SET rolled_back_at = ? WHERE owner_user_id = ? AND id = ? AND rolled_back_at IS NULL",
-    ).bind(now, ownerUserId, log.id),
+      "UPDATE pi_action_log SET rolled_back_at = ? WHERE owner_user_id = ? AND id = ? AND rolled_back_at IS NULL " +
+        `AND ${claimedBy}`,
+    ).bind(now, ownerUserId, log.id, claimId, ownerUserId),
   ];
 
   if (log.beforeJson === null) {
     // before 为 null = 当初是新增，回滚 = 撤销新增（硬删；软删留着会挡唯一性回填）。
     statements.push(db.prepare(
-      `DELETE FROM ${log.targetTable} WHERE owner_user_id = ? AND id = ? AND ${claimGuard}`,
-    ).bind(ownerUserId, log.targetId, log.id, ownerUserId, now));
+      `DELETE FROM ${log.targetTable} WHERE owner_user_id = ? AND id = ? AND ${claimedBy}`,
+    ).bind(ownerUserId, log.targetId, claimId, ownerUserId));
   } else {
     const before = JSON.parse(log.beforeJson) as Record<string, unknown>;
     const assignments = columns.map((column) => `${column} = ?`).join(", ");
     statements.push(db.prepare(
-      `UPDATE ${log.targetTable} SET ${assignments} WHERE owner_user_id = ? AND id = ? AND ${claimGuard}`,
+      `UPDATE ${log.targetTable} SET ${assignments} WHERE owner_user_id = ? AND id = ? AND ${claimedBy}`,
     ).bind(
       ...columns.map((column) => before[column] ?? null),
       ownerUserId,
       log.targetId,
-      log.id,
+      claimId,
       ownerUserId,
-      now,
     ));
   }
 
-  // 新日志的 flag=rollback、before/after 互换；EXISTS 用「本次认领时间戳」判定，
-  // 保证只有本次认领成功才写这一行。
-  statements.push(prepareActionLog(
-    db,
-    {
-      ownerUserId,
-      tool: log.tool,
-      targetTable: log.targetTable,
-      targetId: log.targetId,
-      beforeJson: log.afterJson,
-      afterJson: log.beforeJson,
-      source: "user",
-      flag: "rollback",
-    },
-    now,
-    randomShortUUID(),
-    {sql: claimGuard, binds: [log.id, ownerUserId, now]},
-  ));
-
   const results = await db.batch(statements);
   if ((results[0]?.meta?.changes ?? 0) === 0) {
-    // 并发已被别人认领：回放首次结果，不报错（幂等语义）。
     const fresh = await getActionLog(db, ownerUserId, log.id);
     if (fresh?.rolledBackAt) {
       return {id: fresh.id, rolledBackAt: fresh.rolledBackAt, replayed: true};
     }
+    // 目标行在提议之后被改过 / 已不存在 → 拒绝覆盖。
     throw new AppError(PI_ERRORS.actionRollbackFailed, 409);
   }
   return {id: log.id, rolledBackAt: now, replayed: false};

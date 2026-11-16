@@ -13,6 +13,7 @@ import {useTranslation} from "@/client/i18n";
 import {Button} from "@/components/ui/button";
 import {ADMIN_URLS} from "@/shared/StringUtils";
 import {PI_ACTION_FLAGS, PI_ACTION_SOURCES, type PiActionFlag, type PiActionLog, type PiActionSource} from "@/shared/Pi";
+import {formatPiTime, readErrorMessage} from "./piFormat";
 
 interface AuditResponse {
   entries: PiActionLog[];
@@ -77,11 +78,11 @@ export function PiAuditTab() {
     if (!window.confirm(t("pi.audit.rollbackConfirm"))) return;
     try {
       const res = await fetch(ADMIN_URLS.ajaxPiAuditRollback(entry.id), {method: "POST"});
-      if (res.status === 409) {
-        showToast(t("errors.pi.actionRollbackFailed"), "error");
+      if (!res.ok) {
+        // 409 = 目标行已被改过或被并发回滚；重试一定失败，只提示不重试。
+        showToast(await readErrorMessage(res, t("common.networkError")), "error");
         return;
       }
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
       void fetchPage();
     } catch {
       showToast(t("common.networkError"), "error");
@@ -131,7 +132,7 @@ export function PiAuditTab() {
                 </span>
                 <span className="rounded border px-1">{t(FLAG_LABELS[entry.flag])}</span>
                 <span className="text-muted-foreground">{t(SOURCE_LABELS[entry.source])}</span>
-                <span className="ml-auto text-muted-foreground">{entry.writtenAt}</span>
+                <span className="ml-auto text-muted-foreground">{formatPiTime(entry.writtenAt)}</span>
               </div>
               <div className="mt-1 grid grid-cols-1 gap-1 md:grid-cols-2">
                 <pre className="overflow-x-auto rounded bg-muted/40 p-2">{entry.beforeJson ?? "—"}</pre>
@@ -140,7 +141,7 @@ export function PiAuditTab() {
               <div className="mt-2 flex items-center gap-2">
                 {entry.rolledBackAt ? (
                   <span className="text-muted-foreground">
-                    {t("pi.audit.rolledBack")} · {entry.rolledBackAt}
+                    {t("pi.audit.rolledBack")} · {formatPiTime(entry.rolledBackAt)}
                   </span>
                 ) : (
                   <Button type="button" variant="outline" onClick={() => void rollback(entry)}>

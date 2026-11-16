@@ -31,24 +31,14 @@ import {
   type PiRuleProposalOp,
 } from "@/shared/Pi";
 import type {PiDb, PiDbPreparedStatement} from "./types";
-import {nowIso, prepareUsage} from "./store";
+import {asText, nullableText, nowIso, prepareUsage} from "./store";
 import {prepareActionLog, snapshotRow} from "./action-log";
 import {computeNextRun, toIso} from "./scheduling";
 import {PI_ERRORS} from "./errors";
 
 const SNAPSHOT_COLUMNS = [
-  "name", "kind", "message", "schedule_spec", "timezone", "enabled", "next_run_at",
+  "name", "kind", "message", "schedule_spec", "timezone", "enabled", "next_run_at", "deleted_at",
 ] as const;
-
-function asText(value: unknown): string {
-  return typeof value === "string" ? value : value == null ? "" : String(value);
-}
-
-function nullableText(value: unknown): string | null {
-  if (value == null) return null;
-  const s = String(value);
-  return s === "" ? null : s;
-}
 
 function rowToPendingAction(row: Record<string, unknown>): PiPendingAction {
   return {
@@ -87,17 +77,33 @@ export function fieldsFromRuleRow(row: Record<string, unknown>): PiRuleProposalF
   };
 }
 
-/** 稳定指纹：字段顺序固定、数组拼成 JSON，避免对象键序导致的假不一致。 */
-export function ruleFingerprint(fields: PiRuleProposalFields): string {
-  return JSON.stringify([
-    fields.name,
-    fields.kind,
-    fields.message,
-    fields.scheduleSpec,
-    fields.timezone,
-    fields.enabled,
-    fields.updatedAt,
-  ]);
+/**
+ * 「规则当前行 = 提议者看到的那一版」的等值条件。
+ *
+ * 逐列比对（含 `updated_at` 版本），即工单要求的「payload.expected 指纹」，
+ * 只是写在 SQL 里：与认领语句同事务求值，先读后写之间不再有窗口。
+ */
+function expectedRuleGuard(
+  ownerUserId: string,
+  ruleId: string,
+  expected: PiRuleProposalFields,
+): {sql: string; binds: unknown[]} {
+  return {
+    sql:
+      "EXISTS (SELECT 1 FROM pi_rule WHERE owner_user_id = ? AND id = ? AND name IS ? AND kind IS ? " +
+      "AND message IS ? AND schedule_spec IS ? AND timezone IS ? AND enabled IS ? AND updated_at IS ?)",
+    binds: [
+      ownerUserId,
+      ruleId,
+      expected.name,
+      expected.kind,
+      expected.message,
+      expected.scheduleSpec,
+      expected.timezone,
+      expected.enabled ? 1 : 0,
+      expected.updatedAt,
+    ],
+  };
 }
 
 function isProposalOp(value: unknown): value is PiRuleProposalOp {
@@ -230,22 +236,23 @@ export async function proposeRuleChange(
   }
 
   const now = nowIso();
-  // d1scan:ignore 走 pi_pending_action_owner (owner_user_id, status) 左前缀，未决行数 ≤1。
-  const conflict = await db.prepare(
-    "SELECT id FROM pi_pending_action WHERE owner_user_id = ? AND target_id IS ? AND status = 'pending' AND expires_at > ? LIMIT 1",
-  ).bind(ownerUserId, targetId, now).first();
-  if (conflict) throw new AppError(PI_ERRORS.ruleConflict, 409);
-
   const expiresAt = toIso(new Date(Date.parse(`${now.replace(" ", "T")}Z`) + PI_PENDING_ACTION_TTL_MS));
   const targetVersion = ruleVersion(input.proposal.expected?.updatedAt ?? now);
   const payload = JSON.stringify(input.proposal);
-  await db.prepare(
+  // 互斥条件写进 INSERT 自身：先查后插是两次往返，同目标并发提议会双双通过。
+  // d1scan:ignore NOT EXISTS 走 pi_pending_action_owner (owner_user_id, status) 左前缀，未决行数 ≤1。
+  const inserted = await db.prepare(
     "INSERT INTO pi_pending_action (id, owner_user_id, conversation_id, tool, target_id, target_version, payload, preview, status, expires_at, created_at, updated_at) " +
-      "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)",
+      "SELECT ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ? " +
+      "WHERE NOT EXISTS (SELECT 1 FROM pi_pending_action WHERE owner_user_id = ? AND target_id IS ? AND status = 'pending' AND expires_at > ?)",
   ).bind(
     id, ownerUserId, input.conversationId ?? null, PI_RULE_ACTION_TOOL, targetId,
     targetVersion, payload, input.preview ?? "", expiresAt, now, now,
+    ownerUserId, targetId, now,
   ).run();
+  if ((inserted.meta?.changes ?? 0) === 0) {
+    throw new AppError(PI_ERRORS.ruleConflict, 409);
+  }
   return {
     id, conversationId: input.conversationId ?? null, tool: PI_RULE_ACTION_TOOL,
     targetId, targetVersion, payload, preview: input.preview ?? "", status: "pending",
@@ -297,84 +304,88 @@ export async function confirmPendingAction(
     ? null
     : await readRuleRow(db, ownerUserId, ruleId);
   if (proposal.op !== "create" && !current) throw new AppError(PI_ERRORS.notFound, 404);
-  if (current && proposal.expected) {
-    const currentFields = fieldsFromRuleRow(current);
-    if (
-      ruleFingerprint(currentFields) !== ruleFingerprint(proposal.expected) ||
-      ruleVersion(currentFields.updatedAt) !== action.targetVersion
-    ) {
-      throw new AppError(PI_ERRORS.pendingActionVersion, 409);
-    }
+
+  const resultJson = JSON.stringify({ruleId, op: proposal.op, claim: randomShortUUID()});
+  // 认领凭证 = 本次写入的 `result` 全串。带随机 `claim` 字段，同秒两次并发不会
+  // 互相认成对方（`resolved_at` 只到秒，做不到区分）。
+  const claimGuard =
+    "EXISTS (SELECT 1 FROM pi_pending_action WHERE id = ? AND owner_user_id = ? AND result = ?)";
+  const guard = {sql: claimGuard, binds: [id, ownerUserId, resultJson]};
+
+  // 提议者看到的那一版必须仍是当前版本，比对与认领同一事务求值。
+  let claimSql =
+    "UPDATE pi_pending_action SET status = 'confirmed', resolved_at = ?, result = ?, updated_at = ? " +
+    "WHERE owner_user_id = ? AND id = ? AND status = 'pending' AND expires_at > ?";
+  const claimBinds: unknown[] = [now, resultJson, now, ownerUserId, id, now];
+  if (proposal.expected) {
+    const expected = expectedRuleGuard(ownerUserId, ruleId, proposal.expected);
+    claimSql += ` AND ${expected.sql}`;
+    claimBinds.push(...expected.binds);
   }
 
-  const fields = proposal.fields;
-  const nextRunAt = proposal.op === "delete" || !fields
-    ? null
-    : computeNextRun(fields.scheduleSpec, fields.timezone, new Date());
+  const statements: PiDbPreparedStatement[] = [db.prepare(claimSql).bind(...claimBinds)];
   const beforeRow = current ? snapshotRow("pi_rule", current) : null;
-  const afterRow = proposal.op === "delete"
-    ? snapshotRow("pi_rule", {...(current ?? {}), enabled: 0})
-    : snapshotRow("pi_rule", {
-      name: fields?.name ?? "",
-      kind: fields?.kind ?? "reminder",
-      message: fields?.message ?? "",
-      schedule_spec: fields?.scheduleSpec ?? "",
-      timezone: fields?.timezone ?? "Asia/Shanghai",
-      enabled: fields?.enabled === false ? 0 : 1,
-      next_run_at: nextRunAt ? toIso(nextRunAt) : null,
-    });
 
-  const resultJson = JSON.stringify({ruleId, op: proposal.op});
-  const claimGuard =
-    "EXISTS (SELECT 1 FROM pi_pending_action WHERE id = ? AND owner_user_id = ? AND status = 'confirmed' AND resolved_at = ?)";
-  const guard = {sql: claimGuard, binds: [id, ownerUserId, now]};
-
-  const statements: PiDbPreparedStatement[] = [
-    db.prepare(
-      "UPDATE pi_pending_action SET status = 'confirmed', resolved_at = ?, result = ?, updated_at = ? " +
-        "WHERE owner_user_id = ? AND id = ? AND status = 'pending' AND expires_at > ?",
-    ).bind(now, resultJson, now, ownerUserId, id, now),
-  ];
-
-  if (proposal.op === "create") {
-    statements.push(db.prepare(
-      "INSERT INTO pi_rule (id, owner_user_id, name, kind, message, schedule_spec, timezone, enabled, next_run_at, run_count, created_at, updated_at) " +
-        `SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ? WHERE ${claimGuard}`,
-    ).bind(
-      ruleId, ownerUserId, fields?.name ?? "", fields?.kind ?? "reminder",
-      fields?.message ?? "", fields?.scheduleSpec ?? "",
-      fields?.timezone ?? "Asia/Shanghai", fields?.enabled === false ? 0 : 1,
-      nextRunAt ? toIso(nextRunAt) : null, now, now,
-      id, ownerUserId, now,
-    ));
-  } else if (proposal.op === "update") {
-    statements.push(db.prepare(
-      "UPDATE pi_rule SET name = ?, kind = ?, message = ?, schedule_spec = ?, timezone = ?, enabled = ?, next_run_at = ?, updated_at = ? " +
-        `WHERE owner_user_id = ? AND id = ? AND deleted_at IS NULL AND ${claimGuard}`,
-    ).bind(
-      fields?.name ?? "", fields?.kind ?? "reminder", fields?.message ?? "",
-      fields?.scheduleSpec ?? "", fields?.timezone ?? "Asia/Shanghai",
-      fields?.enabled === false ? 0 : 1, nextRunAt ? toIso(nextRunAt) : null, now,
-      ownerUserId, ruleId, id, ownerUserId, now,
-    ));
-  } else {
+  if (proposal.op === "delete") {
     statements.push(db.prepare(
       `UPDATE pi_rule SET deleted_at = ?, enabled = 0, updated_at = ? WHERE owner_user_id = ? AND id = ? AND deleted_at IS NULL AND ${claimGuard}`,
-    ).bind(now, now, ownerUserId, ruleId, id, ownerUserId, now));
+    ).bind(now, now, ownerUserId, ruleId, id, ownerUserId, resultJson));
+    statements.push(prepareActionLog(db, {
+      ownerUserId,
+      tool: PI_RULE_ACTION_TOOL,
+      targetTable: "pi_rule",
+      targetId: ruleId,
+      beforeJson: beforeRow,
+      afterJson: snapshotRow("pi_rule", {...(current ?? {}), enabled: 0, deleted_at: now}),
+      source: "user",
+      flag: "delete",
+    }, now, randomShortUUID(), guard));
+  } else {
+    const fields = proposal.fields;
+    if (!fields) throw new AppError(PI_ERRORS.invalidInput, 400);
+    const nextRunAt = computeNextRun(fields.scheduleSpec, fields.timezone, new Date());
+    const enabled = fields.enabled ? 1 : 0;
+    const nextRunText = nextRunAt ? toIso(nextRunAt) : null;
+    if (proposal.op === "create") {
+      statements.push(db.prepare(
+        "INSERT INTO pi_rule (id, owner_user_id, name, kind, message, schedule_spec, timezone, enabled, next_run_at, run_count, created_at, updated_at) " +
+          `SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ? WHERE ${claimGuard}`,
+      ).bind(
+        ruleId, ownerUserId, fields.name, fields.kind, fields.message,
+        fields.scheduleSpec, fields.timezone, enabled, nextRunText, now, now,
+        id, ownerUserId, resultJson,
+      ));
+    } else {
+      statements.push(db.prepare(
+        "UPDATE pi_rule SET name = ?, kind = ?, message = ?, schedule_spec = ?, timezone = ?, enabled = ?, next_run_at = ?, updated_at = ? " +
+          `WHERE owner_user_id = ? AND id = ? AND deleted_at IS NULL AND ${claimGuard}`,
+      ).bind(
+        fields.name, fields.kind, fields.message, fields.scheduleSpec,
+        fields.timezone, enabled, nextRunText, now,
+        ownerUserId, ruleId, id, ownerUserId, resultJson,
+      ));
+    }
+    statements.push(prepareActionLog(db, {
+      ownerUserId,
+      tool: PI_RULE_ACTION_TOOL,
+      targetTable: "pi_rule",
+      targetId: ruleId,
+      beforeJson: beforeRow,
+      afterJson: snapshotRow("pi_rule", {
+        name: fields.name,
+        kind: fields.kind,
+        message: fields.message,
+        schedule_spec: fields.scheduleSpec,
+        timezone: fields.timezone,
+        enabled,
+        next_run_at: nextRunText,
+      }),
+      source: "user",
+      flag: "normal",
+    }, now, randomShortUUID(), guard));
   }
 
-  statements.push(prepareActionLog(db, {
-    ownerUserId,
-    tool: PI_RULE_ACTION_TOOL,
-    targetTable: "pi_rule",
-    targetId: ruleId,
-    beforeJson: beforeRow,
-    afterJson: afterRow,
-    source: "user",
-    flag: proposal.op === "delete" ? "delete" : "normal",
-  }, now, randomShortUUID(), guard));
-
-  statements.push(prepareUsage(db, ownerUserId, {toolCalls: 1}));
+  statements.push(prepareUsage(db, ownerUserId, {toolCalls: 1}, {guard}));
 
   const results = await db.batch(statements);
   if ((results[0]?.meta?.changes ?? 0) === 0) {

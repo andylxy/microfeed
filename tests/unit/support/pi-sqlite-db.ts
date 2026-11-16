@@ -1,0 +1,115 @@
+// tests/unit/support/pi-sqlite-db.ts
+//
+// `PiDb` 端口的 `node:sqlite` 替身。
+//
+// 不复用 `./sqlite-statement` 的原因：Pi 模块的写路径要判 `meta.changes`
+// （「0 行 = 这次认领失败」是其并发正确性的唯一依据），而共用替身的 `run()`
+// 不返回 `meta`。这里补上 `meta.changes` 与 `batch`（逐条执行、遇错回滚），
+// 语义与 D1 一致。
+
+import {readFileSync} from "node:fs";
+import {join} from "node:path";
+import {DatabaseSync} from "node:sqlite";
+import {fileURLToPath} from "node:url";
+
+import type {
+  PiDb,
+  PiDbPreparedStatement,
+  PiDbRunResult,
+} from "@/server/pi/types";
+
+const repositoryRoot = fileURLToPath(new URL("../../..", import.meta.url));
+const MIGRATIONS = ["0204_seed_pi_facts_notes.sql", "0205_schema_pi_tasks_rules.sql"];
+
+/** 从迁移文件里抽出 `pi_*` 的建表/建索引语句（跳过虚拟表与触发器）。 */
+function piDdl(): string[] {
+  const statements: string[] = [];
+  for (const name of MIGRATIONS) {
+    const sql = readFileSync(join(repositoryRoot, "migrations", name), "utf8")
+      .replaceAll(/--[^\n]*/gu, " ");
+    for (const match of sql.matchAll(/CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(pi_\w+)[\s\S]*?\);/gu)) {
+      statements.push(match[0]);
+    }
+    for (const match of sql.matchAll(/CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?(\w+)\s+ON\s+(pi_\w+)[\s\S]*?;/gu)) {
+      statements.push(match[0]);
+    }
+  }
+  return statements;
+}
+
+class PiSqliteStatement implements PiDbPreparedStatement {
+  constructor(
+    private readonly database: DatabaseSync,
+    private readonly query: string,
+  ) {}
+
+  private values: unknown[] = [];
+
+  bind(...values: unknown[]): PiDbPreparedStatement {
+    this.values = values;
+    return this;
+  }
+
+  async all(): Promise<{results: Record<string, unknown>[]; success: boolean}> {
+    const statement = this.database.prepare(this.query);
+    return {
+      results: statement.all(...(this.values as never[])) as Record<string, unknown>[],
+      success: true,
+    };
+  }
+
+  async first(): Promise<Record<string, unknown> | null> {
+    const statement = this.database.prepare(this.query);
+    return (statement.get(...(this.values as never[])) as Record<string, unknown> | undefined) ?? null;
+  }
+
+  async run(): Promise<PiDbRunResult> {
+    const statement = this.database.prepare(this.query);
+    const info = statement.run(...(this.values as never[]));
+    return {success: true, meta: {changes: Number(info.changes)}};
+  }
+
+  /** `batch` 用：同一条语句同步执行，返回 changes。 */
+  runInBatch(): PiDbRunResult {
+    const statement = this.database.prepare(this.query);
+    const info = statement.run(...(this.values as never[]));
+    return {success: true, meta: {changes: Number(info.changes)}};
+  }
+}
+
+export class PiSqliteDb implements PiDb {
+  readonly database: DatabaseSync;
+
+  constructor(database: DatabaseSync = new DatabaseSync(":memory:")) {
+    this.database = database;
+  }
+
+  prepare(query: string): PiDbPreparedStatement {
+    return new PiSqliteStatement(this.database, query);
+  }
+
+  /** 逐条执行；任一步抛错整批回滚，与 D1 batch 的事务语义一致。 */
+  async batch(statements: PiDbPreparedStatement[]): Promise<PiDbRunResult[]> {
+    this.database.exec("BEGIN");
+    try {
+      const results = statements.map((statement) => {
+        if (!(statement instanceof PiSqliteStatement)) {
+          throw new Error("pi sqlite: unexpected statement implementation");
+        }
+        return statement.runInBatch();
+      });
+      this.database.exec("COMMIT");
+      return results;
+    } catch (error) {
+      this.database.exec("ROLLBACK");
+      throw error;
+    }
+  }
+}
+
+/** 建好 0204 / 0205 全部 `pi_*` 表与索引的空库。 */
+export function emptyPiDatabase(): PiSqliteDb {
+  const db = new PiSqliteDb();
+  for (const statement of piDdl()) db.database.exec(statement);
+  return db;
+}

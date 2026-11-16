@@ -14,11 +14,11 @@ export const GET: APIRoute = async ({locals, request}) => {
   );
   if (guard) return guard;
   try {
-    const board = await getPiUsageHandler(
+    const usage = await getPiUsageHandler(
       env.FEED_DB as unknown as PiDb,
       locals.authUser?.id ?? "",
     );
-    return jsonResponse(board, {headers: {"cache-control": "private, no-store"}});
+    return jsonResponse(usage, {headers: {"cache-control": "private, no-store"}});
   } catch (error) {
     const response = serviceError(error);
     if (response) return response;

@@ -92,10 +92,6 @@ import {computeNextRun, fireRule, type PiAgentPromptRunner, type PiFireResult} f
 import {renderFactSections, selectRelevantFacts} from "./recall";
 import {PI_ERRORS} from "./errors";
 
-/** 错误键真源在 `./errors`（供 store 层同级模块抛错而不反向 import handlers）。 */
-export {PI_ERRORS};
-
-
 export async function listPiSessionsHandler(
   db: PiDb,
   ownerUserId: string,
@@ -645,12 +641,21 @@ function toIsoText(date: Date): string {
 
 // ── 审计日志（pi_action_log）──────────────────────────────────
 
+/** 非法筛选值按 400 拒：静默当成「不筛」会让调用方以为筛过了。 */
 function pickFlag(raw: string | undefined): string | undefined {
-  return raw && (PI_ACTION_FLAGS as readonly string[]).includes(raw) ? raw : undefined;
+  if (raw === undefined || raw === "") return undefined;
+  if (!(PI_ACTION_FLAGS as readonly string[]).includes(raw)) {
+    throw new AppError(PI_ERRORS.invalidInput, 400);
+  }
+  return raw;
 }
 
 function pickSource(raw: string | undefined): string | undefined {
-  return raw && (PI_ACTION_SOURCES as readonly string[]).includes(raw) ? raw : undefined;
+  if (raw === undefined || raw === "") return undefined;
+  if (!(PI_ACTION_SOURCES as readonly string[]).includes(raw)) {
+    throw new AppError(PI_ERRORS.invalidInput, 400);
+  }
+  return raw;
 }
 
 export async function listPiActionLogsHandler(
@@ -728,21 +733,25 @@ const EMPTY_USAGE: Omit<PiUsageDay, "day"> = {
   aiRequests: 0, inputTokens: 0, outputTokens: 0, toolCalls: 0, aiErrors: 0,
 };
 
-/** 今日 + 近 7 天；缺日补 0（不改库）。当日无记录 → 404 `usageMissing`，前端按 0 展示。 */
+/** 今日 + 近 7 天；缺日补 0（不改库）。整个窗口无记录才 404 `usageMissing`。 */
 export async function getPiUsageHandler(
   db: PiDb,
   ownerUserId: string,
 ): Promise<{today: PiUsageDay; days: PiUsageDay[]}> {
   const rows = await listUsageDays(db, ownerUserId, PI_USAGE_WINDOW_DAYS);
-  const days: PiUsageDay[] = [];
-  for (let offset = PI_USAGE_WINDOW_DAYS - 1; offset >= 0; offset -= 1) {
-    const day = utcDay(new Date(Date.now() - offset * 86_400_000));
-    days.push(rows.find((row) => row.day === day) ?? {day, ...EMPTY_USAGE});
-  }
-  // 循环至少跑一次（PI_USAGE_WINDOW_DAYS=7），末位一定是今天。
-  const today = days[days.length - 1] as PiUsageDay;
-  if (!rows.some((row) => row.day === today.day)) {
-    throw new AppError(PI_ERRORS.usageMissing, 404);
-  }
+  if (rows.length === 0) throw new AppError(PI_ERRORS.usageMissing, 404);
+  const byDay = new Map(rows.map((row) => [row.day, row]));
+  const days = usageWindow().map((day) => byDay.get(day) ?? {day, ...EMPTY_USAGE});
+  // 今天没有记录但昨天有：仍要返回，否则「近 7 天」会被一条 404 全吞掉。
+  const today = days.reduce((latest, day) => (day.day > latest.day ? day : latest));
   return {today, days};
+}
+
+/** 升序的日界窗口，末位是今天。 */
+function usageWindow(): string[] {
+  const days: string[] = [];
+  for (let offset = PI_USAGE_WINDOW_DAYS - 1; offset >= 0; offset -= 1) {
+    days.push(utcDay(new Date(Date.now() - offset * 86_400_000)));
+  }
+  return days;
 }

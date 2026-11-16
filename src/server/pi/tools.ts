@@ -14,8 +14,9 @@
  * 索引口径（本地库实测行数）：`book_chapter` 445 / `book_chapter_body` 8066 /
  * `fang_yao` 804 / `fang_yao_body` 2025 / `zhong_yao` 172 上的查询**必须走索引**；
  * `book_info` 12 行、`ming_ci` 17 行属 ≤101 的小表，全扫比走索引更快，允许 LIKE。
- * 名称检索一律用「前缀区间」而不是 `LIKE '%x%'`：`name >= ? AND name < ?` 能吃到
- * `book_info_book_name` / `fang_yao_name` / `zhong_yao_name` 索引，中缀通配不能。
+ * 名称检索一律走「前缀区间」（`name >= ? AND name < ?`）：它能吃到
+ * `book_info_book_name` / `fang_yao_name` / `zhong_yao_name` 索引，中缀通配对
+ * `LIKE '%x%'` 则只能全扫。
  */
 
 import {defineExtension, defineTool, section} from "@earendil-works/pi-durable";
@@ -24,12 +25,11 @@ import {bool, int, obj, opt, str} from "@earendil-works/pi-schema";
 import {randomShortUUID} from "@/shared/StringUtils";
 import {
   PI_RULE_KINDS,
-  PI_TASK_STATUSES,
   type PiRuleKind,
   type PiRuleProposal,
 } from "@/shared/Pi";
 import type {PiDb, PiDbPreparedStatement} from "./types";
-import {nowIso, prepareUsage, utcDay} from "./store";
+import {nowIso, prepareUsage} from "./store";
 import {prepareActionLog, resolveFlag, snapshotRow} from "./action-log";
 import {fieldsFromRuleRow, proposeRuleChange as proposeRuleChangeAction} from "./pending-actions";
 import {PI_ERRORS} from "./errors";
@@ -95,7 +95,10 @@ async function all(
   return result.results ?? [];
 }
 
-/** 5 个自动写工具的共用尾部：审计 + 用量塞进同一 batch。 */
+/** 5 个自动写工具的共用尾部：审计 + 用量塞进同一 batch。
+ *
+ *  `guard` 只在本次业务写真正生效时才让这两条写入生效——否则并发第二次调用会留下
+ *  「审计说写成功、目标表其实没动」的假记录。 */
 function auditAndUsage(
   context: PiToolContext,
   now: string,
@@ -105,8 +108,8 @@ function auditAndUsage(
     targetId: string;
     before: Record<string, unknown> | null;
     after: Record<string, unknown> | null;
-    callerProjectKey?: string;
   },
+  guard?: {sql: string; binds: unknown[]},
 ): PiDbPreparedStatement[] {
   return [
     prepareActionLog(context.db, {
@@ -117,11 +120,14 @@ function auditAndUsage(
       beforeJson: snapshotRow(entry.targetTable, entry.before),
       afterJson: snapshotRow(entry.targetTable, entry.after),
       source: "agent",
-      flag: resolveFlag(
-        entry.tool, entry.targetTable, entry.before, entry.after, entry.callerProjectKey,
-      ),
-    }, now),
-    prepareUsage(context.db, context.ownerUserId, {toolCalls: 1}, now.slice(0, 10)),
+      flag: resolveFlag(entry.tool),
+    }, now, undefined, guard),
+    prepareUsage(
+      context.db,
+      context.ownerUserId,
+      {toolCalls: 1},
+      {day: now.slice(0, 10), guard},
+    ),
   ];
 }
 
@@ -155,6 +161,7 @@ function catalogTools(context: PiToolContext) {
     parameters: obj({id: str({description: "book_info.id", minLength: 1, maxLength: 11})}),
     replay: "safe",
     execute: async (args) => {
+      // d1scan:ignore 主键 id 点查，单行；book_info 本地 12 行。
       const row = await db.prepare(
         "SELECT * FROM book_info WHERE id = ? AND deleted_at IS NULL AND is_enable = 1",
       ).bind(args.id).first();
@@ -308,6 +315,7 @@ function businessReadTools(context: PiToolContext) {
     parameters: obj({id: str({description: "pi_fact.id", minLength: 1, maxLength: 11})}),
     replay: "safe",
     execute: async (args) => {
+      // d1scan:ignore 主键 (owner_user_id, id) 点查，单行。
       const row = await db.prepare(
         "SELECT * FROM pi_fact WHERE owner_user_id = ? AND id = ? AND deleted_at IS NULL",
       ).bind(ownerUserId, args.id).first();
@@ -345,6 +353,7 @@ function businessReadTools(context: PiToolContext) {
     parameters: obj({id: str({description: "pi_note.id", minLength: 1, maxLength: 11})}),
     replay: "safe",
     execute: async (args) => {
+      // d1scan:ignore 主键 (owner_user_id, id) 点查，单行。
       const row = await db.prepare(
         "SELECT id, title, content, project_key, updated_at FROM pi_note " +
           "WHERE owner_user_id = ? AND id = ? AND deleted_at IS NULL",
@@ -392,6 +401,7 @@ function businessReadTools(context: PiToolContext) {
             "ORDER BY next_run_at LIMIT ?",
           [ownerUserId, LIST_LIMIT])
         : await all(db,
+          // d1scan:ignore 走 pi_rule_owner (owner_user_id, enabled, next_run_at) 左前缀，LIMIT 收口。
           "SELECT id, name, kind, schedule_spec, timezone, enabled, next_run_at, run_count FROM pi_rule " +
             "WHERE owner_user_id = ? AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT ?",
           [ownerUserId, LIST_LIMIT]);
@@ -468,8 +478,8 @@ function writeTools(context: PiToolContext) {
         valid_from: now,
         valid_until: null,
       };
-      // 审计的 target 是**旧行**，所以 after 取旧行的写入后状态（historical + 指向新行），
-      // 而不是新行内容——否则 after_json 与目标行的当前快照永远对不上，语义就废了。
+      // 审计的 target 是**旧行**，所以 after 取旧行的写入后状态（historical + 指向新行）。
+      // 若改记新行内容，after_json 与目标行的当前快照永远对不上，回滚守卫会恒定失败。
       const oldAfter = {
         ...old,
         status: "historical",
@@ -477,21 +487,28 @@ function writeTools(context: PiToolContext) {
         valid_until: now,
       };
       const results = await db.batch([
-        db.prepare(
-          "INSERT INTO pi_fact (id, owner_user_id, content, category, source, status, valid_from, created_at, updated_at) " +
-            "VALUES (?, ?, ?, ?, 'correction', 'active', ?, ?, ?)",
-        ).bind(id, ownerUserId, created.content, created.category, now, now, now),
-        // 旧行条件含 status='active'：并发第二次 0 行命中，下面据此判失败。
+        // 先认领旧行；新行与审计只在认领成立时才写，避免并发第二次留下孤立 active 行。
         db.prepare(
           "UPDATE pi_fact SET status = 'historical', superseded_by = ?, valid_until = ?, updated_at = ? " +
             "WHERE owner_user_id = ? AND id = ? AND status = 'active' AND deleted_at IS NULL",
         ).bind(id, now, now, ownerUserId, args.factId),
+        db.prepare(
+          "INSERT INTO pi_fact (id, owner_user_id, content, category, source, status, valid_from, created_at, updated_at) " +
+            "SELECT ?, ?, ?, ?, 'correction', 'active', ?, ?, ? WHERE " +
+            "EXISTS (SELECT 1 FROM pi_fact WHERE owner_user_id = ? AND id = ? AND superseded_by = ?)",
+        ).bind(
+          id, ownerUserId, created.content, created.category, now, now, now,
+          ownerUserId, args.factId, id,
+        ),
         ...auditAndUsage(context, now, {
           tool: "writeFactCorrect", targetTable: "pi_fact", targetId: args.factId,
           before: old, after: oldAfter,
+        }, {
+          sql: "EXISTS (SELECT 1 FROM pi_fact WHERE owner_user_id = ? AND id = ? AND superseded_by = ?)",
+          binds: [ownerUserId, args.factId, id],
         }),
       ]);
-      if ((results[1]?.meta?.changes ?? 0) === 0) {
+      if ((results[0]?.meta?.changes ?? 0) === 0) {
         throw new AppError(PI_ERRORS.notFound, 404);
       }
       return {output: text(`已纠正（新 id=${id}，旧 id=${args.factId} 转历史）。`), details: {id}};
@@ -522,7 +539,6 @@ function writeTools(context: PiToolContext) {
         ).bind(id, ownerUserId, row.title, row.content, row.project_key, now, now),
         ...auditAndUsage(context, now, {
           tool: "writeNote", targetTable: "pi_note", targetId: id, before: null, after: row,
-          callerProjectKey: row.project_key,
         }),
       ]);
       if ((results[0]?.meta?.changes ?? 0) === 0) {
@@ -593,9 +609,13 @@ function writeTools(context: PiToolContext) {
           "UPDATE pi_task SET status = 'done', completed_at = ?, updated_at = ? " +
             "WHERE owner_user_id = ? AND id = ? AND completed_at IS NULL AND deleted_at IS NULL",
         ).bind(now, now, ownerUserId, args.id),
+        // 审计与用量只在这次 UPDATE 真的改了行时才写：并发第二次调用不能留假记录。
         ...auditAndUsage(context, now, {
           tool: "writeTaskComplete", targetTable: "pi_task", targetId: args.id,
           before, after,
+        }, {
+          sql: "EXISTS (SELECT 1 FROM pi_task WHERE owner_user_id = ? AND id = ? AND completed_at = ?)",
+          binds: [ownerUserId, args.id, now],
         }),
       ]);
       return {
@@ -643,9 +663,10 @@ function ruleProposalTool(context: PiToolContext) {
         ).bind(ownerUserId, args.targetId).first();
       if (op !== "create" && !current) throw new AppError(PI_ERRORS.notFound, 404);
 
-      const kind = PI_RULE_KINDS.includes(args.kind as PiRuleKind)
-        ? (args.kind as PiRuleKind)
-        : "reminder";
+      if (args.kind !== undefined && !PI_RULE_KINDS.includes(args.kind as PiRuleKind)) {
+        throw new AppError(PI_ERRORS.invalidInput, 400);
+      }
+      const kind = (args.kind as PiRuleKind | undefined) ?? "reminder";
       const proposal: PiRuleProposal = {
         op,
         fields: op === "delete"
@@ -692,7 +713,7 @@ const SYSTEM_PROMPT = [
  * 装配 19 个工具 + 1 段 system prompt 到 registry。
  *
  * `ownerUserId` 由 DO 在首次 RPC 时传入并固化进闭包；同一 DO 实例上二次传入不同账号
- * 直接抛错（不允许一个语音会话跨账号）。
+ * 由 `PiAssistant.claimOwner()` 拒掉，工具层只负责「拿到的账号就是唯一账号」。
  */
 export function installPiTools(
   registry: Registry,
@@ -712,9 +733,3 @@ export function installPiTools(
     sections: [section("pi-system", () => SYSTEM_PROMPT)],
   }));
 }
-
-/** 用量日界的再导出：写工具与 cron 用同一口径（UTC），避免两处各写一份。 */
-export const piUsageDay = utcDay;
-
-/** 任务状态取值（工具参数描述与 store 校验共用）。 */
-export const PI_TOOL_TASK_STATUSES = PI_TASK_STATUSES;

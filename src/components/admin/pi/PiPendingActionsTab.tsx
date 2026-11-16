@@ -2,7 +2,7 @@
  * Pi 助手 · 规则待确认 tab（ADR-0077 T05）：只服务 `proposeRuleChange` 一个工具。
  *
  * 规则变更会影响后续所有定时行为，所以 agent 不能直接落库：先写 `pi_pending_action`，
- * 人工在这里确认。确认时后端比对 `target_version` 与 `payload.expected` 指纹，
+ * 人工在这里确认。确认时后端要求「规则当前行 = 提议者看到的那一版」（含 `updated_at`），
  * 提议之后规则被改过就返回 409 `pendingActionVersion`；前端只提示、不自动重试。
  */
 
@@ -13,6 +13,7 @@ import {useTranslation} from "@/client/i18n";
 import {Button} from "@/components/ui/button";
 import {ADMIN_URLS} from "@/shared/StringUtils";
 import type {PiPendingAction, PiRuleProposal} from "@/shared/Pi";
+import {formatPiTime, readErrorMessage} from "./piFormat";
 
 interface ActionsResponse {
   entries: PiPendingAction[];
@@ -30,7 +31,7 @@ function parsePreview(action: PiPendingAction): string {
   }
 }
 
-export function PiPendingRulesTab() {
+export function PiPendingActionsTab() {
   const {t} = useTranslation();
   const [entries, setEntries] = useState<PiPendingAction[]>([]);
   const [busyId, setBusyId] = useState("");
@@ -53,12 +54,12 @@ export function PiPendingRulesTab() {
     setBusyId(id);
     try {
       const res = await fetch(ADMIN_URLS.ajaxPiActionConfirm(id), {method: "POST"});
-      if (res.status === 409) {
-        showToast(t("errors.pi.pendingActionVersion"), "error");
+      if (!res.ok) {
+        // 409 有三种：版本不符 / 已过期 / 同目标已有未决。文案由后端给出，不在这里猜。
+        showToast(await readErrorMessage(res, t("common.networkError")), "error");
         void load();
         return;
       }
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
       void load();
     } catch {
       showToast(t("common.networkError"), "error");
@@ -71,7 +72,11 @@ export function PiPendingRulesTab() {
     setBusyId(id);
     try {
       const res = await fetch(ADMIN_URLS.ajaxPiActionCancel(id), {method: "POST"});
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (!res.ok) {
+        showToast(await readErrorMessage(res, t("common.networkError")), "error");
+        void load();
+        return;
+      }
       void load();
     } catch {
       showToast(t("common.networkError"), "error");
@@ -95,7 +100,7 @@ export function PiPendingRulesTab() {
                   {t("pi.actions.targetVersion")} {entry.targetVersion}
                 </span>
                 <span className="ml-auto text-muted-foreground">
-                  {t("pi.actions.expiresAt")}: {entry.expiresAt}
+                  {t("pi.actions.expiresAt")}: {formatPiTime(entry.expiresAt)}
                 </span>
               </div>
               <p className="mt-1 text-sm">{entry.preview || parsePreview(entry)}</p>

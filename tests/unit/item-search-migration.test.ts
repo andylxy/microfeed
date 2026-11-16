@@ -94,6 +94,9 @@ describe("item content normalization and typeahead index", () => {
     database.exec(await migration("0009_item_search.sql"));
     database.exec(await migration("0013_pages_search_site_files.sql"));
     database.exec(await migration("0014_default_not_found_page.sql"));
+    // 重建清单里还有 Pi 记忆/笔记的 FTS5（ADR-0077），它挂在 pi_fact / pi_note 上，
+    // 缺这两张表时 CREATE TRIGGER 会报 no such table。
+    database.exec(await migration("0204_seed_pi_facts_notes.sql"));
     const cloudflare = testCloudflare(database);
     await rebuildItemSearchIndexes(cloudflare, config);
 

@@ -15,7 +15,7 @@ export const GET: APIRoute = async ({locals, request}) => {
   if (guard) return guard;
   const url = new URL(request.url);
   try {
-    const board = await listPiRuleRunsHandler(
+    const entries = await listPiRuleRunsHandler(
       env.FEED_DB as unknown as PiDb,
       locals.authUser?.id ?? "",
       {
@@ -23,7 +23,7 @@ export const GET: APIRoute = async ({locals, request}) => {
         limit: url.searchParams.get("limit") ?? undefined,
       },
     );
-    return jsonResponse(board, {headers: {"cache-control": "private, no-store"}});
+    return jsonResponse(entries, {headers: {"cache-control": "private, no-store"}});
   } catch (error) {
     const response = serviceError(error);
     if (response) return response;

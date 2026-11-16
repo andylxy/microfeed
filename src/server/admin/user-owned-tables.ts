@@ -31,11 +31,17 @@ export const USER_OWNED_TABLES = [
   {column: "user_id", table: "ext_user_roles"},
   {column: "user_id", table: "ext_user_security"},
   // Pi 助手（ADR-0077）：全部以 owner_user_id 划账号归属；漏登记时删 1 个账号
-  // 留 N 行孤儿（会话/事实/评审/笔记）。
+  // 留 N 行孤儿（会话/事实/评审/笔记/任务/规则/审计/待确认/用量/提供商）。
   {column: "owner_user_id", table: "pi_session"},
   {column: "owner_user_id", table: "pi_fact"},
   {column: "owner_user_id", table: "pi_fact_review"},
   {column: "owner_user_id", table: "pi_note"},
+  {column: "owner_user_id", table: "pi_task"},
+  {column: "owner_user_id", table: "pi_rule"},
+  {column: "owner_user_id", table: "pi_action_log"},
+  {column: "owner_user_id", table: "pi_pending_action"},
+  {column: "owner_user_id", table: "pi_usage_daily"},
+  {column: "owner_user_id", table: "pi_ai_provider"},
 ] as const;
 
 /**

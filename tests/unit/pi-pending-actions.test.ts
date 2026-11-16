@@ -1,0 +1,256 @@
+/**
+ * 规则变更的人工确认闸门（T05）。
+ *
+ * 覆盖工单的四条硬要求：未决互斥、版本比对、「确认 = 认领 + 写规则 + 审计 + 用量」
+ * 同一批次、重复确认只回放。另外钉住两条只有跑起来才看得见的性质：
+ *
+ * - 并发确认同一条待确认动作时，用量只加一次（守卫让第二条 `prepareUsage` 落空）；
+ * - 回滚一条 `flag=delete` 的审计能把规则**取消删除**（快照含 `deleted_at`）。
+ */
+
+import {describe, expect, it} from "vitest";
+
+import {AppError} from "@/shared/errors";
+import type {PiPendingAction, PiRuleProposal} from "@/shared/Pi";
+import {
+  cancelPendingAction,
+  confirmPendingAction,
+  expirePendingActions,
+  fieldsFromRuleRow,
+  proposeRuleChange,
+} from "@/server/pi/pending-actions";
+import {rollbackAction} from "@/server/pi/action-log";
+import {getUsageDay} from "@/server/pi/store";
+import {emptyPiDatabase, type PiSqliteDb} from "./support/pi-sqlite-db";
+
+const OWNER = "u1";
+const NOW = "2026-11-17 01:00:00";
+
+const RULE_COLUMNS =
+  "id, owner_user_id, name, kind, message, schedule_spec, timezone, enabled, next_run_at, " +
+  "run_count, created_at, updated_at, deleted_at";
+
+async function expectPiError(
+  run: () => Promise<unknown>,
+  key: string,
+  status: number,
+): Promise<void> {
+  try {
+    await run();
+  } catch (error) {
+    expect(error).toBeInstanceOf(AppError);
+    expect((error as AppError).i18nKey).toBe(key);
+    expect((error as AppError).status).toBe(status);
+    return;
+  }
+  throw new Error(`预期抛出 ${key}，实际没有抛错`);
+}
+
+function seedRule(db: PiSqliteDb): void {
+  db.database.prepare(
+    `INSERT INTO pi_rule (${RULE_COLUMNS}) VALUES ('r1', ?, '每日复核', 'reminder', '看草稿', ` +
+      "'daily:09:00', 'Asia/Shanghai', 1, NULL, 0, ?, ?, NULL)",
+  ).run(OWNER, NOW, NOW);
+}
+
+function ruleRow(db: PiSqliteDb): Record<string, unknown> {
+  return db.database.prepare(
+    "SELECT name, kind, message, schedule_spec, timezone, enabled, next_run_at, created_at, updated_at, deleted_at " +
+      "FROM pi_rule WHERE id = 'r1'",
+  ).get()!;
+}
+
+/** 提议一条 update，`expected` 默认取当前行。 */
+async function proposeUpdate(
+  db: PiSqliteDb,
+  id: string,
+  name: string,
+): Promise<PiPendingAction> {
+  const proposal: PiRuleProposal = {
+    op: "update",
+    fields: {
+      name,
+      kind: "reminder",
+      message: "看草稿",
+      scheduleSpec: "daily:09:00",
+      timezone: "Asia/Shanghai",
+      enabled: true,
+    },
+    expected: fieldsFromRuleRow(ruleRow(db)),
+  };
+  return proposeRuleChange(db, OWNER, id, {
+    tool: "proposeRuleChange",
+    targetId: "r1",
+    proposal,
+    preview: `改名 ${name}`,
+  });
+}
+
+describe("proposeRuleChange", () => {
+  it("只写 pi_pending_action，不动 pi_rule", async () => {
+    const db = emptyPiDatabase();
+    seedRule(db);
+
+    const action = await proposeUpdate(db, "p1", "改名后");
+
+    expect(action.status).toBe("pending");
+    expect(ruleRow(db).name).toBe("每日复核");
+  });
+
+  it("同一目标已有未决提议 → 409 ruleConflict（判重与插入是同一条语句）", async () => {
+    const db = emptyPiDatabase();
+    seedRule(db);
+    await proposeUpdate(db, "p1", "第一次");
+
+    await expectPiError(
+      () => proposeUpdate(db, "p2", "第二次"),
+      "errors.pi.ruleConflict",
+      409,
+    );
+  });
+
+  it("create 之间也互斥（target_id 为 NULL 时不能各自通过）", async () => {
+    const db = emptyPiDatabase();
+    const create = (): PiRuleProposal => ({
+      op: "create",
+      fields: {
+        name: "新规则",
+        kind: "reminder",
+        message: "",
+        scheduleSpec: "every:60",
+        timezone: "Asia/Shanghai",
+        enabled: true,
+      },
+      expected: null,
+    });
+    await proposeRuleChange(db, OWNER, "c1", {tool: "proposeRuleChange", proposal: create()});
+
+    await expectPiError(
+      () => proposeRuleChange(db, OWNER, "c2", {tool: "proposeRuleChange", proposal: create()}),
+      "errors.pi.ruleConflict",
+      409,
+    );
+  });
+});
+
+describe("confirmPendingAction", () => {
+  it("确认写入规则 + 审计 + 用量，且不重复计数", async () => {
+    const db = emptyPiDatabase();
+    seedRule(db);
+    await proposeUpdate(db, "p1", "改名后");
+
+    const first = await confirmPendingAction(db, OWNER, "p1");
+
+    expect(first.replayed).toBe(false);
+    expect(ruleRow(db).name).toBe("改名后");
+    expect(ruleRow(db).next_run_at).not.toBeNull();
+    expect(db.database.prepare(
+      "SELECT COUNT(*) AS n FROM pi_action_log WHERE tool = 'proposeRuleChange'",
+    ).get()).toEqual({n: 1});
+
+    const usage = await getUsageDay(db, OWNER, new Date().toISOString().slice(0, 10));
+    expect(usage?.toolCalls).toBe(1);
+
+    const second = await confirmPendingAction(db, OWNER, "p1");
+    expect(second.replayed).toBe(true);
+    const afterReplay = await getUsageDay(db, OWNER, new Date().toISOString().slice(0, 10));
+    expect(afterReplay?.toolCalls).toBe(1);
+    expect(db.database.prepare(
+      "SELECT COUNT(*) AS n FROM pi_action_log",
+    ).get()).toEqual({n: 1});
+  });
+
+  it("提议之后规则被改过 → 409 pendingActionVersion，且不写规则", async () => {
+    const db = emptyPiDatabase();
+    seedRule(db);
+    await proposeUpdate(db, "p1", "改名后");
+    // 模拟有人在这期间直接改了规则。
+    db.database.prepare("UPDATE pi_rule SET name = ?, updated_at = ? WHERE id = 'r1'")
+      .run("别人改的", "2026-11-17 02:00:00");
+
+    await expectPiError(
+      () => confirmPendingAction(db, OWNER, "p1"),
+      "errors.pi.pendingActionVersion",
+      409,
+    );
+    expect(ruleRow(db).name).toBe("别人改的");
+  });
+
+  it("并发确认同一条动作：用量只加一次", async () => {
+    const db = emptyPiDatabase();
+    seedRule(db);
+    await proposeUpdate(db, "p1", "改名后");
+
+    const results = await Promise.all([
+      confirmPendingAction(db, OWNER, "p1"),
+      confirmPendingAction(db, OWNER, "p1"),
+    ]);
+
+    expect(results.filter((result) => !result.replayed)).toHaveLength(1);
+    const usage = await getUsageDay(db, OWNER, new Date().toISOString().slice(0, 10));
+    expect(usage?.toolCalls).toBe(1);
+  });
+
+  it("过期的待确认动作 → 409 pendingActionExpired，并置为 failed", async () => {
+    const db = emptyPiDatabase();
+    seedRule(db);
+    await proposeUpdate(db, "p1", "改名后");
+    db.database.prepare("UPDATE pi_pending_action SET expires_at = '2026-01-01 00:00:00' WHERE id = 'p1'").run();
+
+    await expectPiError(
+      () => confirmPendingAction(db, OWNER, "p1"),
+      "errors.pi.pendingActionExpired",
+      409,
+    );
+    expect(db.database.prepare(
+      "SELECT status FROM pi_pending_action WHERE id = 'p1'",
+    ).get()).toEqual({status: "failed"});
+  });
+
+  it("确认删除后，回滚那条 delete 审计能把规则恢复", async () => {
+    const db = emptyPiDatabase();
+    seedRule(db);
+    await proposeRuleChange(db, OWNER, "p1", {
+      tool: "proposeRuleChange",
+      targetId: "r1",
+      proposal: {op: "delete", fields: null, expected: fieldsFromRuleRow(ruleRow(db))},
+    });
+    await confirmPendingAction(db, OWNER, "p1");
+    expect(ruleRow(db).deleted_at).not.toBeNull();
+
+    const log = db.database.prepare(
+      "SELECT id FROM pi_action_log WHERE flag = 'delete'",
+    ).get() as {id: string};
+    await rollbackAction(db, OWNER, log.id);
+
+    expect(ruleRow(db).deleted_at).toBeNull();
+    expect(ruleRow(db).enabled).toBe(1);
+  });
+});
+
+describe("cancelPendingAction / expirePendingActions", () => {
+  it("取消只动 pending 行，重复取消回放首次结果", async () => {
+    const db = emptyPiDatabase();
+    seedRule(db);
+    await proposeUpdate(db, "p1", "改名后");
+
+    const first = await cancelPendingAction(db, OWNER, "p1");
+    expect(first.action.status).toBe("cancelled");
+    expect(ruleRow(db).name).toBe("每日复核");
+
+    const second = await cancelPendingAction(db, OWNER, "p1");
+    expect(second.replayed).toBe(true);
+  });
+
+  it("过期扫描把 pending 置 failed 并返回命中条数", async () => {
+    const db = emptyPiDatabase();
+    seedRule(db);
+    await proposeUpdate(db, "p1", "改名后");
+    db.database.prepare("UPDATE pi_pending_action SET expires_at = '2026-01-01 00:00:00' WHERE id = 'p1'").run();
+
+    expect(await expirePendingActions(db, new Date())).toBe(1);
+    expect(db.database.prepare(
+      "SELECT status, result FROM pi_pending_action WHERE id = 'p1'",
+    ).get()).toEqual({status: "failed", result: "expired"});
+  });
+});

@@ -185,6 +185,13 @@ export const SNAPSHOT_TABLES = {
     "pi_fact",
     "pi_fact_review",
     "pi_note",
+    // 二期三表（migration 0205）。任务与提醒规则是用户自建内容，恢复后要保留；
+    // 自动写审计（`pi_action_log`）与 ext_api_access_log 同性质——无过期的流水，
+    // 「谁在什么时候让 agent 写了什么」必须跨快照边界存活，回滚也依赖它。
+    // 同一迁移里另有四张表归 ephemeral，逐条理由见下方。
+    "pi_task",
+    "pi_rule",
+    "pi_action_log",
   ],
   ephemeral: [
     "item_create_idempotency",
@@ -238,11 +245,21 @@ export const SNAPSHOT_TABLES = {
     // key nature as the webhook secrets above. Operators re-save the token on the
     // restored site.
     "ext_cloud_usage_token",
-    // Email OTPs (migration 0153). Every row carries `expires_at_ms` and is consumed
-    // on first successful check, and only the newest unexpired row per
-    // `(email, purpose)` is ever honoured — nothing here is worth carrying across a
-    // snapshot boundary (a restored site simply issues a fresh code).
+    // 邮箱验证码（migration 0153）：每行带 `expires_at_ms` 且首次校验即消费，
+    // 同一 `(email, purpose)` 只认最新未过期的一条 —— 不值得跨快照边界携带。
     "ext_email_otp",
+    // Pi 助手里「恢复后应当作废」的四张表（migration 0205，ADR-0077）：
+    // - `pi_rule_run`：执行记录，按 started_at 淘汰到 500 条，纯历史；
+    // - `pi_pending_action`：待人工确认的规则变更，带 14 天 TTL —— 恢复后早已过期的
+    //   提议不该再被确认一次；
+    // - `pi_usage_daily`：按 UTC 日累加的计数，与 webhook_daily_usage 同性质；
+    // - `pi_ai_provider`：`api_key_ref` 指向本部署自己的 Worker secret，与
+    //   webhook_endpoints / ext_cloud_usage_token 同理 —— 令牌要运维在新站重新建，
+    //   只带走配置会得到一堆「配了但连不上」的行。
+    "pi_rule_run",
+    "pi_pending_action",
+    "pi_usage_daily",
+    "pi_ai_provider",
   ],
   internal: ["_cf_KV", "d1_kv"],
   targetSpecific: ["microfeed_installation"],
