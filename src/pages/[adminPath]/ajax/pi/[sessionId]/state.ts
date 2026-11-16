@@ -26,8 +26,8 @@ export const GET: APIRoute = async ({locals, params, request}) => {
     }
     const stub = env.PI_ASSISTANT.getByName(session.doName);
     const [state, entries] = await Promise.all([
-      stub.readState(),
-      stub.readEntries(50),
+      stub.readState(owner),
+      stub.readEntries(owner, 50),
     ]);
     // 快照 fail-open 守卫，两条判据任一命中即 409 transcriptMissing：
     // ① 有提交回执但 transcript 0 条；② DO meta 的 epoch 与 D1 不一致（DO 被重建/回滚到旧快照）。

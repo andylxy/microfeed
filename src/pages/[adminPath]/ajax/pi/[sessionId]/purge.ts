@@ -32,7 +32,7 @@ export const DELETE: APIRoute = async ({locals, params, request}) => {
     if (!session) return jsonResponse({error: "not found"}, {status: 404});
     await markPiSessionDeletingHandler(db, owner, id);
     const stub = env.PI_ASSISTANT.getByName(session.doName);
-    await stub.destroyStorage();
+    await stub.destroyStorage(owner);
     const result = await purgePiSessionHandler(db, owner, id);
     return jsonResponse(result);
   } catch (error) {

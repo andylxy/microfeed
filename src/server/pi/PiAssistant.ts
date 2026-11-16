@@ -21,6 +21,8 @@ import {createModels} from "@earendil-works/pi-ai";
 import {createRegistry, Harness} from "@earendil-works/pi-durable";
 import {AppError} from "@/shared/errors";
 import {PI_ERRORS} from "./errors";
+import {installPiTools} from "./tools";
+import type {PiDb} from "./types";
 import type {PiAgentState, PiEntry, PiPendingOperation} from "@/shared/Pi";
 
 /** DO storage 内 transcript_epoch 的键名（与 D1 的 pi_session.transcript_epoch 比对）。 */
@@ -30,6 +32,8 @@ export class PiAssistant extends DurableObject<Env> implements LifecycleObject<E
   readonly lifecycle: Lifecycle<Env>;
   private readonly harness: PiHarness;
   private readonly model: PiModel;
+  /** 首次 RPC 时由调用方（ajax，取 locals.authUser.id）固化；工具层靠它做账号隔离。 */
+  private ownerUserId = "";
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -48,12 +52,30 @@ export class PiAssistant extends DurableObject<Env> implements LifecycleObject<E
       defaults: {model: this.model, maxTurns: 12},
       harness: async ({storage, context, onWake}) => {
         const registry = createRegistry();
+        // 19 个工具在这里装配：ownerUserId 来自 claimOwner() 固化的闭包，不来自模型参数。
+        installPiTools(registry, this.env.FEED_DB as unknown as PiDb, this.ownerUserId);
         return Harness.open(storage, {models, registry, onWake}, context);
       },
     });
 
     this.lifecycle = Lifecycle.install(this);
     this.lifecycle.use(this.harness);
+  }
+
+  /**
+   * 固化本实例的账号 id。
+   *
+   * 空值直接拒（不静默用空串，否则工具层会以空账号查库）；同一实例上换成另一个账号
+   * 也拒——一个会话只能属于一个 owner，否则工具闭包会跨账号读写。
+   */
+  private claimOwner(ownerUserId: string): void {
+    const value = ownerUserId.trim();
+    if (value === "") throw new AppError(PI_ERRORS.invalidInput, 400);
+    if (this.ownerUserId === "") {
+      this.ownerUserId = value;
+      return;
+    }
+    if (this.ownerUserId !== value) throw new AppError(PI_ERRORS.invalidInput, 400);
   }
 
   async onStart(): Promise<void> {
@@ -66,19 +88,22 @@ export class PiAssistant extends DurableObject<Env> implements LifecycleObject<E
   }
 
   /** 提交指令（首参是 UserInput；纯文本可直接传 string）。 */
-  async submitPrompt(text: string, operationId: string): Promise<PiReceipt> {
+  async submitPrompt(ownerUserId: string, text: string, operationId: string): Promise<PiReceipt> {
+    this.claimOwner(ownerUserId);
     await this.ensureStarted();
     return this.harness.session().submit(text, {operationId});
   }
 
   /** 等待某次 run 结束（供 prompt 类端点用）。 */
-  async ask(text: string, operationId: string) {
-    const receipt = await this.submitPrompt(text, operationId);
+  async ask(ownerUserId: string, text: string, operationId: string) {
+    this.claimOwner(ownerUserId);
+    const receipt = await this.submitPrompt(ownerUserId, text, operationId);
     return this.harness.wait(receipt.operationId);
   }
 
   /** 继续空闲会话（无新输入，重跑现有 transcript）。 */
-  async continueRun(operationId?: string) {
+  async continueRun(ownerUserId: string, operationId?: string) {
+    this.claimOwner(ownerUserId);
     await this.ensureStarted();
     return this.harness.session().continue(
       operationId ? {operationId} : undefined,
@@ -86,14 +111,16 @@ export class PiAssistant extends DurableObject<Env> implements LifecycleObject<E
   }
 
   /** 切模型：PiModel 只需 provider/id，且必须在 models registry 中。 */
-  async setModel(model: PiModel): Promise<void> {
+  async setModel(ownerUserId: string, model: PiModel): Promise<void> {
+    this.claimOwner(ownerUserId);
     await this.ensureStarted();
     await this.harness.session().setModel(model);
   }
 
   /** 首次提交前把 D1 的 transcript_epoch 写进 DO storage（快照丢失第二判据，方案 §17-A6）。
    *  只写一次：已存在则保持，避免同会话重复提交改写基准值。 */
-  async initTranscript(epoch: number): Promise<void> {
+  async initTranscript(ownerUserId: string, epoch: number): Promise<void> {
+    this.claimOwner(ownerUserId);
     const current = await this.ctx.storage.get<number>(EPOCH_KEY);
     if (current === undefined) await this.ctx.storage.put(EPOCH_KEY, epoch);
   }
@@ -105,7 +132,8 @@ export class PiAssistant extends DurableObject<Env> implements LifecycleObject<E
   }
 
   /** 读一次状态：watch() 单读 + pending()；不轮询（轮询在客户端 2s）。 */
-  async readState(): Promise<PiAgentState> {
+  async readState(ownerUserId: string): Promise<PiAgentState> {
+    this.claimOwner(ownerUserId);
     await this.ensureStarted();
     const session = this.harness.session();
     const watch = await session.watch();
@@ -129,7 +157,8 @@ export class PiAssistant extends DurableObject<Env> implements LifecycleObject<E
   }
 
   /** 最近 N 条 transcript（entries(query, limit, context?)；query={} 合法）。 */
-  async readEntries(limit = 20): Promise<PiEntry[]> {
+  async readEntries(ownerUserId: string, limit = 20): Promise<PiEntry[]> {
+    this.claimOwner(ownerUserId);
     await this.ensureStarted();
     const page = await this.harness.session().entries({}, limit);
     return page.items.map((entry) => ({
@@ -162,7 +191,8 @@ export class PiAssistant extends DurableObject<Env> implements LifecycleObject<E
   }
 
   /** 销毁存储：先 abort 会话，再用 Cloudflare DO 原生 deleteAll。 */
-  async destroyStorage(): Promise<void> {
+  async destroyStorage(ownerUserId: string): Promise<void> {
+    this.claimOwner(ownerUserId);
     await this.ensureStarted();
     await this.harness.session().abort();
     await this.ctx.storage.deleteAll();

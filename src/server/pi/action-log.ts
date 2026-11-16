@@ -42,6 +42,15 @@ const TARGET_SNAPSHOT_COLUMNS: Record<string, readonly string[]> = {
 
 const TARGET_TABLES = Object.keys(TARGET_SNAPSHOT_COLUMNS);
 
+/**
+ * 一次动两行及以上的工具：审计可查但**不能**用单行回滚原语撤销。
+ *
+ * `writeFactCorrect` 会「新建一行 + 把旧行转 historical」。单行回滚只能把旧行还原成
+ * active，新行留在库里成了重复的 active 事实——这比拒绝更糟。撤销纠正的正确方式是
+ * 再纠正一次（工具与 UI 都保留原行 id 链），所以这里显式 409，让操作人知道原语不适用。
+ */
+const MULTI_ROW_ROLLBACK_TOOLS: ReadonlySet<string> = new Set(["writeFactCorrect"]);
+
 export interface PiActionEntry {
   ownerUserId: string;
   tool: string;
@@ -247,6 +256,9 @@ export async function rollbackAction(
   if (!log) throw new AppError(PI_ERRORS.notFound, 404);
   if (log.rolledBackAt) {
     return {id: log.id, rolledBackAt: log.rolledBackAt, replayed: true};
+  }
+  if (MULTI_ROW_ROLLBACK_TOOLS.has(log.tool)) {
+    throw new AppError(PI_ERRORS.actionRollbackFailed, 409);
   }
 
   const columns = TARGET_SNAPSHOT_COLUMNS[log.targetTable];
