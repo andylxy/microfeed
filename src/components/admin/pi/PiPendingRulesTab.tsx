@@ -1,0 +1,128 @@
+/**
+ * Pi 助手 · 规则待确认 tab（ADR-0077 T05）：只服务 `proposeRuleChange` 一个工具。
+ *
+ * 规则变更会影响后续所有定时行为，所以 agent 不能直接落库：先写 `pi_pending_action`，
+ * 人工在这里确认。确认时后端比对 `target_version` 与 `payload.expected` 指纹，
+ * 提议之后规则被改过就返回 409 `pendingActionVersion`；前端只提示、不自动重试。
+ */
+
+import {useCallback, useEffect, useState} from "react";
+
+import {showToast} from "@/client/ToastUtils";
+import {useTranslation} from "@/client/i18n";
+import {Button} from "@/components/ui/button";
+import {ADMIN_URLS} from "@/shared/StringUtils";
+import type {PiPendingAction, PiRuleProposal} from "@/shared/Pi";
+
+interface ActionsResponse {
+  entries: PiPendingAction[];
+}
+
+/** payload 是待确认提议的 JSON；解析失败只影响预览文案，不影响按钮可用性。 */
+function parsePreview(action: PiPendingAction): string {
+  try {
+    const proposal = JSON.parse(action.payload) as PiRuleProposal;
+    const fields = proposal.fields;
+    if (!fields) return proposal.op;
+    return `${proposal.op}: ${fields.name} · ${fields.scheduleSpec}`;
+  } catch {
+    return action.payload;
+  }
+}
+
+export function PiPendingRulesTab() {
+  const {t} = useTranslation();
+  const [entries, setEntries] = useState<PiPendingAction[]>([]);
+  const [busyId, setBusyId] = useState("");
+
+  const load = useCallback(async () => {
+    try {
+      const res = await fetch(ADMIN_URLS.ajaxPiActions(), {cache: "no-store"});
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      setEntries((await res.json() as ActionsResponse).entries ?? []);
+    } catch {
+      showToast(t("common.networkError"), "error");
+    }
+  }, [t]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const confirm = useCallback(async (id: string) => {
+    setBusyId(id);
+    try {
+      const res = await fetch(ADMIN_URLS.ajaxPiActionConfirm(id), {method: "POST"});
+      if (res.status === 409) {
+        showToast(t("errors.pi.pendingActionVersion"), "error");
+        void load();
+        return;
+      }
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      void load();
+    } catch {
+      showToast(t("common.networkError"), "error");
+    } finally {
+      setBusyId("");
+    }
+  }, [load, t]);
+
+  const cancel = useCallback(async (id: string) => {
+    setBusyId(id);
+    try {
+      const res = await fetch(ADMIN_URLS.ajaxPiActionCancel(id), {method: "POST"});
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      void load();
+    } catch {
+      showToast(t("common.networkError"), "error");
+    } finally {
+      setBusyId("");
+    }
+  }, [load, t]);
+
+  return (
+    <div className="flex flex-col gap-4">
+      <p className="text-xs text-muted-foreground">{t("pi.actions.confirmHint")}</p>
+      <section className="flex flex-col gap-2">
+        {entries.length === 0 ? (
+          <p className="text-sm text-muted-foreground">{t("pi.actions.empty")}</p>
+        ) : (
+          entries.map((entry) => (
+            <div key={entry.id} className="rounded-md border bg-card p-3">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="font-mono font-medium">{entry.tool}</span>
+                <span className="text-muted-foreground">
+                  {t("pi.actions.targetVersion")} {entry.targetVersion}
+                </span>
+                <span className="ml-auto text-muted-foreground">
+                  {t("pi.actions.expiresAt")}: {entry.expiresAt}
+                </span>
+              </div>
+              <p className="mt-1 text-sm">{entry.preview || parsePreview(entry)}</p>
+              {entry.preview ? (
+                <p className="mt-1 text-xs text-muted-foreground">{parsePreview(entry)}</p>
+              ) : null}
+              <div className="mt-2 flex gap-2">
+                <Button
+                  type="button"
+                  disabled={busyId === entry.id}
+                  onClick={() => void confirm(entry.id)}
+                >
+                  {t("pi.actions.confirm")}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={busyId === entry.id}
+                  onClick={() => void cancel(entry.id)}
+                >
+                  {t("pi.actions.cancel")}
+                </Button>
+              </div>
+            </div>
+          ))
+        )}
+      </section>
+    </div>
+  );
+}

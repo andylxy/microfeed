@@ -285,3 +285,103 @@ export const piRuleUpdateSchema = z.object({
   timezone: z.string().trim().max(64).optional(),
   enabled: z.boolean().optional(),
 });
+
+// ── 审计（pi_action_log）──────────────────────────────────────
+/**
+ * flag 五值：normal 正常写；supersede 退役旧行；delete 软删；cross_project 跨项目写；
+ * rollback 由回滚动作自身产生的新行。`PI_ACTION_FLAG_RULES` 是判定的三档，另两档是基线。
+ */
+export type PiActionFlag = "normal" | "supersede" | "delete" | "cross_project" | "rollback";
+
+export const PI_ACTION_FLAGS = [
+  "normal",
+  "supersede",
+  "delete",
+  "cross_project",
+  "rollback",
+] as const;
+
+/** source 三值：agent = 自动写工具；user = 后台人工（含回滚）；cron = 定时触发。 */
+export type PiActionSource = "agent" | "user" | "cron";
+
+export const PI_ACTION_SOURCES = ["agent", "user", "cron"] as const;
+
+export interface PiActionLog {
+  id: string;
+  tool: string;
+  targetTable: string;
+  targetId: string;
+  /** 目标行写入前的快照 JSON；新增为 null（回滚语义 = 撤销新增）。 */
+  beforeJson: string | null;
+  afterJson: string | null;
+  source: PiActionSource;
+  flag: PiActionFlag;
+  rolledBackAt: string | null;
+  writtenAt: string;
+}
+
+// ── 规则特例待确认（pi_pending_action）────────────────────────
+export type PiPendingActionStatus = "pending" | "confirmed" | "cancelled" | "failed";
+
+export const PI_PENDING_ACTION_STATUSES = [
+  "pending",
+  "confirmed",
+  "cancelled",
+  "failed",
+] as const;
+
+/** 唯一允许走「人工确认」的写操作工具名（方案 §6 规则特例）。 */
+export const PI_RULE_ACTION_TOOL = "proposeRuleChange";
+
+export const PI_RULE_PROPOSAL_OPS = ["create", "update", "delete"] as const;
+
+export type PiRuleProposalOp = (typeof PI_RULE_PROPOSAL_OPS)[number];
+
+/** 规则的可比快照：`updatedAt` 参与指纹，让「读之后被人改过」必然对不上。 */
+export interface PiRuleProposalFields {
+  name: string;
+  kind: PiRuleKind;
+  message: string;
+  scheduleSpec: string;
+  timezone: string;
+  enabled: boolean;
+  updatedAt: string;
+}
+
+/** 存 `pi_pending_action.payload` 的 JSON 形状。 */
+export interface PiRuleProposal {
+  op: PiRuleProposalOp;
+  /** 目标值；op=delete 时 null。 */
+  fields: Omit<PiRuleProposalFields, "updatedAt"> | null;
+  /** update/delete 时提议者看到的那一版；op=create 时 null。 */
+  expected: PiRuleProposalFields | null;
+}
+
+export interface PiPendingAction {
+  id: string;
+  conversationId: string | null;
+  tool: string;
+  targetId: string | null;
+  /** `pi_rule.updated_at` 的 epoch 秒，做数值快检；权威判定是 payload.expected 指纹。 */
+  targetVersion: number;
+  payload: string;
+  preview: string;
+  status: PiPendingActionStatus;
+  expiresAt: string;
+  resolvedAt: string | null;
+  result: string | null;
+  createdAt: string;
+}
+
+// ── 用量（pi_usage_daily）─────────────────────────────────────
+/** 按 UTC 日界累加（免费额度 00:00 UTC 重置 = 北京 08:00）。不是账单，不含金额。 */
+export interface PiUsageDay {
+  day: string;
+  aiRequests: number;
+  inputTokens: number;
+  outputTokens: number;
+  toolCalls: number;
+  aiErrors: number;
+}
+
+export const PI_USAGE_WINDOW_DAYS = 7;

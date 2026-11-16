@@ -53,17 +53,18 @@ export function parseSchedule(spec: string): PiSchedule | null {
     return {kind: "every", minutes};
   }
   if (head === "daily") {
-    const [h, m] = parts.split(":").map(Number);
+    // 解构默认值把 `undefined` 归到 -1：缺段直接判非法，不让 `Number(undefined)` 静默变 NaN。
+    const [h = -1, m = -1] = parts.split(":").map(Number);
     if (!isValidTime(h, m)) return null;
     return {kind: "daily", hour: h, minute: m};
   }
   if (head === "weekly") {
-    const [d, h, m] = parts.split(":").map(Number);
+    const [d = -1, h = -1, m = -1] = parts.split(":").map(Number);
     if (!Number.isInteger(d) || d < 0 || d > 6 || !isValidTime(h, m)) return null;
     return {kind: "weekly", weekday: d, hour: h, minute: m};
   }
   if (head === "monthly") {
-    const [d, h, m] = parts.split(":").map(Number);
+    const [d = -1, h = -1, m = -1] = parts.split(":").map(Number);
     if (!Number.isInteger(d) || d < 1 || d > 31 || !isValidTime(h, m)) return null;
     return {kind: "monthly", dayOfMonth: d, hour: h, minute: m};
   }
@@ -229,6 +230,6 @@ export function shouldRunMissed(now: Date, rule: PiRule): boolean {
   return now.getTime() - scheduled <= MISSED_RUN_TOLERANCE_MS;
 }
 
-function toIso(date: Date): string {
+export function toIso(date: Date): string {
   return date.toISOString().replace("T", " ").slice(0, 19);
 }

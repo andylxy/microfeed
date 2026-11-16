@@ -9,6 +9,7 @@
 
 import type {
   PiDb,
+  PiDbPreparedStatement,
   PiFact,
   PiFactReview,
   PiNote,
@@ -17,6 +18,7 @@ import type {
   PiSessionAdmin,
   PiSessionInput,
   PiTask,
+  PiUsageDay,
 } from "./types";
 import type {PiFactStatus, PiRuleKind} from "@/shared/Pi";
 import {
@@ -37,7 +39,9 @@ function nullableText(value: unknown): string | null {
   return s === "" ? null : s;
 }
 
-function nowIso(): string {
+/** 全模块唯一的写库时间格式：`YYYY-MM-DD HH:MM:SS`（UTC 秒精度）。
+ *  action-log / pending-actions 也 import 这里，不各自再写一份。 */
+export function nowIso(): string {
   return new Date().toISOString().replace("T", " ").slice(0, 19);
 }
 
@@ -966,4 +970,92 @@ export async function pruneRuleRuns(db: PiDb): Promise<void> {
   await db.prepare(
     "DELETE FROM pi_rule_run WHERE id IN (SELECT id FROM pi_rule_run ORDER BY started_at DESC, id DESC LIMIT -1 OFFSET ?)",
   ).bind(PI_RULE_RUN_KEEP).run();
+}
+
+// ── 用量（pi_usage_daily）────────────────────────────────────
+
+/** UTC 日界（免费额度 00:00 UTC 重置 = 北京 08:00）；禁用本地日界，会错 8 小时。 */
+export function utcDay(at: Date = new Date()): string {
+  return at.toISOString().slice(0, 10);
+}
+
+export interface PiUsageDelta {
+  aiRequests?: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  toolCalls?: number;
+  aiErrors?: number;
+}
+
+/** 只生成 statement，不执行——写工具要把它和业务写、审计日志塞进同一 `db.batch`。 */
+export function prepareUsage(
+  db: PiDb,
+  ownerUserId: string,
+  delta: PiUsageDelta,
+  day: string = utcDay(),
+): PiDbPreparedStatement {
+  return db.prepare(
+    "INSERT INTO pi_usage_daily (day, owner_user_id, ai_requests, input_tokens, output_tokens, tool_calls, ai_errors) " +
+      "VALUES (?, ?, ?, ?, ?, ?, ?) " +
+      "ON CONFLICT (day, owner_user_id) DO UPDATE SET " +
+      "ai_requests = ai_requests + excluded.ai_requests, " +
+      "input_tokens = input_tokens + excluded.input_tokens, " +
+      "output_tokens = output_tokens + excluded.output_tokens, " +
+      "tool_calls = tool_calls + excluded.tool_calls, " +
+      "ai_errors = ai_errors + excluded.ai_errors",
+  ).bind(
+    day,
+    ownerUserId,
+    delta.aiRequests ?? 0,
+    delta.inputTokens ?? 0,
+    delta.outputTokens ?? 0,
+    delta.toolCalls ?? 0,
+    delta.aiErrors ?? 0,
+  );
+}
+
+export async function bumpUsage(
+  db: PiDb,
+  ownerUserId: string,
+  delta: PiUsageDelta,
+): Promise<void> {
+  await prepareUsage(db, ownerUserId, delta).run();
+}
+
+function rowToUsage(row: Record<string, unknown>): PiUsageDay {
+  return {
+    day: asText(row.day),
+    aiRequests: Number(row.ai_requests ?? 0),
+    inputTokens: Number(row.input_tokens ?? 0),
+    outputTokens: Number(row.output_tokens ?? 0),
+    toolCalls: Number(row.tool_calls ?? 0),
+    aiErrors: Number(row.ai_errors ?? 0),
+  };
+}
+
+/** d1scan:ignore 主键 (day, owner_user_id) 点查，单行。 */
+export async function getUsageDay(
+  db: PiDb,
+  ownerUserId: string,
+  day: string,
+): Promise<PiUsageDay | null> {
+  const row = await db.prepare(
+    "SELECT * FROM pi_usage_daily WHERE day = ? AND owner_user_id = ?",
+  ).bind(day, ownerUserId).first();
+  return row ? rowToUsage(row) : null;
+}
+
+/** 近 N 天（含今天）按 day 升序；缺日由调用方补 0（不改库）。 */
+/** d1scan:ignore 走主键 (day, owner_user_id) 的区间扫描，最多 N=7 行。 */
+export async function listUsageDays(
+  db: PiDb,
+  ownerUserId: string,
+  days: number,
+  at: Date = new Date(),
+): Promise<PiUsageDay[]> {
+  const from = utcDay(new Date(at.getTime() - (days - 1) * 86_400_000));
+  const result = await db.prepare(
+    "SELECT * FROM pi_usage_daily WHERE owner_user_id = ? AND day >= ? AND day <= ? ORDER BY day ASC",
+  ).bind(ownerUserId, from, utcDay(at)).all();
+  return (result.results ?? []).map(rowToUsage);
 }

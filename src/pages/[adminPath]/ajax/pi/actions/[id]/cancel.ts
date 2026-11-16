@@ -1,0 +1,28 @@
+import {env} from "cloudflare:workers";
+import type {APIRoute} from "astro";
+
+import {jsonResponse, serviceError} from "@/server/http";
+import type {PiDb} from "@/server/pi/types";
+import {cancelPiPendingActionHandler} from "@/server/pi/handlers";
+import {requireRbac} from "@/server/rbac/guard";
+import {PERMISSION_CODES} from "@/shared/Constants";
+
+/** 取消一条规则变更（POST）：只动 pending 行，不写 pi_rule；重复调用回放首次结果。 */
+export const POST: APIRoute = async ({locals, params, request}) => {
+  const guard = await requireRbac(
+    locals, PERMISSION_CODES.CONTENT_PI_MANAGE, request, env.FEED_DB,
+  );
+  if (guard) return guard;
+  try {
+    const result = await cancelPiPendingActionHandler(
+      env.FEED_DB as unknown as PiDb,
+      locals.authUser?.id ?? "",
+      params.id ?? "",
+    );
+    return jsonResponse(result);
+  } catch (error) {
+    const response = serviceError(error);
+    if (response) return response;
+    throw error;
+  }
+};

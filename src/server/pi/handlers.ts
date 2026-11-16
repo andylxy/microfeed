@@ -9,6 +9,10 @@
 import {AppError} from "@/shared/errors";
 import {randomShortUUID} from "@/shared/StringUtils";
 import {
+  PI_ACTION_FLAGS,
+  PI_ACTION_SOURCES,
+  PI_PENDING_ACTION_STATUSES,
+  PI_USAGE_WINDOW_DAYS,
   piFactCorrectSchema,
   piFactCreateSchema,
   piFactReviewCreateSchema,
@@ -25,14 +29,17 @@ import {
   piTaskUpdateSchema,
 } from "@/shared/Pi";
 import type {
+  PiActionLog,
   PiDb,
   PiFact,
   PiFactReview,
   PiNote,
+  PiPendingAction,
   PiRule,
   PiRuleRun,
   PiSessionAdmin,
   PiTask,
+  PiUsageDay,
 } from "./types";
 import {
   completeTask,
@@ -59,7 +66,6 @@ import {
   purgeNote,
   purgePiSession,
   resolveFactReview,
-  searchFacts,
   searchNotes,
   softDeleteFact,
   softDeleteNote,
@@ -72,30 +78,23 @@ import {
   updatePiSession,
   updateRule,
   updateTask,
+  listUsageDays,
+  utcDay,
 } from "./store";
+import {listActionLogs, rollbackAction, type PiRollbackResult} from "./action-log";
+import {
+  cancelPendingAction,
+  confirmPendingAction,
+  listPendingActions,
+  type PiConfirmResult,
+} from "./pending-actions";
 import {computeNextRun, fireRule, type PiAgentPromptRunner, type PiFireResult} from "./scheduling";
 import {renderFactSections, selectRelevantFacts} from "./recall";
+import {PI_ERRORS} from "./errors";
 
-export const PI_ERRORS = {
-  invalidInput: "errors.pi.invalidInput",
-  notFound: "errors.pi.notFound",
-  purgeNeedsDelete: "errors.pi.purgeNeedsDelete",
-  aiNotConfigured: "errors.pi.aiNotConfigured",
-  agentBusy: "errors.pi.agentBusy",
-  operationNotFound: "errors.pi.operationNotFound",
-  modelInvalid: "errors.pi.modelInvalid",
-  quotaExceeded: "errors.pi.quotaExceeded",
-  transcriptMissing: "errors.pi.transcriptMissing",
-  turnLimit: "errors.pi.turnLimit",
-  doNameConflict: "errors.pi.doNameConflict",
-  actionRollbackFailed: "errors.pi.actionRollbackFailed",
-  pendingActionExpired: "errors.pi.pendingActionExpired",
-  pendingActionVersion: "errors.pi.pendingActionVersion",
-  ruleConflict: "errors.pi.ruleConflict",
-  usageMissing: "errors.pi.usageMissing",
-  providerConfigInvalid: "errors.pi.providerConfigInvalid",
-  allProvidersFailed: "errors.pi.allProvidersFailed",
-} as const;
+/** 错误键真源在 `./errors`（供 store 层同级模块抛错而不反向 import handlers）。 */
+export {PI_ERRORS};
+
 
 export async function listPiSessionsHandler(
   db: PiDb,
@@ -642,4 +641,108 @@ export async function listPiRuleRunsHandler(
 
 function toIsoText(date: Date): string {
   return date.toISOString().replace("T", " ").slice(0, 19);
+}
+
+// ── 审计日志（pi_action_log）──────────────────────────────────
+
+function pickFlag(raw: string | undefined): string | undefined {
+  return raw && (PI_ACTION_FLAGS as readonly string[]).includes(raw) ? raw : undefined;
+}
+
+function pickSource(raw: string | undefined): string | undefined {
+  return raw && (PI_ACTION_SOURCES as readonly string[]).includes(raw) ? raw : undefined;
+}
+
+export async function listPiActionLogsHandler(
+  db: PiDb,
+  ownerUserId: string,
+  query: {
+    flag?: string;
+    source?: string;
+    cursorWrittenAt?: string;
+    cursorId?: string;
+    limit?: string;
+  },
+): Promise<{entries: PiActionLog[]}> {
+  return {
+    entries: await listActionLogs(db, ownerUserId, {
+      flag: pickFlag(query.flag),
+      source: pickSource(query.source),
+      cursorWrittenAt: query.cursorWrittenAt || undefined,
+      cursorId: query.cursorId || undefined,
+      limit: clampLimit(query.limit, 50),
+    }),
+  };
+}
+
+/** 回滚一次自动写；目标行已被改过则 409 `actionRollbackFailed`，重复调用回放首次结果。 */
+export async function rollbackPiActionHandler(
+  db: PiDb,
+  ownerUserId: string,
+  id: string,
+): Promise<PiRollbackResult> {
+  if (!id) throw new AppError(PI_ERRORS.invalidInput, 400);
+  return rollbackAction(db, ownerUserId, id);
+}
+
+// ── 规则特例审批（pi_pending_action）──────────────────────────
+
+export async function listPiPendingActionsHandler(
+  db: PiDb,
+  ownerUserId: string,
+  query: {status?: string; limit?: string},
+): Promise<{entries: PiPendingAction[]}> {
+  const status = query.status &&
+    (PI_PENDING_ACTION_STATUSES as readonly string[]).includes(query.status)
+    ? query.status
+    : "pending";
+  return {
+    entries: await listPendingActions(db, ownerUserId, {
+      status,
+      limit: clampLimit(query.limit, 50),
+    }),
+  };
+}
+
+export async function confirmPiPendingActionHandler(
+  db: PiDb,
+  ownerUserId: string,
+  id: string,
+): Promise<PiConfirmResult> {
+  if (!id) throw new AppError(PI_ERRORS.invalidInput, 400);
+  return confirmPendingAction(db, ownerUserId, id);
+}
+
+export async function cancelPiPendingActionHandler(
+  db: PiDb,
+  ownerUserId: string,
+  id: string,
+): Promise<{action: PiPendingAction; replayed: boolean}> {
+  if (!id) throw new AppError(PI_ERRORS.invalidInput, 400);
+  return cancelPendingAction(db, ownerUserId, id);
+}
+
+// ── 用量（pi_usage_daily）─────────────────────────────────────
+
+const EMPTY_USAGE: Omit<PiUsageDay, "day"> = {
+  aiRequests: 0, inputTokens: 0, outputTokens: 0, toolCalls: 0, aiErrors: 0,
+};
+
+/** 今日 + 近 7 天；缺日补 0（不改库）。当日无记录 → 404 `usageMissing`，前端按 0 展示。 */
+export async function getPiUsageHandler(
+  db: PiDb,
+  ownerUserId: string,
+): Promise<{today: PiUsageDay; days: PiUsageDay[]}> {
+  const rows = await listUsageDays(db, ownerUserId, PI_USAGE_WINDOW_DAYS);
+  const days: PiUsageDay[] = [];
+  for (let offset = PI_USAGE_WINDOW_DAYS - 1; offset >= 0; offset -= 1) {
+    const day = utcDay(new Date(Date.now() - offset * 86_400_000));
+    days.push(rows.find((row) => row.day === day) ?? {day, ...EMPTY_USAGE});
+  }
+  // 循环至少跑一次（PI_USAGE_WINDOW_DAYS=7），末位一定是今天。
+  const today = days[days.length - 1] as PiUsageDay;
+  if (!rows.some((row) => row.day === today.day)) {
+    throw new AppError(PI_ERRORS.usageMissing, 404);
+  }
+  return {today, days};
 }

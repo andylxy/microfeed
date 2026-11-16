@@ -5,7 +5,7 @@ import {jsonResponse, serviceError} from "@/server/http";
 import type {PiDb} from "@/server/pi/types";
 import {getPiSession} from "@/server/pi/store";
 import {requireRbac} from "@/server/rbac/guard";
-import {PI_ERRORS} from "@/server/pi/handlers";
+import {PI_ERRORS} from "@/server/pi/errors";
 import {AppError} from "@/shared/errors";
 import {PERMISSION_CODES} from "@/shared/Constants";
 

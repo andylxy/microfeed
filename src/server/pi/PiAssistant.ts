@@ -20,7 +20,7 @@ import {createAI} from "agents/models/pi-ai";
 import {createModels} from "@earendil-works/pi-ai";
 import {createRegistry, Harness} from "@earendil-works/pi-durable";
 import {AppError} from "@/shared/errors";
-import {PI_ERRORS} from "./handlers";
+import {PI_ERRORS} from "./errors";
 import type {PiAgentState, PiEntry, PiPendingOperation} from "@/shared/Pi";
 
 /** DO storage 内 transcript_epoch 的键名（与 D1 的 pi_session.transcript_epoch 比对）。 */

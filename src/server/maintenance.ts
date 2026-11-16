@@ -2,6 +2,8 @@ import {runWebhookScheduledMaintenance} from "@/server/webhooks/events";
 import type {PiDb} from "@/server/pi/types";
 import {scanDueRules} from "@/server/pi/scheduling";
 import {pruneRuleRuns} from "@/server/pi/store";
+import {pruneActionLogs} from "@/server/pi/action-log";
+import {expirePendingActions} from "@/server/pi/pending-actions";
 import {randomShortUUID} from "@/shared/StringUtils";
 
 /**
@@ -89,11 +91,13 @@ export async function runScheduledMaintenance(
 }
 
 /**
- * Pi 提醒规则扫描。
+ * Pi 提醒规则扫描 + 审计/待确认的每日清理。
  *
  * 复用已有每小时 cron，不新增 DO alarm：规则最坏延迟 3599 秒。
  * 错过补跑只跑 1 次（`reconcileMissedRuns`），不追补历史触发点。
  * 无规则时 `dueRules` 返回 0 行，开销是一次走索引的点查。
+ * 三件重活挂 `isDailyMaintenanceDue`（UTC 0 点）：执行记录留 500、审计留 2000、
+ * 过期的待确认动作置 failed（TTL 14 天）。
  */
 async function runPiRuleMaintenance(
   runtimeEnv: Env,
@@ -103,5 +107,7 @@ async function runPiRuleMaintenance(
   await scanDueRules(db, new Date(scheduledTime), () => randomShortUUID());
   if (isDailyMaintenanceDue(scheduledTime)) {
     await pruneRuleRuns(db);
+    await pruneActionLogs(db);
+    await expirePendingActions(db, new Date(scheduledTime));
   }
 }

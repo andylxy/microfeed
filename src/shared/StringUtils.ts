@@ -507,6 +507,15 @@ export const ADMIN_URLS = {
       ruleId ? `ajax/pi/rules/runs?ruleId=${encodeURIComponent(ruleId)}` : "ajax/pi/rules/runs",
       browserAdminPath(),
     ),
+  ajaxPiAudit: () => adminUrl("ajax/pi/audit", browserAdminPath()),
+  ajaxPiAuditRollback: (id: string) =>
+    adminUrl(`ajax/pi/audit/${id}/rollback`, browserAdminPath()),
+  ajaxPiActions: () => adminUrl("ajax/pi/actions", browserAdminPath()),
+  ajaxPiActionConfirm: (id: string) =>
+    adminUrl(`ajax/pi/actions/${id}/confirm`, browserAdminPath()),
+  ajaxPiActionCancel: (id: string) =>
+    adminUrl(`ajax/pi/actions/${id}/cancel`, browserAdminPath()),
+  ajaxPiUsage: () => adminUrl("ajax/pi/usage", browserAdminPath()),
   // 独立「药材别名」模块（ADR-0064）：分组纯 UI 派生，无 groups/reassign 端点。
   ajaxYaoAlia: () => adminUrl("ajax/yao-alia", browserAdminPath()),
   ajaxYaoAliaItem: (id: string) =>
