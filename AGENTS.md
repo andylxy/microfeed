@@ -8,7 +8,7 @@
 
 ## Agent skills
 
-命中触发词先完整读 `.agents/skills/<skill-name>/SKILL.md`；完整触发表见规则册 §触发词路由。
+命中触发词先完整读 `.agents/skills/<skill-name>/SKILL.md`；完整触发表见规则册 §触发词路由。六个 canonical 技能：`develop-microfeed`（改仓库代码）/ `document-microfeed`（改文档）/ `develop-microfeed-theme`（默认主题开发）/ `export-microfeed-theme`（主题 init、export、fork）/ `deploy-microfeed`（部署与实例）/ `manage-microfeed-content`（内容增删改查与媒体上传）。
 
 ### 代码注释
 
