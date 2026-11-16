@@ -146,3 +146,8 @@ chrome-profile/
 .tasks/
 .workbuddy/outputs/
 poto/
+
+# agent 执行期的一次性临时文件与大体积工具安装目录：都必须在仓库根、
+# 用完即删 / 一次安装复用；不入库，避免批量暂存时被带进去。
+.agent-tmp/
+.agent-tools/
