@@ -17,8 +17,10 @@ import type {PiBoard, PiSessionAdmin} from "@/shared/Pi";
 import {PiChatTab} from "./PiChatTab";
 import {PiMemoryTab} from "./PiMemoryTab";
 import {PiNotesTab} from "./PiNotesTab";
+import {PiRuleTab} from "./PiRuleTab";
+import {PiTaskTab} from "./PiTaskTab";
 
-type PiTab = "chat" | "memory" | "notes";
+type PiTab = "chat" | "memory" | "notes" | "tasks" | "rules";
 
 /** adminPath 由页面壳传入以保持组件签名统一；URL 一律走 ADMIN_URLS（含 adminPath 前缀）。 */
 interface PiAppProps {
@@ -52,6 +54,8 @@ export default function PiApp(props: PiAppProps) {
     {key: "chat", label: t("pi.ui.tabChat")},
     {key: "memory", label: t("pi.ui.tabMemory")},
     {key: "notes", label: t("pi.ui.tabNotes")},
+    {key: "tasks", label: t("pi.ui.tabTasks")},
+    {key: "rules", label: t("pi.ui.tabRules")},
   ];
 
   const nav = (
@@ -97,6 +101,8 @@ export default function PiApp(props: PiAppProps) {
       ) : null}
       {tab === "memory" ? <PiMemoryTab /> : null}
       {tab === "notes" ? <PiNotesTab /> : null}
+      {tab === "tasks" ? <PiTaskTab /> : null}
+      {tab === "rules" ? <PiRuleTab /> : null}
     </AdminTreeNavLayout>
   );
 }

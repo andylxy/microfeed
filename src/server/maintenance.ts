@@ -1,4 +1,8 @@
 import {runWebhookScheduledMaintenance} from "@/server/webhooks/events";
+import type {PiDb} from "@/server/pi/types";
+import {scanDueRules} from "@/server/pi/scheduling";
+import {pruneRuleRuns} from "@/server/pi/store";
+import {randomShortUUID} from "@/shared/StringUtils";
 
 /**
  * 有保留期的审计 / 日志表各留多久。
@@ -79,5 +83,25 @@ export async function runScheduledMaintenance(
   }
   if (runtimeEnv.WEBHOOK_QUEUE) {
     await runWebhookScheduledMaintenance(runtimeEnv, scheduledTime);
+  }
+  // Pi 提醒规则（ADR-0077，分支 3/3）：每小时扫到期规则；执行记录裁剪跟每日重活同批。
+  await runPiRuleMaintenance(runtimeEnv, scheduledTime);
+}
+
+/**
+ * Pi 提醒规则扫描。
+ *
+ * 复用已有每小时 cron，不新增 DO alarm：规则最坏延迟 3599 秒。
+ * 错过补跑只跑 1 次（`reconcileMissedRuns`），不追补历史触发点。
+ * 无规则时 `dueRules` 返回 0 行，开销是一次走索引的点查。
+ */
+async function runPiRuleMaintenance(
+  runtimeEnv: Env,
+  scheduledTime: number,
+): Promise<void> {
+  const db = runtimeEnv.FEED_DB as unknown as PiDb;
+  await scanDueRules(db, new Date(scheduledTime), () => randomShortUUID());
+  if (isDailyMaintenanceDue(scheduledTime)) {
+    await pruneRuleRuns(db);
   }
 }

@@ -113,6 +113,52 @@ export interface PiNote {
   updatedAt: string;
 }
 
+// ── 任务（pi_task）────────────────────────────────────────────
+export type PiTaskStatus = "open" | "done";
+
+export interface PiTask {
+  id: string;
+  title: string;
+  description: string;
+  status: PiTaskStatus;
+  priority: number;
+  dueAt: string | null;
+  projectKey: string;
+  completedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+// ── 提醒规则（pi_rule / pi_rule_run）──────────────────────────
+export type PiRuleKind = "reminder" | "digest" | "agent_prompt";
+
+export interface PiRule {
+  id: string;
+  name: string;
+  kind: PiRuleKind;
+  message: string;
+  scheduleSpec: string;
+  timezone: string;
+  enabled: boolean;
+  nextRunAt: string | null;
+  lastRunAt: string | null;
+  runCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type PiRuleRunStatus = "running" | "ok" | "failed";
+
+export interface PiRuleRun {
+  id: string;
+  ruleId: string;
+  startedAt: string;
+  finishedAt: string | null;
+  status: PiRuleRunStatus;
+  result: string | null;
+  error: string | null;
+}
+
 // ── Zod schema（校验真源） ─────────────────────────────────────
 export const PI_PROMPT_MAX_LENGTH = 8000;
 export const PI_DO_NAME_PREFIX = "pi:";
@@ -197,4 +243,45 @@ export const piNoteUpdateSchema = z.object({
   append: z.string().min(1).max(PI_NOTE_CONTENT_MAX).optional(),
   updateNote: z.string().trim().max(500).optional(),
   projectKey: z.string().trim().max(64).optional(),
+});
+
+// ── 任务 schema ───────────────────────────────────────────────
+export const PI_TASK_STATUSES = ["open", "done"] as const;
+
+export const piTaskCreateSchema = z.object({
+  title: z.string().trim().min(1).max(200),
+  description: z.string().max(5000).optional(),
+  priority: z.number().int().min(0).max(9).optional(),
+  dueAt: z.string().trim().max(40).optional(),
+  projectKey: z.string().trim().max(64).optional(),
+});
+
+export const piTaskUpdateSchema = z.object({
+  title: z.string().trim().min(1).max(200).optional(),
+  description: z.string().max(5000).optional(),
+  priority: z.number().int().min(0).max(9).optional(),
+  dueAt: z.string().trim().max(40).nullable().optional(),
+  projectKey: z.string().trim().max(64).optional(),
+});
+
+// ── 规则 schema ───────────────────────────────────────────────
+export const PI_RULE_KINDS = ["reminder", "digest", "agent_prompt"] as const;
+export const PI_RULE_RUN_KEEP = 500;
+
+export const piRuleCreateSchema = z.object({
+  name: z.string().trim().min(1).max(200),
+  kind: z.enum(PI_RULE_KINDS).optional(),
+  message: z.string().max(2000).optional(),
+  scheduleSpec: z.string().trim().min(1).max(200),
+  timezone: z.string().trim().max(64).optional(),
+  enabled: z.boolean().optional(),
+});
+
+export const piRuleUpdateSchema = z.object({
+  name: z.string().trim().min(1).max(200).optional(),
+  kind: z.enum(PI_RULE_KINDS).optional(),
+  message: z.string().max(2000).optional(),
+  scheduleSpec: z.string().trim().min(1).max(200).optional(),
+  timezone: z.string().trim().max(64).optional(),
+  enabled: z.boolean().optional(),
 });

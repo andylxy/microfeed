@@ -12,14 +12,18 @@ import type {
   PiFact,
   PiFactReview,
   PiNote,
+  PiRule,
+  PiRuleRun,
   PiSessionAdmin,
   PiSessionInput,
+  PiTask,
 } from "./types";
-import type {PiFactStatus} from "@/shared/Pi";
+import type {PiFactStatus, PiRuleKind} from "@/shared/Pi";
 import {
   PI_DO_NAME_PREFIX,
   PI_MEMORY_MAX_FACTS,
   PI_NOTE_CONTENT_MAX,
+  PI_RULE_RUN_KEEP,
 } from "@/shared/Pi";
 import {PI_FACT_FTS_TABLE, PI_NOTE_FTS_TABLE, toFtsPhrase} from "@/shared/ItemSearchSql";
 
@@ -606,4 +610,360 @@ export async function searchNotes(
     `SELECT n.* FROM ${PI_NOTE_FTS_TABLE} s JOIN pi_note n ON n.id = s.note_id WHERE s.${PI_NOTE_FTS_TABLE} MATCH ? AND n.owner_user_id = ? AND n.deleted_at IS NULL ORDER BY rank LIMIT ?`,
   ).bind(phrase, ownerUserId, limit).all();
   return (result.results ?? []).map(rowToNote);
+}
+
+// ── 任务（pi_task）───────────────────────────────────────────
+
+function rowToTask(row: Record<string, unknown>): PiTask {
+  return {
+    id: asText(row.id),
+    title: asText(row.title),
+    description: asText(row.description),
+    status: asText(row.status) === "done" ? "done" : "open",
+    priority: Number(row.priority ?? 0),
+    dueAt: nullableText(row.due_at),
+    projectKey: asText(row.project_key),
+    completedAt: nullableText(row.completed_at),
+    createdAt: asText(row.created_at),
+    updatedAt: asText(row.updated_at),
+  };
+}
+
+/** 任务列表：默认按 due_at 升序（无 due 排后），keyset 用 (updated_at, id)。
+ *  d1scan:ignore 走 pi_task_owner (owner_user_id, status, due_at) 左前缀。 */
+export async function listTasks(
+  db: PiDb,
+  ownerUserId: string,
+  options: {status?: string; limit?: number; cursor?: {updatedAt: string; id: string}} = {},
+): Promise<PiTask[]> {
+  const limit = options.limit ?? 50;
+  const byStatus = options.status === "open" || options.status === "done";
+  const clauses = ["owner_user_id = ?", "deleted_at IS NULL"];
+  const binds: unknown[] = [ownerUserId];
+  if (byStatus) {
+    clauses.push("status = ?");
+    binds.push(options.status);
+  }
+  if (options.cursor) {
+    clauses.push("(updated_at, id) < (?, ?)");
+    binds.push(options.cursor.updatedAt, options.cursor.id);
+  }
+  const sql = `SELECT * FROM pi_task WHERE ${clauses.join(" AND ")} ORDER BY updated_at DESC, id DESC LIMIT ?`;
+  const result = await db.prepare(sql).bind(...binds, limit).all();
+  return (result.results ?? []).map(rowToTask);
+}
+
+/** d1scan:ignore id 是 PRIMARY KEY，点查扫 1 行。 */
+export async function getTask(
+  db: PiDb,
+  ownerUserId: string,
+  id: string,
+): Promise<PiTask | null> {
+  const row = await db.prepare(
+    "SELECT * FROM pi_task WHERE owner_user_id = ? AND id = ? AND deleted_at IS NULL",
+  ).bind(ownerUserId, id).first();
+  return row ? rowToTask(row) : null;
+}
+
+export async function createTask(
+  db: PiDb,
+  ownerUserId: string,
+  id: string,
+  input: {title: string; description?: string; priority?: number; dueAt?: string; projectKey?: string},
+): Promise<PiTask> {
+  const now = nowIso();
+  const task: PiTask = {
+    id,
+    title: input.title,
+    description: input.description ?? "",
+    status: "open",
+    priority: input.priority ?? 0,
+    dueAt: input.dueAt ?? null,
+    projectKey: input.projectKey ?? "",
+    completedAt: null,
+    createdAt: now,
+    updatedAt: now,
+  };
+  await db.prepare(
+    "INSERT INTO pi_task (id, owner_user_id, title, description, status, priority, due_at, project_key, created_at, updated_at) VALUES (?, ?, ?, ?, 'open', ?, ?, ?, ?, ?)",
+  ).bind(
+    id, ownerUserId, task.title, task.description, task.priority,
+    task.dueAt, task.projectKey, now, now,
+  ).run();
+  return task;
+}
+
+export async function updateTask(
+  db: PiDb,
+  ownerUserId: string,
+  id: string,
+  patch: {title?: string; description?: string; priority?: number; dueAt?: string | null; projectKey?: string},
+): Promise<PiTask | null> {
+  const current = await getTask(db, ownerUserId, id);
+  if (!current) return null;
+  const title = patch.title === undefined ? current.title : patch.title;
+  const description = patch.description === undefined ? current.description : patch.description;
+  const priority = patch.priority === undefined ? current.priority : patch.priority;
+  const dueAt = patch.dueAt === undefined ? current.dueAt : patch.dueAt;
+  const projectKey = patch.projectKey === undefined ? current.projectKey : patch.projectKey;
+  const now = nowIso();
+  await db.prepare(
+    "UPDATE pi_task SET title = ?, description = ?, priority = ?, due_at = ?, project_key = ?, updated_at = ? WHERE owner_user_id = ? AND id = ?",
+  ).bind(title, description, priority, dueAt, projectKey, now, ownerUserId, id).run();
+  return {...current, title, description, priority, dueAt, projectKey, updatedAt: now};
+}
+
+/**
+ * 完成任务：`WHERE completed_at IS NULL` 保证幂等且不覆盖首次完成时间。
+ * 0 行命中 = 已完（或不存在），由 handler 区分（先 getTask 判存在）。
+ */
+export async function completeTask(
+  db: PiDb,
+  ownerUserId: string,
+  id: string,
+): Promise<boolean> {
+  const now = nowIso();
+  const result = await db.prepare(
+    "UPDATE pi_task SET status = 'done', completed_at = ?, updated_at = ? WHERE owner_user_id = ? AND id = ? AND completed_at IS NULL AND deleted_at IS NULL",
+  ).bind(now, now, ownerUserId, id).run();
+  return (result.meta?.changes ?? 0) > 0;
+}
+
+export async function softDeleteTask(
+  db: PiDb,
+  ownerUserId: string,
+  id: string,
+): Promise<boolean> {
+  const now = nowIso();
+  const result = await db.prepare(
+    "UPDATE pi_task SET deleted_at = ?, updated_at = ? WHERE owner_user_id = ? AND id = ? AND deleted_at IS NULL",
+  ).bind(now, now, ownerUserId, id).run();
+  return (result.meta?.changes ?? 0) > 0;
+}
+
+// ── 提醒规则（pi_rule / pi_rule_run）─────────────────────────
+
+function rowToRule(row: Record<string, unknown>): PiRule {
+  const kind = asText(row.kind);
+  return {
+    id: asText(row.id),
+    name: asText(row.name),
+    kind: kind === "digest" || kind === "agent_prompt" ? kind : "reminder",
+    message: asText(row.message),
+    scheduleSpec: asText(row.schedule_spec),
+    timezone: asText(row.timezone),
+    enabled: Number(row.enabled ?? 0) === 1,
+    nextRunAt: nullableText(row.next_run_at),
+    lastRunAt: nullableText(row.last_run_at),
+    runCount: Number(row.run_count ?? 0),
+    createdAt: asText(row.created_at),
+    updatedAt: asText(row.updated_at),
+  };
+}
+
+function rowToRuleRun(row: Record<string, unknown>): PiRuleRun {
+  const status = asText(row.status);
+  return {
+    id: asText(row.id),
+    ruleId: asText(row.rule_id),
+    startedAt: asText(row.started_at),
+    finishedAt: nullableText(row.finished_at),
+    status: status === "ok" || status === "failed" ? status : "running",
+    result: nullableText(row.result),
+    error: nullableText(row.error),
+  };
+}
+
+/** d1scan:ignore 走 pi_rule_owner (owner_user_id, enabled, next_run_at) 左前缀。 */
+export async function listRules(
+  db: PiDb,
+  ownerUserId: string,
+  limit = 100,
+): Promise<PiRule[]> {
+  const result = await db.prepare(
+    "SELECT * FROM pi_rule WHERE owner_user_id = ? AND deleted_at IS NULL ORDER BY updated_at DESC, id DESC LIMIT ?",
+  ).bind(ownerUserId, limit).all();
+  return (result.results ?? []).map(rowToRule);
+}
+
+/** d1scan:ignore id 是 PRIMARY KEY，点查扫 1 行。 */
+export async function getRule(
+  db: PiDb,
+  ownerUserId: string,
+  id: string,
+): Promise<PiRule | null> {
+  const row = await db.prepare(
+    "SELECT * FROM pi_rule WHERE owner_user_id = ? AND id = ? AND deleted_at IS NULL",
+  ).bind(ownerUserId, id).first();
+  return row ? rowToRule(row) : null;
+}
+
+export async function createRule(
+  db: PiDb,
+  ownerUserId: string,
+  id: string,
+  input: {
+    name: string; kind?: PiRuleKind; message?: string; scheduleSpec: string;
+    timezone?: string; enabled?: boolean; nextRunAt?: string | null;
+  },
+): Promise<PiRule> {
+  const now = nowIso();
+  const kind: PiRuleKind = input.kind ?? "reminder";
+  // agent_prompt 默认关闭：它是唯一会调 AI 的规则类型，误开会产生 token 消耗。
+  const enabled = input.enabled ?? kind !== "agent_prompt";
+  const rule: PiRule = {
+    id,
+    name: input.name,
+    kind,
+    message: input.message ?? "",
+    scheduleSpec: input.scheduleSpec,
+    timezone: input.timezone ?? "Asia/Shanghai",
+    enabled,
+    nextRunAt: input.nextRunAt ?? null,
+    lastRunAt: null,
+    runCount: 0,
+    createdAt: now,
+    updatedAt: now,
+  };
+  await db.prepare(
+    "INSERT INTO pi_rule (id, owner_user_id, name, kind, message, schedule_spec, timezone, enabled, next_run_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  ).bind(
+    id, ownerUserId, rule.name, rule.kind, rule.message, rule.scheduleSpec,
+    rule.timezone, rule.enabled ? 1 : 0, rule.nextRunAt, now, now,
+  ).run();
+  return rule;
+}
+
+export async function updateRule(
+  db: PiDb,
+  ownerUserId: string,
+  id: string,
+  patch: {
+    name?: string; kind?: PiRuleKind; message?: string; scheduleSpec?: string;
+    timezone?: string; enabled?: boolean; nextRunAt?: string | null;
+  },
+): Promise<PiRule | null> {
+  const current = await getRule(db, ownerUserId, id);
+  if (!current) return null;
+  const name = patch.name === undefined ? current.name : patch.name;
+  const kind = patch.kind === undefined ? current.kind : patch.kind;
+  const message = patch.message === undefined ? current.message : patch.message;
+  const scheduleSpec = patch.scheduleSpec === undefined ? current.scheduleSpec : patch.scheduleSpec;
+  const timezone = patch.timezone === undefined ? current.timezone : patch.timezone;
+  const enabled = patch.enabled === undefined ? current.enabled : patch.enabled;
+  const nextRunAt = patch.nextRunAt === undefined ? current.nextRunAt : patch.nextRunAt;
+  const now = nowIso();
+  await db.prepare(
+    "UPDATE pi_rule SET name = ?, kind = ?, message = ?, schedule_spec = ?, timezone = ?, enabled = ?, next_run_at = ?, updated_at = ? WHERE owner_user_id = ? AND id = ?",
+  ).bind(name, kind, message, scheduleSpec, timezone, enabled ? 1 : 0, nextRunAt, now, ownerUserId, id).run();
+  return {
+    ...current, name, kind, message, scheduleSpec, timezone, enabled, nextRunAt, updatedAt: now,
+  };
+}
+
+export async function softDeleteRule(
+  db: PiDb,
+  ownerUserId: string,
+  id: string,
+): Promise<boolean> {
+  const now = nowIso();
+  const result = await db.prepare(
+    "UPDATE pi_rule SET deleted_at = ?, enabled = 0, updated_at = ? WHERE owner_user_id = ? AND id = ? AND deleted_at IS NULL",
+  ).bind(now, now, ownerUserId, id).run();
+  return (result.meta?.changes ?? 0) > 0;
+}
+
+/**
+ * cron 扫描：跨账号取到期规则（管理员规则对所有账号生效，故不带 owner 过滤）。
+ * d1scan:ignore 走 pi_rule_due (enabled, next_run_at) 区间索引，只扫已到期行。
+ */
+export async function dueRules(db: PiDb, now: string, limit = 200): Promise<PiRule[]> {
+  const result = await db.prepare(
+    "SELECT * FROM pi_rule WHERE enabled = 1 AND deleted_at IS NULL AND next_run_at IS NOT NULL AND next_run_at <= ? ORDER BY next_run_at ASC, id ASC LIMIT ?",
+  ).bind(now, limit).all();
+  return (result.results ?? []).map(rowToRule);
+}
+
+/** 规则执行后推进游标：last_run_at/next_run_at/run_count 同一条 UPDATE。 */
+export async function advanceRule(
+  db: PiDb,
+  ruleId: string,
+  lastRunAt: string,
+  nextRunAt: string | null,
+  enabled: boolean,
+): Promise<void> {
+  await db.prepare(
+    "UPDATE pi_rule SET last_run_at = ?, next_run_at = ?, run_count = run_count + 1, enabled = ?, updated_at = ? WHERE id = ?",
+  ).bind(lastRunAt, nextRunAt, enabled ? 1 : 0, lastRunAt, ruleId).run();
+}
+
+/** 关闭规则（computeNextRun 超 400 天时用；与 advanceRule 分开以免 run_count 被推）。 */
+export async function disableRule(db: PiDb, ruleId: string): Promise<void> {
+  const now = nowIso();
+  await db.prepare(
+    "UPDATE pi_rule SET enabled = 0, next_run_at = NULL, updated_at = ? WHERE id = ?",
+  ).bind(now, ruleId).run();
+}
+
+/** 跳过一次陈旧触发点：只推 next_run_at，不增 run_count、不写执行记录。 */
+export async function skipRule(
+  db: PiDb,
+  ruleId: string,
+  nextRunAt: string,
+): Promise<void> {
+  const now = nowIso();
+  await db.prepare(
+    "UPDATE pi_rule SET next_run_at = ?, updated_at = ? WHERE id = ?",
+  ).bind(nextRunAt, now, ruleId).run();
+}
+
+export async function startRun(
+  db: PiDb,
+  id: string,
+  ruleId: string,
+): Promise<PiRuleRun> {
+  const now = nowIso();
+  await db.prepare(
+    "INSERT INTO pi_rule_run (id, rule_id, started_at, status, created_at) VALUES (?, ?, ?, 'running', ?)",
+  ).bind(id, ruleId, now, now).run();
+  return {
+    id, ruleId, startedAt: now, finishedAt: null,
+    status: "running", result: null, error: null,
+  };
+}
+
+export async function finishRun(
+  db: PiDb,
+  id: string,
+  status: "ok" | "failed",
+  result?: string | null,
+  error?: string | null,
+): Promise<void> {
+  const now = nowIso();
+  await db.prepare(
+    "UPDATE pi_rule_run SET finished_at = ?, status = ?, result = ?, error = ? WHERE id = ?",
+  ).bind(now, status, result ?? null, error ?? null, id).run();
+}
+
+/** d1scan:ignore 走 pi_rule_run_rule (rule_id, started_at) 左前缀，每规则取前 N 条。 */
+export async function listRuleRuns(
+  db: PiDb,
+  ownerUserId: string,
+  ruleId?: string,
+  limit = 50,
+): Promise<PiRuleRun[]> {
+  const sql = ruleId
+    ? "SELECT r.* FROM pi_rule_run r JOIN pi_rule p ON p.id = r.rule_id WHERE p.owner_user_id = ? AND r.rule_id = ? ORDER BY r.started_at DESC, r.id DESC LIMIT ?"
+    : "SELECT r.* FROM pi_rule_run r JOIN pi_rule p ON p.id = r.rule_id WHERE p.owner_user_id = ? ORDER BY r.started_at DESC, r.id DESC LIMIT ?";
+  const result = ruleId
+    ? await db.prepare(sql).bind(ownerUserId, ruleId, limit).all()
+    : await db.prepare(sql).bind(ownerUserId, limit).all();
+  return (result.results ?? []).map(rowToRuleRun);
+}
+
+/** 执行记录只留最近 500 条（全局，按 started_at 倒序的第 501 条起删除）。 */
+export async function pruneRuleRuns(db: PiDb): Promise<void> {
+  await db.prepare(
+    "DELETE FROM pi_rule_run WHERE id IN (SELECT id FROM pi_rule_run ORDER BY started_at DESC, id DESC LIMIT -1 OFFSET ?)",
+  ).bind(PI_RULE_RUN_KEEP).run();
 }

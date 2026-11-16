@@ -5,8 +5,8 @@
  * 实现注入，不绑定真 D1。store 层是纯读写，不 import env。
  */
 
-// 只 re-export 已落地的视图类型；任务/提醒（T04）、审计/特例（T05）、
-// provider（T06）的类型随各自切片加入，避免引用未定义符号。
+// 只 re-export 已落地的视图类型；审计/特例（T05）、provider（T06）的类型随各自
+// 切片加入，避免引用未定义符号。
 import type {
   PiAgentState,
   PiBoard,
@@ -14,9 +14,12 @@ import type {
   PiFact,
   PiFactReview,
   PiNote,
+  PiRule,
+  PiRuleRun,
   PiSessionAdmin,
   PiSessionInput,
   PiSubmitReceipt,
+  PiTask,
 } from "@/shared/Pi";
 
 export type {
@@ -26,9 +29,12 @@ export type {
   PiFact,
   PiFactReview,
   PiNote,
+  PiRule,
+  PiRuleRun,
   PiSessionAdmin,
   PiSessionInput,
   PiSubmitReceipt,
+  PiTask,
 };
 
 export interface PiDbRunResult {
