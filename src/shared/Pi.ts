@@ -385,3 +385,95 @@ export interface PiUsageDay {
 }
 
 export const PI_USAGE_WINDOW_DAYS = 7;
+
+// ── AI 提供商（pi_ai_provider，D7）────────────────────────────
+/**
+ * 名录外第三方 provider。Workers AI 固定第 1 顺位，不进这张表；
+ * 表里只存 Cloudflare Secret **名**（`api_key_ref`），密钥值由
+ * `wrangler secret put` 独立管理，任何一层都不落明文。
+ */
+export type PiAiApiType = "openai-completions" | "anthropic-messages";
+
+export const PI_AI_API_TYPES = ["openai-completions", "anthropic-messages"] as const;
+
+export interface PiAiProvider {
+  id: string;
+  name: string;
+  baseUrl: string;
+  modelId: string;
+  apiType: PiAiApiType;
+  apiKeyRef: string;
+  priority: number;
+  enabled: boolean;
+  lastError: string | null;
+  lastErrorAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const PI_AI_PROVIDER_NAME_MAX = 100;
+export const PI_AI_PROVIDER_URL_MAX = 500;
+export const PI_AI_PROVIDER_MODEL_MAX = 200;
+export const PI_AI_PROVIDER_SECRET_MAX = 120;
+export const PI_AI_PROVIDER_PRIORITY_MAX = 9999;
+
+/**
+ * Secret 名的合法形状：Worker 的 env 变量名（大写字母/数字/下划线，不以数字开头）。
+ * 校验它同时挡住「把密钥直接填进 api_key_ref」这种最常见的手滑——真实密钥
+ * 带连字符/大小写混排/长度远超 120，不符合本正则。
+ */
+export const PI_AI_PROVIDER_SECRET_PATTERN = /^[A-Z][A-Z0-9_]{2,119}$/u;
+
+/** 内网 / 回环 / 元数据地址：SSRF 的入口，一律拒绝（D7 安全边界）。 */
+const PI_AI_BLOCKED_HOST_PATTERNS = [
+  /^localhost$/u,
+  /\.local$/u,
+  /^127\./u,
+  /^0\./u,
+  /^\[::1\]$/u,
+  /^::1$/u,
+  /^10\./u,
+  /^172\.(1[6-9]|2\d|3[01])\./u,
+  /^192\.168\./u,
+  /^169\.254\./u,
+] as const;
+
+/**
+ * `base_url` 安全校验：仅 https，且 hostname 不在内网/回环/链路本地范围内。
+ *
+ * 数据库里已有的行也要过这一关（`buildModels` 会再校验一次），因为行可能是
+ * 迁移或人工 SQL 写进来的，写入时的校验不能作为唯一防线。
+ */
+export function isSafePiProviderUrl(value: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== "https:") return false;
+  // 带凭据的 URL 会把密钥写进请求行与日志，直接拒。
+  if (url.username !== "" || url.password !== "") return false;
+  const host = url.hostname.toLowerCase();
+  return !PI_AI_BLOCKED_HOST_PATTERNS.some((pattern) => pattern.test(host));
+}
+
+const piAiProviderBaseFields = {
+  name: z.string().trim().min(1).max(PI_AI_PROVIDER_NAME_MAX),
+  baseUrl: z.string().trim().min(1).max(PI_AI_PROVIDER_URL_MAX),
+  modelId: z.string().trim().min(1).max(PI_AI_PROVIDER_MODEL_MAX),
+  apiType: z.enum(PI_AI_API_TYPES).optional(),
+  apiKeyRef: z.string().trim().regex(PI_AI_PROVIDER_SECRET_PATTERN),
+  priority: z.number().int().min(0).max(PI_AI_PROVIDER_PRIORITY_MAX).optional(),
+  enabled: z.boolean().optional(),
+};
+
+/**
+ * `strict()` 是「拒绝密钥明文字段」的落点：多传 `apiKey` / `secret` / `key`
+ * 这类字段直接校验失败，不会静默丢弃后继续写库。
+ */
+export const piAiProviderCreateSchema = z.object(piAiProviderBaseFields).strict();
+
+export const piAiProviderUpdateSchema = z.object(piAiProviderBaseFields).partial().strict();
+
+export const piAiProviderToggleSchema = z.object({enabled: z.boolean()}).strict();

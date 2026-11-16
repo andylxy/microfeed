@@ -7,20 +7,21 @@
  * DO 装配按真实 agents@0.33.0 / pi-durable@1.5.2 API（方案 §19）：
  * - Lifecycle.install(this) 包装 fetch/alarm/ws hooks，host = this；
  * - PiHarness 作为 LifecycleCapability 注册（lifecycle.use）；
- * - harness 工厂里 createModels() + setProvider(ai.provider)，0 工具 registry；
+ * - harness 工厂里 buildModels(Workers AI 第 1 顺位 + 该账号启用的第三方) + 0 工具 registry；
  * - RPC 绕过 fetch，须显式 await lifecycle.start()（ensureStarted）。
  *
- * T06 再补名录外第三方 provider 与 callWithFallback 错误分类循环。
+ * T06 起名录外第三方 provider 由 providers.ts 的 buildModels 汇总，失败切换
+ * 走 callWithFallback（agent_prompt 规则用）。
  */
 
 import {DurableObject} from "cloudflare:workers";
 import {Lifecycle, type LifecycleObject} from "agents/lifecycle";
 import {PiHarness, type PiModel, type PiReceipt} from "agents/harness/pi";
 import {createAI} from "agents/models/pi-ai";
-import {createModels} from "@earendil-works/pi-ai";
 import {createRegistry, Harness} from "@earendil-works/pi-durable";
 import {AppError} from "@/shared/errors";
 import {PI_ERRORS} from "./errors";
+import {buildModels} from "./providers";
 import {installPiTools} from "./tools";
 import type {PiDb} from "./types";
 import type {PiAgentState, PiEntry, PiPendingOperation} from "@/shared/Pi";
@@ -38,10 +39,9 @@ export class PiAssistant extends DurableObject<Env> implements LifecycleObject<E
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
 
-    // Workers AI 第 1 顺位（名录外第三方在 T06 追加 setProvider）。
+    // Workers AI 是默认模型（PI_MODEL_ID）。名录外第三方在每次 harness 打开时
+    // 由 buildModels 现查库装配——provider 配置随时可变，不能钉死在构造期。
     const ai = createAI({binding: env.AI});
-    const models = createModels();
-    models.setProvider(ai.provider);
 
     const id = env.PI_MODEL_ID;
     if (!id) throw new AppError(PI_ERRORS.aiNotConfigured, 500);
@@ -52,8 +52,11 @@ export class PiAssistant extends DurableObject<Env> implements LifecycleObject<E
       defaults: {model: this.model, maxTurns: 12},
       harness: async ({storage, context, onWake}) => {
         const registry = createRegistry();
+        const db = this.env.FEED_DB as unknown as PiDb;
         // 19 个工具在这里装配：ownerUserId 来自 claimOwner() 固化的闭包，不来自模型参数。
-        installPiTools(registry, this.env.FEED_DB as unknown as PiDb, this.ownerUserId);
+        installPiTools(registry, db, this.ownerUserId);
+        // D7：Workers AI 第 1 顺位 + 该账号启用的第三方，按 priority 顺序注册。
+        const models = await buildModels(db, this.env, this.ownerUserId);
         return Harness.open(storage, {models, registry, onWake}, context);
       },
     });

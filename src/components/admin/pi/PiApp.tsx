@@ -1,9 +1,9 @@
 /**
- * Pi 助手后台界面（ADR-0077）。T05 后为 8 个 tab：对话 / 记忆 / 笔记 / 任务 /
- * 提醒 / 审计日志 / 规则待确认 / 用量；AI 提供商 tab 在 T06 加入。
+ * Pi 助手后台界面（ADR-0077）。T06 后为 9 个 tab：对话 / 记忆 / 笔记 / 任务 /
+ * 提醒 / 审计日志 / 规则待确认 / AI 提供商 / 用量。
  *
  * 数据各自在子 tab 内取：会话列表在这里持有（左侧 nav 用它），
- * 记忆、笔记、任务、提醒、审计、待确认、用量完全自持，互不干扰。
+ * 记忆、笔记、任务、提醒、审计、待确认、提供商、用量完全自持，互不干扰。
  */
 
 import {useCallback, useEffect, useState} from "react";
@@ -19,11 +19,12 @@ import {PiChatTab} from "./PiChatTab";
 import {PiMemoryTab} from "./PiMemoryTab";
 import {PiNotesTab} from "./PiNotesTab";
 import {PiPendingActionsTab} from "./PiPendingActionsTab";
+import {PiProviderTab} from "./PiProviderTab";
 import {PiRuleTab} from "./PiRuleTab";
 import {PiTaskTab} from "./PiTaskTab";
 import {PiUsageTab} from "./PiUsageTab";
 
-type PiTab = "chat" | "memory" | "notes" | "tasks" | "rules" | "audit" | "pending" | "usage";
+type PiTab = "chat" | "memory" | "notes" | "tasks" | "rules" | "audit" | "pending" | "providers" | "usage";
 
 /** adminPath 由页面壳传入以保持组件签名统一；URL 一律走 ADMIN_URLS（含 adminPath 前缀）。 */
 interface PiAppProps {
@@ -61,6 +62,7 @@ export default function PiApp(props: PiAppProps) {
     {key: "rules", label: t("pi.ui.tabRules")},
     {key: "audit", label: t("pi.ui.tabAudit")},
     {key: "pending", label: t("pi.ui.tabPending")},
+    {key: "providers", label: t("pi.ui.tabProviders")},
     {key: "usage", label: t("pi.ui.tabUsage")},
   ];
 
@@ -111,6 +113,7 @@ export default function PiApp(props: PiAppProps) {
       {tab === "rules" ? <PiRuleTab /> : null}
       {tab === "audit" ? <PiAuditTab /> : null}
       {tab === "pending" ? <PiPendingActionsTab /> : null}
+      {tab === "providers" ? <PiProviderTab /> : null}
       {tab === "usage" ? <PiUsageTab /> : null}
     </AdminTreeNavLayout>
   );

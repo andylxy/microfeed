@@ -1,6 +1,7 @@
 import {runWebhookScheduledMaintenance} from "@/server/webhooks/events";
 import type {PiDb} from "@/server/pi/types";
 import {scanDueRules} from "@/server/pi/scheduling";
+import {createAgentPromptRunner} from "@/server/pi/providers";
 import {pruneRuleRuns} from "@/server/pi/store";
 import {pruneActionLogs} from "@/server/pi/action-log";
 import {expirePendingActions} from "@/server/pi/pending-actions";
@@ -104,7 +105,11 @@ async function runPiRuleMaintenance(
   scheduledTime: number,
 ): Promise<void> {
   const db = runtimeEnv.FEED_DB as unknown as PiDb;
-  await scanDueRules(db, new Date(scheduledTime), () => randomShortUUID());
+  // agent_prompt 规则在这里接上 AI（D7）：runner 按规则所属账号取启用的 provider，
+  // 失败按 isRetryable 切下一家；未接时这类规则会记 failed——T06 起不再发生。
+  await scanDueRules(
+    db, new Date(scheduledTime), () => randomShortUUID(), createAgentPromptRunner(db, runtimeEnv),
+  );
   if (isDailyMaintenanceDue(scheduledTime)) {
     await pruneRuleRuns(db);
     await pruneActionLogs(db);

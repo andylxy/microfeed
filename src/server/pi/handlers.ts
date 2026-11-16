@@ -13,6 +13,10 @@ import {
   PI_ACTION_SOURCES,
   PI_PENDING_ACTION_STATUSES,
   PI_USAGE_WINDOW_DAYS,
+  isSafePiProviderUrl,
+  piAiProviderCreateSchema,
+  piAiProviderToggleSchema,
+  piAiProviderUpdateSchema,
   piFactCorrectSchema,
   piFactCreateSchema,
   piFactReviewCreateSchema,
@@ -30,6 +34,7 @@ import {
 } from "@/shared/Pi";
 import type {
   PiActionLog,
+  PiAiProvider,
   PiDb,
   PiFact,
   PiFactReview,
@@ -44,17 +49,21 @@ import type {
 import {
   completeTask,
   correctFact,
+  createAiProvider,
   createFact,
   createFactReview,
   createNote,
   createPiSession,
   createRule,
   createTask,
+  deleteAiProvider,
+  getAiProvider,
   getFact,
   getNote,
   getPiSession,
   getRule,
   getTask,
+  listAiProviders,
   listFactReviews,
   listFacts,
   listNotes,
@@ -72,7 +81,9 @@ import {
   softDeletePiSession,
   softDeleteRule,
   softDeleteTask,
+  toggleAiProvider,
   touchPiSessionOperation,
+  updateAiProvider,
   updateFact,
   updateNote,
   updatePiSession,
@@ -81,6 +92,7 @@ import {
   listUsageDays,
   utcDay,
 } from "./store";
+import {readProviderSecret} from "./providers";
 import {listActionLogs, rollbackAction, type PiRollbackResult} from "./action-log";
 import {
   cancelPendingAction,
@@ -620,7 +632,7 @@ export async function runPiRuleHandler(
   if (!id) throw new AppError(PI_ERRORS.invalidInput, 400);
   const rule = await getRule(db, ownerUserId, id);
   if (!rule) throw new AppError(PI_ERRORS.notFound, 404);
-  return fireRule(db, rule, new Date(), randomShortUUID(), runner);
+  return fireRule(db, rule, ownerUserId, new Date(), randomShortUUID(), runner);
 }
 
 export async function listPiRuleRunsHandler(
@@ -754,4 +766,94 @@ function usageWindow(): string[] {
     days.push(utcDay(new Date(Date.now() - offset * 86_400_000)));
   }
   return days;
+}
+
+// ── AI 提供商（pi_ai_provider，D7）────────────────────────────
+
+/** 写端点统一过一遍：URL 非安全 https → 400；启用态缺 Secret → 500。 */
+function assertProviderUsable(env: unknown, provider: {baseUrl: string; apiKeyRef: string}, enabled: boolean): void {
+  if (!isSafePiProviderUrl(provider.baseUrl)) {
+    throw new AppError(PI_ERRORS.providerConfigInvalid, 400);
+  }
+  if (enabled && readProviderSecret(env, provider.apiKeyRef) === null) {
+    // 500 而非 400：请求本身合法，缺的是部署侧 Secret（运维配置问题）。
+    throw new AppError(PI_ERRORS.providerConfigInvalid, 500);
+  }
+}
+
+export async function listPiAiProvidersHandler(
+  db: PiDb,
+  ownerUserId: string,
+): Promise<{entries: PiAiProvider[]}> {
+  return {entries: await listAiProviders(db, ownerUserId)};
+}
+
+export async function createPiAiProviderHandler(
+  db: PiDb,
+  ownerUserId: string,
+  body: unknown,
+  env: unknown,
+): Promise<PiAiProvider> {
+  const parsed = piAiProviderCreateSchema.safeParse(body);
+  if (!parsed.success) throw new AppError(PI_ERRORS.providerConfigInvalid, 400);
+  const enabled = parsed.data.enabled ?? true;
+  assertProviderUsable(env, parsed.data, enabled);
+  return createAiProvider(db, ownerUserId, randomShortUUID(), {
+    ...parsed.data, enabled,
+  });
+}
+
+export async function updatePiAiProviderHandler(
+  db: PiDb,
+  ownerUserId: string,
+  id: string,
+  body: unknown,
+  env: unknown,
+): Promise<PiAiProvider> {
+  if (!id) throw new AppError(PI_ERRORS.invalidInput, 400);
+  const parsed = piAiProviderUpdateSchema.safeParse(body);
+  if (!parsed.success || Object.keys(parsed.data).length === 0) {
+    throw new AppError(PI_ERRORS.providerConfigInvalid, 400);
+  }
+  const current = await getAiProvider(db, ownerUserId, id);
+  if (!current) throw new AppError(PI_ERRORS.notFound, 404);
+  const next = {
+    baseUrl: parsed.data.baseUrl ?? current.baseUrl,
+    apiKeyRef: parsed.data.apiKeyRef ?? current.apiKeyRef,
+  };
+  assertProviderUsable(env, next, parsed.data.enabled ?? current.enabled);
+  const updated = await updateAiProvider(db, ownerUserId, id, parsed.data);
+  if (!updated) throw new AppError(PI_ERRORS.notFound, 404);
+  return updated;
+}
+
+export async function togglePiAiProviderHandler(
+  db: PiDb,
+  ownerUserId: string,
+  id: string,
+  body: unknown,
+  env: unknown,
+): Promise<PiAiProvider> {
+  if (!id) throw new AppError(PI_ERRORS.invalidInput, 400);
+  const parsed = piAiProviderToggleSchema.safeParse(body);
+  if (!parsed.success) throw new AppError(PI_ERRORS.invalidInput, 400);
+  const current = await getAiProvider(db, ownerUserId, id);
+  if (!current) throw new AppError(PI_ERRORS.notFound, 404);
+  // 停用不需要 Secret；启用前必须确认 Secret 已配，否则一开就全线失败。
+  assertProviderUsable(env, current, parsed.data.enabled);
+  await toggleAiProvider(db, ownerUserId, id, parsed.data.enabled);
+  const updated = await getAiProvider(db, ownerUserId, id);
+  if (!updated) throw new AppError(PI_ERRORS.notFound, 404);
+  return updated;
+}
+
+export async function deletePiAiProviderHandler(
+  db: PiDb,
+  ownerUserId: string,
+  id: string,
+): Promise<{deleted: true}> {
+  if (!id) throw new AppError(PI_ERRORS.invalidInput, 400);
+  const ok = await deleteAiProvider(db, ownerUserId, id);
+  if (!ok) throw new AppError(PI_ERRORS.notFound, 404);
+  return {deleted: true};
 }

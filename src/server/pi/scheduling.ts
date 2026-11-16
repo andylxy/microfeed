@@ -124,8 +124,8 @@ export function computeNextRun(
   return null;
 }
 
-/** agent_prompt 规则的 AI 调用入口；T06 接入 providers 后由调用方传入。 */
-export type PiAgentPromptRunner = (rule: PiRule) => Promise<string>;
+/** agent_prompt 规则的 AI 调用入口：runner 必须知道账号，才能取该账号启用的 provider。 */
+export type PiAgentPromptRunner = (rule: PiRule, ownerUserId: string) => Promise<string>;
 
 export interface PiFireResult {
   ruleId: string;
@@ -145,6 +145,7 @@ export interface PiFireResult {
 export async function fireRule(
   db: PiDb,
   rule: PiRule,
+  ownerUserId: string,
   now: Date,
   runId: string,
   runner?: PiAgentPromptRunner,
@@ -171,7 +172,7 @@ export async function fireRule(
       if (!runner) {
         throw new Error("agent prompt runner not wired (T06)");
       }
-      result = await runner(rule);
+      result = await runner(rule, ownerUserId);
     } else {
       result = rule.message;
     }
@@ -217,7 +218,7 @@ export async function scanDueRules(
       }
       continue;
     }
-    results.push(await fireRule(db, rule, now, newRunId(), runner));
+    results.push(await fireRule(db, rule, rule.ownerUserId, now, newRunId(), runner));
   }
   return results;
 }

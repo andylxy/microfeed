@@ -516,6 +516,11 @@ export const ADMIN_URLS = {
   ajaxPiActionCancel: (id: string) =>
     adminUrl(`ajax/pi/actions/${id}/cancel`, browserAdminPath()),
   ajaxPiUsage: () => adminUrl("ajax/pi/usage", browserAdminPath()),
+  ajaxPiProviders: () => adminUrl("ajax/pi/providers", browserAdminPath()),
+  ajaxPiProvider: (id: string) =>
+    adminUrl(`ajax/pi/providers/${id}`, browserAdminPath()),
+  ajaxPiProviderToggle: (id: string) =>
+    adminUrl(`ajax/pi/providers/${id}/toggle`, browserAdminPath()),
   // 独立「药材别名」模块（ADR-0064）：分组纯 UI 派生，无 groups/reassign 端点。
   ajaxYaoAlia: () => adminUrl("ajax/yao-alia", browserAdminPath()),
   ajaxYaoAliaItem: (id: string) =>

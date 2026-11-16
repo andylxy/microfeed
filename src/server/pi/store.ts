@@ -8,6 +8,7 @@
  */
 
 import type {
+  PiAiProvider,
   PiDb,
   PiDbPreparedStatement,
   PiFact,
@@ -20,7 +21,7 @@ import type {
   PiTask,
   PiUsageDay,
 } from "./types";
-import type {PiFactStatus, PiRuleKind} from "@/shared/Pi";
+import type {PiAiApiType, PiFactStatus, PiRuleKind} from "@/shared/Pi";
 import {
   PI_DO_NAME_PREFIX,
   PI_MEMORY_MAX_FACTS,
@@ -878,15 +879,21 @@ export async function softDeleteRule(
   return (result.meta?.changes ?? 0) > 0;
 }
 
+/** cron 扫描的到期规则：带 `ownerUserId`，agent_prompt 的 runner 才能按账号取 provider。 */
+export type PiDueRule = PiRule & {ownerUserId: string};
+
 /**
  * cron 扫描：跨账号取到期规则（管理员规则对所有账号生效，故不带 owner 过滤）。
  * d1scan:ignore 走 pi_rule_due (enabled, next_run_at) 区间索引，只扫已到期行。
  */
-export async function dueRules(db: PiDb, now: string, limit = 200): Promise<PiRule[]> {
+export async function dueRules(db: PiDb, now: string, limit = 200): Promise<PiDueRule[]> {
   const result = await db.prepare(
     "SELECT * FROM pi_rule WHERE enabled = 1 AND deleted_at IS NULL AND next_run_at IS NOT NULL AND next_run_at <= ? ORDER BY next_run_at ASC, id ASC LIMIT ?",
   ).bind(now, limit).all();
-  return (result.results ?? []).map(rowToRule);
+  return (result.results ?? []).map((row) => ({
+    ...rowToRule(row),
+    ownerUserId: asText(row.owner_user_id),
+  }));
 }
 
 /** 规则执行后推进游标：last_run_at/next_run_at/run_count 同一条 UPDATE。 */
@@ -1066,4 +1073,166 @@ export async function listUsageDays(
     "SELECT * FROM pi_usage_daily WHERE owner_user_id = ? AND day >= ? AND day <= ? ORDER BY day ASC",
   ).bind(ownerUserId, from, utcDay(at)).all();
   return (result.results ?? []).map(rowToUsage);
+}
+
+// ── AI 提供商（pi_ai_provider，D7）────────────────────────────
+
+function rowToProvider(row: Record<string, unknown>): PiAiProvider {
+  const apiType = asText(row.api_type);
+  return {
+    id: asText(row.id),
+    name: asText(row.name),
+    baseUrl: asText(row.base_url),
+    modelId: asText(row.model_id),
+    apiType: apiType === "anthropic-messages" ? "anthropic-messages" : "openai-completions",
+    apiKeyRef: asText(row.api_key_ref),
+    priority: Number(row.priority ?? 100),
+    enabled: Number(row.enabled ?? 0) === 1,
+    lastError: nullableText(row.last_error),
+    lastErrorAt: nullableText(row.last_error_at),
+    createdAt: asText(row.created_at),
+    updatedAt: asText(row.updated_at),
+  };
+}
+
+/**
+ * 列表按 `priority ASC, id ASC`——同 priority 用 id 稳定 tie-break，
+ * 否则两家同优先级 provider 的接管顺序会随查询计划变化（D7 顺序必须可复现）。
+ *
+ * d1scan:ignore 走 pi_ai_provider_owner (owner_user_id, enabled, priority, id) 左前缀。
+ */
+export async function listAiProviders(
+  db: PiDb,
+  ownerUserId: string,
+  options: {enabledOnly?: boolean} = {},
+): Promise<PiAiProvider[]> {
+  const clauses = ["owner_user_id = ?", "deleted_at IS NULL"];
+  if (options.enabledOnly) clauses.push("enabled = 1");
+  const result = await db.prepare(
+    `SELECT * FROM pi_ai_provider WHERE ${clauses.join(" AND ")} ORDER BY priority ASC, id ASC`,
+  ).bind(ownerUserId).all();
+  return (result.results ?? []).map(rowToProvider);
+}
+
+/** d1scan:ignore 主键点查，单行。 */
+export async function getAiProvider(
+  db: PiDb,
+  ownerUserId: string,
+  id: string,
+): Promise<PiAiProvider | null> {
+  const row = await db.prepare(
+    "SELECT * FROM pi_ai_provider WHERE owner_user_id = ? AND id = ? AND deleted_at IS NULL",
+  ).bind(ownerUserId, id).first();
+  return row ? rowToProvider(row) : null;
+}
+
+export interface PiAiProviderInput {
+  name: string;
+  baseUrl: string;
+  modelId: string;
+  apiType?: PiAiApiType;
+  apiKeyRef: string;
+  priority?: number;
+  enabled?: boolean;
+}
+
+export async function createAiProvider(
+  db: PiDb,
+  ownerUserId: string,
+  id: string,
+  input: PiAiProviderInput,
+): Promise<PiAiProvider> {
+  const now = nowIso();
+  const provider: PiAiProvider = {
+    id,
+    name: input.name,
+    baseUrl: input.baseUrl,
+    modelId: input.modelId,
+    apiType: input.apiType ?? "openai-completions",
+    apiKeyRef: input.apiKeyRef,
+    priority: input.priority ?? 100,
+    enabled: input.enabled ?? true,
+    lastError: null,
+    lastErrorAt: null,
+    createdAt: now,
+    updatedAt: now,
+  };
+  await db.prepare(
+    "INSERT INTO pi_ai_provider (id, owner_user_id, name, base_url, model_id, api_type, api_key_ref, priority, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  ).bind(
+    id, ownerUserId, provider.name, provider.baseUrl, provider.modelId,
+    provider.apiType, provider.apiKeyRef, provider.priority,
+    provider.enabled ? 1 : 0, now, now,
+  ).run();
+  return provider;
+}
+
+/** 合并式更新：未传字段保持原值（禁 spread 覆盖，避免把未传字段写成 undefined）。 */
+export async function updateAiProvider(
+  db: PiDb,
+  ownerUserId: string,
+  id: string,
+  patch: Partial<PiAiProviderInput>,
+): Promise<PiAiProvider | null> {
+  const current = await getAiProvider(db, ownerUserId, id);
+  if (!current) return null;
+  const name = patch.name ?? current.name;
+  const baseUrl = patch.baseUrl ?? current.baseUrl;
+  const modelId = patch.modelId ?? current.modelId;
+  const apiType = patch.apiType ?? current.apiType;
+  const apiKeyRef = patch.apiKeyRef ?? current.apiKeyRef;
+  const priority = patch.priority ?? current.priority;
+  const enabled = patch.enabled ?? current.enabled;
+  const now = nowIso();
+  await db.prepare(
+    "UPDATE pi_ai_provider SET name = ?, base_url = ?, model_id = ?, api_type = ?, api_key_ref = ?, priority = ?, enabled = ?, updated_at = ? WHERE owner_user_id = ? AND id = ?",
+  ).bind(
+    name, baseUrl, modelId, apiType, apiKeyRef, priority,
+    enabled ? 1 : 0, now, ownerUserId, id,
+  ).run();
+  return {
+    ...current, name, baseUrl, modelId, apiType, apiKeyRef, priority, enabled, updatedAt: now,
+  };
+}
+
+/** 只切启停；0 行命中 = 不存在或已删。 */
+export async function toggleAiProvider(
+  db: PiDb,
+  ownerUserId: string,
+  id: string,
+  enabled: boolean,
+): Promise<boolean> {
+  const result = await db.prepare(
+    "UPDATE pi_ai_provider SET enabled = ?, updated_at = ? WHERE owner_user_id = ? AND id = ? AND deleted_at IS NULL",
+  ).bind(enabled ? 1 : 0, nowIso(), ownerUserId, id).run();
+  return (result.meta?.changes ?? 0) > 0;
+}
+
+/** 软删行、保留 Secret：Secret 是部署侧资源，删行不能动它（D7 红线）。 */
+export async function deleteAiProvider(
+  db: PiDb,
+  ownerUserId: string,
+  id: string,
+): Promise<boolean> {
+  const now = nowIso();
+  const result = await db.prepare(
+    "UPDATE pi_ai_provider SET deleted_at = ?, enabled = 0, updated_at = ? WHERE owner_user_id = ? AND id = ? AND deleted_at IS NULL",
+  ).bind(now, now, ownerUserId, id).run();
+  return (result.meta?.changes ?? 0) > 0;
+}
+
+/**
+ * 记一次切换失败原因。由 `callWithFallback` 在独立 try/catch 里调用：
+ * 写失败只影响展示，不能把主流程从「切换下一家」变成「整轮失败」。
+ */
+export async function recordAiProviderError(
+  db: PiDb,
+  ownerUserId: string,
+  id: string,
+  message: string,
+): Promise<void> {
+  const now = nowIso();
+  await db.prepare(
+    "UPDATE pi_ai_provider SET last_error = ?, last_error_at = ?, updated_at = ? WHERE owner_user_id = ? AND id = ? AND deleted_at IS NULL",
+  ).bind(message.slice(0, 500), now, now, ownerUserId, id).run();
 }

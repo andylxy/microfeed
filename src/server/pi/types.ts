@@ -9,6 +9,7 @@
 import type {
   PiActionLog,
   PiAgentState,
+  PiAiProvider,
   PiBoard,
   PiEntry,
   PiFact,
@@ -27,6 +28,7 @@ import type {
 export type {
   PiActionLog,
   PiAgentState,
+  PiAiProvider,
   PiBoard,
   PiEntry,
   PiFact,
