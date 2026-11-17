@@ -3023,6 +3023,7 @@ export const en = {
       doNameConflict: "A session id collided twice. Please retry.",
       actionRollbackFailed: "The target changed since this action; rolling back would overwrite newer data.",
       pendingActionExpired: "This pending rule change has expired (14 days).",
+      reviewResolved: "This fact review was already resolved or no longer exists.",
       pendingActionVersion: "The rule changed after this proposal; confirm it again.",
       ruleConflict: "This rule already has a pending change, or a duplicate schedule was fired.",
       usageMissing: "No usage record for today.",

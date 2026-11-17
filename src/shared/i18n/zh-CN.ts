@@ -3000,6 +3000,7 @@ export const zhCN: TranslationKey = {
       doNameConflict: "会话 id 连续两次冲突，请重试。",
       actionRollbackFailed: "目标行已变更，回滚会覆盖更新的数据，已中止。",
       pendingActionExpired: "该规则变更提议已过期（14 天）。",
+      reviewResolved: "该评审已处理过，或已不存在。",
       pendingActionVersion: "规则在提议后被修改，请重新确认。",
       ruleConflict: "该规则已有待确认变更，或检测到重复调度。",
       usageMissing: "今日暂无用量记录。",

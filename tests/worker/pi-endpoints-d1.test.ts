@@ -143,7 +143,7 @@ describe("pi facts over the real D1", () => {
       .toEqual({resolved: true});
     await expectPiError(
       () => submitPiFactReviewHandler(db, OWNER, {reviewId: review.id, action: "keep_both"}),
-      PI_ERRORS.pendingActionExpired, 409,
+      PI_ERRORS.reviewResolved, 409,
     );
   });
 

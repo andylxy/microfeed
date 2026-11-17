@@ -434,9 +434,32 @@ export async function resolveFactReview(
   if (!current) return null;
   const review = rowToFactReview(current);
   const now = nowIso();
-  const resolveReview = db.prepare(
-    "UPDATE pi_fact_review SET resolved_at = ?, updated_at = ? WHERE owner_user_id = ? AND id = ? AND resolved_at IS NULL",
-  ).bind(now, now, ownerUserId, reviewId);
+  // merge 的拼串内容读在 batch 之外：按 §23.2「比对内联进认领语句」，把
+  // 「两行 content 未被并发改过」做成认领 UPDATE 的 EXISTS 条件——并发改动时
+  // 认领 0 行、整批不写、返回 null 让调用方重读重试；其余动作只依赖 status，
+  // 无此窗口。
+  let claimSql =
+    "UPDATE pi_fact_review SET resolved_at = ?, updated_at = ? WHERE owner_user_id = ? AND id = ? AND resolved_at IS NULL";
+  const claimBinds: unknown[] = [now, now, ownerUserId, reviewId];
+  let mergedSource: {fact: string; other: string} | null = null;
+  if (action === "merge") {
+    const factRow = await db.prepare(
+      "SELECT content FROM pi_fact WHERE owner_user_id = ? AND id = ? AND status = 'active' AND deleted_at IS NULL",
+    ).bind(ownerUserId, review.factId).first() as {content: unknown} | null;
+    const otherRow = await db.prepare(
+      "SELECT content FROM pi_fact WHERE owner_user_id = ? AND id = ? AND status = 'active' AND deleted_at IS NULL",
+    ).bind(ownerUserId, review.otherId).first() as {content: unknown} | null;
+    if (!factRow || !otherRow) return null;
+    mergedSource = {fact: asText(factRow.content), other: asText(otherRow.content)};
+    claimSql +=
+      " AND EXISTS (SELECT 1 FROM pi_fact WHERE owner_user_id = ? AND id = ? AND content IS ? AND status = 'active' AND deleted_at IS NULL)" +
+      " AND EXISTS (SELECT 1 FROM pi_fact WHERE owner_user_id = ? AND id = ? AND content IS ? AND status = 'active' AND deleted_at IS NULL)";
+    claimBinds.push(
+      ownerUserId, review.factId, mergedSource.fact,
+      ownerUserId, review.otherId, mergedSource.other,
+    );
+  }
+  const resolveReview = db.prepare(claimSql).bind(...claimBinds);
   const statements: PiDbPreparedStatement[] = [resolveReview];
 
   if (action === "replace") {
@@ -451,16 +474,9 @@ export async function resolveFactReview(
         "UPDATE pi_fact SET deleted_at = ?, updated_at = ? WHERE owner_user_id = ? AND id = ? AND status = 'active' AND deleted_at IS NULL",
       ).bind(now, now, ownerUserId, review.otherId),
     );
-  } else if (action === "merge") {
-    const factRow = await db.prepare(
-      "SELECT content FROM pi_fact WHERE owner_user_id = ? AND id = ? AND status = 'active' AND deleted_at IS NULL",
-    ).bind(ownerUserId, review.factId).first() as {content: unknown} | null;
-    const otherRow = await db.prepare(
-      "SELECT content FROM pi_fact WHERE owner_user_id = ? AND id = ? AND status = 'active' AND deleted_at IS NULL",
-    ).bind(ownerUserId, review.otherId).first() as {content: unknown} | null;
-    if (!factRow || !otherRow) return null;
+  } else if (action === "merge" && mergedSource) {
     // 拼串后截断到单条正文上限，避免合并结果越过 2000 校验面。
-    const merged = `${asText(factRow.content)}\n${asText(otherRow.content)}`
+    const merged = `${mergedSource.fact}\n${mergedSource.other}`
       .slice(0, PI_FACT_CONTENT_MAX);
     statements.push(
       db.prepare(

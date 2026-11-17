@@ -3,7 +3,7 @@ import type {APIRoute} from "astro";
 
 import {jsonResponse, serviceError} from "@/server/http";
 import type {PiDb} from "@/server/pi/types";
-import {getPiSession} from "@/server/pi/store";
+import {requireActivePiSession} from "@/server/pi/handlers";
 import {requireRbac} from "@/server/rbac/guard";
 import {PI_ERRORS} from "@/server/pi/errors";
 import {AppError} from "@/shared/errors";
@@ -19,14 +19,12 @@ export const GET: APIRoute = async ({locals, params, request}) => {
   const id = params.sessionId ?? "";
   const db = env.FEED_DB as unknown as PiDb;
   try {
-    const session = await getPiSession(db, owner, id);
-    if (!session) throw new AppError(PI_ERRORS.notFound, 404);
-    if (session.deleting) throw new AppError(PI_ERRORS.purgeNeedsDelete, 409);
+    const session = await requireActivePiSession(db, owner, id);
     const stub = env.PI_ASSISTANT.getByName(session.doName);
     const [state, entries] = await Promise.all([
       stub.readState(owner),
       // A7：视图窗口 50→100。PiSession.entries 的三参形式硬编码 cursor=undefined
-      // （读 .js 实证），向前翻页的 cursor 续传受 API 限制，见方案 §24.4 #10。
+      // （读 .js 实证），向前翻页的 cursor 续传受 API 限制，见方案 §24.4 #15。
       stub.readEntries(owner, 100),
     ]);
     // 快照 fail-open 守卫，两条判据任一命中即 409 transcriptMissing：

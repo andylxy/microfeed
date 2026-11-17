@@ -1,9 +1,9 @@
 /**
- * `errors.pi.*` 的 18 个键在双语里都能 resolve（方案 §12 / §10 收集盲区）。
+ * `errors.pi.*` 的 19 个键在双语里都能 resolve（方案 §12 / §10 收集盲区）。
  *
  * 为什么要单独一个文件：`scripts/check-i18n.ts:59-66` 的 `PATTERNS` 只认
  * `new AppError(<字符串字面量>)`，而本模块的范式是 `new AppError(PI_ERRORS.xxx, 400)`
- * ——首参是标识符。结果这 18 个键在门禁里**收集 0 处**，键写错了 `yarn i18n:check`
+ * ——首参是标识符。结果这 19 个键在门禁里**收集 0 处**，键写错了 `yarn i18n:check`
  * 也不会红，线上只会显示原始 key。这里显式枚举 `Object.values(PI_ERRORS)` 兜住。
  */
 
@@ -28,8 +28,8 @@ const en = translationResources.en.translation as unknown as NestedRecord;
 const zh = translationResources["zh-CN"].translation as unknown as NestedRecord;
 
 describe("errors.pi 键", () => {
-  it("PI_ERRORS 恰好 18 键（新增错误键要同步改这里与两份 i18n）", () => {
-    expect(Object.keys(PI_ERRORS)).toHaveLength(18);
+  it("PI_ERRORS 恰好 19 键（新增错误键要同步改这里与两份 i18n）", () => {
+    expect(Object.keys(PI_ERRORS)).toHaveLength(19);
   });
 
   it("每个键都以 errors.pi. 开头且无重复值", () => {
@@ -40,7 +40,7 @@ describe("errors.pi 键", () => {
     expect(new Set(values).size).toBe(values.length);
   });
 
-  it("18 键在 en 里都能取到非空字符串", () => {
+  it("19 键在 en 里都能取到非空字符串", () => {
     for (const key of Object.values(PI_ERRORS)) {
       const value = resolve(en, key);
       expect(typeof value, `en 缺 ${key}`).toBe("string");
@@ -48,7 +48,7 @@ describe("errors.pi 键", () => {
     }
   });
 
-  it("18 键在 zh-CN 里都能取到非空字符串", () => {
+  it("19 键在 zh-CN 里都能取到非空字符串", () => {
     for (const key of Object.values(PI_ERRORS)) {
       const value = resolve(zh, key);
       expect(typeof value, `zh-CN 缺 ${key}`).toBe("string");

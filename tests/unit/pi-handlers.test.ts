@@ -177,7 +177,7 @@ describe("ruleConflict（409）", () => {
     await submitPiFactReviewHandler(db, OWNER, {reviewId, action: "keep_both"});
     await expectPiError(
       () => submitPiFactReviewHandler(db, OWNER, {reviewId, action: "keep_both"}),
-      PI_ERRORS.pendingActionExpired, 409,
+      PI_ERRORS.reviewResolved, 409,
     );
   });
 });

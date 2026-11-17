@@ -150,6 +150,24 @@ export async function getPiSessionHandler(
   return session;
 }
 
+/**
+ * 端点层的会话守卫：不存在 404、在途物删 409。
+ *
+ * prompt / state / continue / model 四个 POST/GET 端点共用同一前置；
+ * 物删路径（purge）要走「已删行」本身，自己调 getPiSession，不经这里。
+ */
+export async function requireActivePiSession(
+  db: PiDb,
+  ownerUserId: string,
+  id: string,
+): Promise<PiSessionAdmin> {
+  if (!id) throw new AppError(PI_ERRORS.invalidInput, 400);
+  const session = await getPiSession(db, ownerUserId, id);
+  if (!session) throw new AppError(PI_ERRORS.notFound, 404);
+  if (session.deleting) throw new AppError(PI_ERRORS.purgeNeedsDelete, 409);
+  return session;
+}
+
 export async function updatePiSessionHandler(
   db: PiDb,
   ownerUserId: string,
@@ -339,7 +357,8 @@ export async function submitPiFactReviewHandler(
     const resolved = await resolveFactReview(
       db, ownerUserId, record.reviewId, parsedResolve.data.action,
     );
-    if (!resolved) throw new AppError(PI_ERRORS.pendingActionExpired, 409);
+    // null = 评审不存在或已被并发处理；不是规则特例的 TTL 过期，用独立键区分。
+    if (!resolved) throw new AppError(PI_ERRORS.reviewResolved, 409);
     return {resolved: true};
   }
   const parsed = piFactReviewCreateSchema.safeParse(body);
