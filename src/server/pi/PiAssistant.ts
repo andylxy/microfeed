@@ -174,14 +174,28 @@ export class PiAssistant extends DurableObject<Env> implements LifecycleObject<E
     this.claimOwner(ownerUserId);
     await this.ensureStarted();
     const page = await this.harness.session().entries({}, limit);
-    return page.items.map((entry) => ({
-      id: String((entry as {id?: unknown}).id ?? ""),
-      role: this.mapRole((entry as {role?: unknown}).role),
-      text: this.entryText(entry),
-      createdAt: typeof (entry as unknown as {createdAt?: unknown}).createdAt === "string"
-        ? (entry as unknown as {createdAt: string}).createdAt
-        : null,
-    }));
+    return page.items.map((entry) => {
+      const message = this.entryMessage(entry);
+      return {
+        id: String((entry as {id?: unknown}).id ?? ""),
+        role: this.mapRole(message?.role),
+        text: this.messageText(message?.content),
+        createdAt: this.messageCreatedAt(message?.timestamp),
+      };
+    });
+  }
+
+  /**
+   * pi-durable 的 `EntryRecord` 用 `kind`（UserEntry/AssistantEntry/SystemEntry/…）
+   * 作判别符，消息本体在 `model: Message[]`（各 kind 都是单元素数组）。角色、文本、
+   * 时间都从首条 message 取，而不是 EntryRecord 顶层——顶层没有 role/text 字段。
+   */
+  private entryMessage(entry: unknown): {role?: unknown; content?: unknown; timestamp?: unknown} | null {
+    const model = (entry as {model?: unknown}).model;
+    if (!Array.isArray(model) || model.length === 0) return null;
+    const first = model[0];
+    if (typeof first !== "object" || first === null) return null;
+    return first as {role?: unknown; content?: unknown; timestamp?: unknown};
   }
 
   private mapRole(role: unknown): PiEntry["role"] {
@@ -191,8 +205,8 @@ export class PiAssistant extends DurableObject<Env> implements LifecycleObject<E
     return "system";
   }
 
-  private entryText(entry: unknown): string {
-    const content = (entry as {message?: {content?: unknown}}).message?.content;
+  /** message.content → 纯文本：字符串直接用；分块数组只拼 text 块（丢 thinking/tool-call）。 */
+  private messageText(content: unknown): string {
     if (typeof content === "string") return content;
     if (Array.isArray(content)) {
       return content
@@ -201,6 +215,12 @@ export class PiAssistant extends DurableObject<Env> implements LifecycleObject<E
         .join("");
     }
     return "";
+  }
+
+  /** message.timestamp（epoch 毫秒）→ ISO 字符串；非有限数值返回 null（前端按无时间处理）。 */
+  private messageCreatedAt(timestamp: unknown): string | null {
+    if (typeof timestamp !== "number" || !Number.isFinite(timestamp)) return null;
+    return new Date(timestamp).toISOString();
   }
 
   /** 销毁存储：先 abort 会话，再用 Cloudflare DO 原生 deleteAll。 */

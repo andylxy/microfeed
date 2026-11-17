@@ -597,6 +597,13 @@ export function requiredSecrets(config: MicrofeedConfig): string[] {
     // 在线上不存在，安全性不再依赖人工约定。
     "QQ_APP_ID",
     "QQ_APP_SECRET",
+    // Pi 第三方 provider 密钥（Pi AI 模块）：以 secret 声明（绑定到 env.PI_SENSENOVA_API_KEY），
+    // 生产真实值来自 Workers 远程 secret，本地来自实例 `.dev.vars`。
+    // 必须在这里（或模板 `vars`）登记——wrangler 只把 `vars` / `secrets.required`
+    // 登过名的 `.dev.vars` 键注入 `env`，未登记的键会被过滤掉，`env` 恒为 undefined，
+    // `buildModels` 会对启用的 provider 一路 fail-closed 报 `providerConfigInvalid`。
+    // 密钥只按名读 `env[api_key_ref]`，明文不落库、不进 git。
+    "PI_SENSENOVA_API_KEY",
   ];
 }
 

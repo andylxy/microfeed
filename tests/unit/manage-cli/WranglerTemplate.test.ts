@@ -130,6 +130,7 @@ describe("Wrangler configuration template", () => {
       "RESEND_API_KEY",
       "QQ_APP_ID",
       "QQ_APP_SECRET",
+      "PI_SENSENOVA_API_KEY",
     ]);
     // 模拟旁路开关刻意不登记：生产不声明即 undefined，线上开不出旁路。
     expect(requiredSecrets(config)).not.toContain("QQ_OAUTH_DEV_MOCK");
@@ -147,6 +148,7 @@ describe("Wrangler configuration template", () => {
       "RESEND_API_KEY",
       "QQ_APP_ID",
       "QQ_APP_SECRET",
+      "PI_SENSENOVA_API_KEY",
     ]);
   });
 
