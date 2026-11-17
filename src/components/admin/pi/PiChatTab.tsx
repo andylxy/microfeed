@@ -33,6 +33,7 @@ export function PiChatTab({sessions, currentId, onSelect, onRefreshSessions}: Pr
   const [entries, setEntries] = useState<PiEntry[]>([]);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
+  const [state, setState] = useState<PiAgentState | null>(null);
   const timer = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const loadState = useCallback(async (id: string) => {
@@ -48,6 +49,7 @@ export function PiChatTab({sessions, currentId, onSelect, onRefreshSessions}: Pr
       }
       const data = (await res.json()) as StateResponse;
       setEntries(data.entries ?? []);
+      setState(data.state ?? null);
       return !data.state?.busy && (data.state?.pending?.length ?? 0) === 0;
     } catch {
       return true;
@@ -59,6 +61,7 @@ export function PiChatTab({sessions, currentId, onSelect, onRefreshSessions}: Pr
     timer.current = null;
     if (!currentId) {
       setEntries([]);
+      setState(null);
       return;
     }
     void loadState(currentId);
@@ -114,6 +117,39 @@ export function PiChatTab({sessions, currentId, onSelect, onRefreshSessions}: Pr
     }
   }, [busy, currentId, loadState, t, text]);
 
+  /** turn_limit 后的「继续」：无新输入，重跑现有 transcript（方案 §13）。 */
+  const continueRun = useCallback(async () => {
+    if (!currentId || busy) return;
+    setBusy(true);
+    try {
+      const res = await fetch(ADMIN_URLS.ajaxPiContinue(currentId), {method: "POST"});
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      void loadState(currentId);
+    } catch {
+      showToast(t("common.networkError"), "error");
+    } finally {
+      setBusy(false);
+    }
+  }, [busy, currentId, loadState, t]);
+
+  /** 把部署当前的默认模型应用到会话（方案 §17-A1，D1 侧同步在 DO 内完成）。 */
+  const applyModel = useCallback(async () => {
+    if (!currentId || busy) return;
+    setBusy(true);
+    try {
+      const res = await fetch(ADMIN_URLS.ajaxPiModel(currentId), {method: "POST"});
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      showToast(t("pi.ui.modelApplied"), "success");
+      onRefreshSessions();
+    } catch {
+      showToast(t("common.networkError"), "error");
+    } finally {
+      setBusy(false);
+    }
+  }, [busy, currentId, onRefreshSessions, t]);
+
+  const turnLimitHit = state?.live?.runFailure?.reason === "turn_limit";
+
   return (
     <div className="flex flex-col gap-4">
       <div className="flex items-center justify-between gap-2">
@@ -121,10 +157,25 @@ export function PiChatTab({sessions, currentId, onSelect, onRefreshSessions}: Pr
           {sessions.find((session) => session.id === currentId)?.title ||
             t("pi.ui.sessionUntitled")}
         </span>
-        <Button type="button" onClick={() => void createSession()}>
-          {t("pi.ui.newSession")}
-        </Button>
+        <div className="flex gap-2">
+          {currentId ? (
+            <Button type="button" variant="outline" onClick={() => void applyModel()} disabled={busy}>
+              {t("pi.ui.applyModel")}
+            </Button>
+          ) : null}
+          <Button type="button" onClick={() => void createSession()}>
+            {t("pi.ui.newSession")}
+          </Button>
+        </div>
       </div>
+      {turnLimitHit ? (
+        <div className="flex items-center gap-2 rounded-md border bg-muted p-2 text-sm">
+          <span className="text-muted-foreground">{t("pi.ui.turnLimitHint")}</span>
+          <Button type="button" variant="outline" onClick={() => void continueRun()} disabled={busy}>
+            {t("pi.ui.continueRun")}
+          </Button>
+        </div>
+      ) : null}
       <div className="flex flex-col gap-2 rounded-[14px] border bg-card p-5 shadow-xs">
         {entries.length === 0 ? (
           <p className="text-muted-foreground">{t("pi.ui.emptyConversation")}</p>

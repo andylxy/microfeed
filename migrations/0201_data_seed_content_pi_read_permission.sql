@@ -2,8 +2,8 @@
 --
 -- 新增权限码 `content:pi:read`（`yarn rbac:gen` 生成，说明见 docs/zh/14-authorization-data-model.md）。
 --
--- 为什么用 data 而不是 seed：seed 类是建表后的初始数据，由 00xx 系列承担；
--- 0108 之后新增的码一律走 data，与 0142 / 0154 的既有做法一致。
+-- seed 类是建表后的初始数据，由 00xx 系列承担；0108 之后新增的码一律走 data，
+-- 与 0142 / 0154 的既有做法一致。
 --
 -- 本码守卫后台页面 `pi`，但页面节点的 code 与路由没有可靠映射（原因见
 -- 脚本里 renderMigration 的注释），所以本迁移不写节点行。要让它出现在权限树时，

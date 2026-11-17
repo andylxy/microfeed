@@ -26,13 +26,8 @@ import {PiUsageTab} from "./PiUsageTab";
 
 type PiTab = "chat" | "memory" | "notes" | "tasks" | "rules" | "audit" | "pending" | "providers" | "usage";
 
-/** adminPath 由页面壳传入以保持组件签名统一；URL 一律走 ADMIN_URLS（含 adminPath 前缀）。 */
-interface PiAppProps {
-  adminPath: string;
-}
-
-export default function PiApp(props: PiAppProps) {
-  void props.adminPath;
+/** URL 一律走 ADMIN_URLS（内含 adminPath 前缀），本组件不接收 props；fallback 由 astro-island 的 slot 承担。 */
+export default function PiApp() {
   const {t} = useTranslation();
   const [tab, setTab] = useState<PiTab>("chat");
   const [sessions, setSessions] = useState<PiSessionAdmin[]>([]);

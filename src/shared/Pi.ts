@@ -188,6 +188,9 @@ export const piPromptSchema = z.object({
 
 // ── 记忆/笔记 schema ──────────────────────────────────────────
 export const PI_FACT_CONTENT_MAX = 2000;
+/** create 上限（方案 §6：`piNoteCreateSchema` content 0–50,000）。 */
+export const PI_NOTE_CREATE_CONTENT_MAX = 50_000;
+/** patch 追加上限（方案 §6：`piNotePatchSchema` content 只追加且 ≤100,000）。 */
 export const PI_NOTE_CONTENT_MAX = 100_000;
 
 export const PI_FACT_STATUSES = ["active", "historical", "uncertain"] as const;
@@ -203,6 +206,8 @@ export const piFactCreateSchema = z.object({
   category: z.string().trim().max(64).optional(),
   source: z.string().trim().max(64).optional(),
   status: z.enum(PI_FACT_STATUSES).optional(),
+  // 生效起点；缺省由 store 取写入时刻（与旧行为一致）。
+  validFrom: z.string().trim().max(32).optional(),
 });
 
 export const piFactUpdateSchema = z.object({
@@ -227,20 +232,31 @@ export const piFactReviewCreateSchema = z.object({
   reason: z.string().trim().max(500).optional(),
 });
 
-export const piFactReviewResolveSchema = z.object({
-  resolution: z.enum(["supersede", "dismiss"]),
+/**
+ * 评审处理四动作（方案 §6 / §11）：
+ * - `replace`：fact 转 historical 并指向 other（other 取代 fact）；
+ * - `discard`：other 软删，fact 保持 active；
+ * - `merge`：other 正文并入 fact，other 转 historical 指回 fact；
+ * - `keep_both`：只关闭评审，两侧都保持 active。
+ */
+export const PI_FACT_REVIEW_ACTIONS = ["replace", "discard", "merge", "keep_both"] as const;
+
+export type PiFactReviewAction = (typeof PI_FACT_REVIEW_ACTIONS)[number];
+
+export const piReviewResolveSchema = z.object({
+  action: z.enum(PI_FACT_REVIEW_ACTIONS),
 });
 
 export const piNoteCreateSchema = z.object({
-  title: z.string().trim().max(200).optional(),
-  content: z.string().max(PI_NOTE_CONTENT_MAX).optional(),
+  title: z.string().trim().min(1).max(200),
+  content: z.string().max(PI_NOTE_CREATE_CONTENT_MAX),
   projectKey: z.string().trim().max(64).optional(),
 });
 
-/** 只改名 / 追加正文（`append` 拼到现有 content 之后），不做整段覆盖。 */
+/** 只改名 / 追加正文（方案 §6：`content` 为追加语义，库内条件判长 >100,000 拒）。 */
 export const piNoteUpdateSchema = z.object({
   title: z.string().trim().min(1).max(200).optional(),
-  append: z.string().min(1).max(PI_NOTE_CONTENT_MAX).optional(),
+  content: z.string().min(1).max(PI_NOTE_CONTENT_MAX).optional(),
   updateNote: z.string().trim().max(500).optional(),
   projectKey: z.string().trim().max(64).optional(),
 });
@@ -414,32 +430,51 @@ export interface PiAiProvider {
 export const PI_AI_PROVIDER_NAME_MAX = 100;
 export const PI_AI_PROVIDER_URL_MAX = 500;
 export const PI_AI_PROVIDER_MODEL_MAX = 200;
-export const PI_AI_PROVIDER_SECRET_MAX = 120;
-export const PI_AI_PROVIDER_PRIORITY_MAX = 9999;
+export const PI_AI_PROVIDER_PRIORITY_MIN = 1;
+export const PI_AI_PROVIDER_PRIORITY_MAX = 999;
 
 /**
- * Secret 名的合法形状：Worker 的 env 变量名（大写字母/数字/下划线，不以数字开头）。
- * 校验它同时挡住「把密钥直接填进 api_key_ref」这种最常见的手滑——真实密钥
- * 带连字符/大小写混排/长度远超 120，不符合本正则。
+ * Secret 名的合法形状：Cloudflare 只要求「字母数字下划线」，大小写都收，
+ * 上限 100 字符（写进下面的量词里）。本正则同时挡住「把密钥直接填进
+ * api_key_ref」这种手滑——真实密钥普遍带连字符（`sk-proj-…`）或点号。
  */
-export const PI_AI_PROVIDER_SECRET_PATTERN = /^[A-Z][A-Z0-9_]{2,119}$/u;
+export const PI_AI_PROVIDER_SECRET_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,99}$/u;
 
-/** 内网 / 回环 / 元数据地址：SSRF 的入口，一律拒绝（D7 安全边界）。 */
-const PI_AI_BLOCKED_HOST_PATTERNS = [
-  /^localhost$/u,
-  /\.local$/u,
+/**
+ * SSRF 判据一：IPv4 字面量落在私网/回环/链路本地/CGNAT 段。
+ *
+ * WHATWG URL 已把 `2130706433`、`0x7f000001`、`0177.0.0.1` 这些写法归一成
+ * 点分四段（实测三种都变成 `127.0.0.1`），所以这里只按归一等价比对即可。
+ */
+const PI_AI_BLOCKED_IPV4 = [
   /^127\./u,
-  /^0\./u,
-  /^\[::1\]$/u,
-  /^::1$/u,
   /^10\./u,
   /^172\.(1[6-9]|2\d|3[01])\./u,
   /^192\.168\./u,
   /^169\.254\./u,
+  /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./u,
+  /^0\./u,
+] as const;
+
+/**
+ * SSRF 判据二：IPv6 字面量落在回环、ULA（fc00::/7）、链路本地（fe80::/10）
+ * 或 IPv4-mapped 前缀。URL 解析器会把 IPv6 压成最短形式（`[fd00:0:…:1]`
+ * 变 `[fd00::1]`），故按压缩后的前缀匹配。
+ */
+const PI_AI_BLOCKED_IPV6 = /^(?:::1$|f[cd][0-9a-f]{2}:|fe[89ab][0-9a-f]:|::ffff:)/u;
+
+/** SSRF 判据三：内网专有名（尾点在下面统一剥掉再比对）。 */
+const PI_AI_BLOCKED_HOSTNAME = [
+  /^localhost$/u,
+  /(?:^|\.)local$/u,
+  /(?:^|\.)internal$/u,
 ] as const;
 
 /**
  * `base_url` 安全校验：仅 https，且 hostname 不在内网/回环/链路本地范围内。
+ *
+ * 尾点在这里统一剥掉：`localhost.` 是 `localhost` 的根区全限定写法，DNS 解析
+ * 结果完全相同，不剥就能绕过下面全部正则。
  *
  * 数据库里已有的行也要过这一关（`buildModels` 会再校验一次），因为行可能是
  * 迁移或人工 SQL 写进来的，写入时的校验不能作为唯一防线。
@@ -455,16 +490,22 @@ export function isSafePiProviderUrl(value: string): boolean {
   // 带凭据的 URL 会把密钥写进请求行与日志，直接拒。
   if (url.username !== "" || url.password !== "") return false;
   const host = url.hostname.toLowerCase();
-  return !PI_AI_BLOCKED_HOST_PATTERNS.some((pattern) => pattern.test(host));
+  if (host.startsWith("[")) return !PI_AI_BLOCKED_IPV6.test(host.slice(1, -1));
+  const name = host.replace(/\.+$/u, "");
+  if (PI_AI_BLOCKED_IPV4.some((pattern) => pattern.test(name))) return false;
+  return !PI_AI_BLOCKED_HOSTNAME.some((pattern) => pattern.test(name));
 }
 
 const piAiProviderBaseFields = {
   name: z.string().trim().min(1).max(PI_AI_PROVIDER_NAME_MAX),
-  baseUrl: z.string().trim().min(1).max(PI_AI_PROVIDER_URL_MAX),
+  // 解析期就拦非 https 与内网 host；写入路径不必再判一次同样的规则。
+  baseUrl: z.string().trim().min(1).max(PI_AI_PROVIDER_URL_MAX)
+    .refine(isSafePiProviderUrl, {message: "base_url must be a public https endpoint"}),
   modelId: z.string().trim().min(1).max(PI_AI_PROVIDER_MODEL_MAX),
   apiType: z.enum(PI_AI_API_TYPES).optional(),
   apiKeyRef: z.string().trim().regex(PI_AI_PROVIDER_SECRET_PATTERN),
-  priority: z.number().int().min(0).max(PI_AI_PROVIDER_PRIORITY_MAX).optional(),
+  priority: z.number().int().min(PI_AI_PROVIDER_PRIORITY_MIN)
+    .max(PI_AI_PROVIDER_PRIORITY_MAX).optional(),
   enabled: z.boolean().optional(),
 };
 

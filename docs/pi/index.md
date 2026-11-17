@@ -60,13 +60,16 @@ Cloudflare Secret，换站后解不开，所以只带走配置会得到一堆连
 | 单轮上限 | `maxTurns=12` 触发 `unanswered` + `reason: turn_limit`；提示词上限 `PI_PROMPT_MAX_LENGTH=8000` |
 | 长任务 | 单次 alarm 15 分钟，每 10 分钟换 alarm；单模型流超过 15 分钟被截断 |
 
-额度耗尽时若配了名录外提供商，会自动切下一家；没配则返回 `allProvidersFailed` 502，
+额度耗尽时的行为取决于调用方：定时规则的 `agent_prompt` 走 `callWithFallback`，会按优先级切到
+下一家；对话主链路只把启用的提供商注册进 `PiHarness` 的 model registry，**是否跨 model 自动重试
+取决于 PiHarness 自身**，未实测（见「未验证项」）。全失败返回 `allProvidersFailed` 502，
 记忆 / 笔记 / 任务 / 提醒的 CRUD 不受影响。
 
 ## 名录外 AI 提供商（D7）
 
 第 1 顺位固定是 Workers AI（`env.AI` 绑定）。第三方按 `priority ASC, id ASC` 依次接管。
-这不是「换模型」而是「换调用层」——原方案「不另造调用层」「不写 try/catch 兜底」两条红线已被 ADR-0077 正式推翻。
+D7 新增的是一层 provider 装配（`createProvider` + 自建 registry），调用层本身仍是 PiHarness；
+原方案「不另造调用层」「不写 try/catch 兜底」两条红线已被 ADR-0077 正式推翻。
 
 ### 失败切换规则
 
@@ -75,22 +78,27 @@ Cloudflare Secret，换站后解不开，所以只带走配置会得到一堆连
 | 429 / 500 / 502 / 503 / 504 | 切下一家 |
 | 超时、网络错误（无 status） | 切下一家 |
 | 400 / 401 / 403 及其它 4xx | **立即抛**，不切 |
-| 无 status 的未知错误 | 保守不切（可能已在别处扣费） |
+| 其它 5xx（501 等）与无 status 的未知错误 | 保守不切（可能已在别处扣费） |
 | 全部失败 | 502 `errors.pi.allProvidersFailed`，`reason` 聚合每家的失败信息 |
 
-循环上限 = 启用中的提供商数量，不会无限重试。
+循环上限 = 启用中的提供商数量，不会无限重试。切换仅限 `PI_PROVIDER_RETRYABLE_STATUS`
+那张表加超时/网络错误，表外的 5xx 一律不切。
 
 ### 密钥配置流程
 
 `api_key_ref` 只存 Cloudflare Secret 的**名字**，明文密钥不入 D1、日志、i18n、审计（全仓 0 处）。
 
-1. 在 Cloudflare 侧建 Secret，例如 `wrangler secret put PI_KEY_DEEPSEEK`（名字须匹配 `/^[A-Z][A-Z0-9_]{2,119}$/`）。
-2. 后台「Pi 助手 → AI 提供商」新建一行：填名称、`base_url`（**仅 https**）、模型 id、接口类型（OpenAI Completions / Anthropic Messages）、优先级，`api_key_ref` 填第 1 步的 Secret 名。
+1. 在 Cloudflare 侧建 Secret，例如 `wrangler secret put PI_KEY_DEEPSEEK`（名字须匹配 `/^[A-Za-z_][A-Za-z0-9_]{0,99}$/`，即字母数字下划线、1–100 字符）。
+2. 后台「Pi 助手 → AI 提供商」新建一行：填名称、`base_url`（**仅 https**）、模型 id、接口类型（OpenAI Completions / Anthropic Messages）、优先级（1–999），`api_key_ref` 填第 1 步的 Secret 名。
 3. 启用该行。启用时若 Secret 不存在，接口返回 500 `errors.pi.providerConfigInvalid`（请求本身合法，缺的是部署侧配置）。
-4. 对话时按优先级尝试；失败原因写入该行的 `last_error`，可在同一页面查看。
+4. `agent_prompt` 定时规则触发时按优先级尝试；失败原因写入该行的 `last_error`，可在同一页面查看。
+5. 停用不校验 Secret 与 URL——Secret 被删掉、URL 被改坏的旧行也必须停得掉。
 
-`base_url` 有 SSRF 防线：必须是 `https`、不带用户名密码，且拒绝 `localhost`、`*.local`、`127.*`、`0.*`、`[::1]`、
-`10.*`、`172.16.*`–`172.31.*`、`192.168.*`、`169.254.*` 共 10 类内网 / 回环 / 链路本地主机名。
+`base_url` 有 SSRF 防线：必须是 `https`、不带用户名密码；hostname 去尾点后拒绝
+`localhost`、`*.local`、`*.internal`、`127.*`、`0.*`、`10.*`、`172.16–31.*`、`192.168.*`、
+`169.254.*`、`100.64–127.*`（CGNAT）；IPv6 字面量拒绝回环 `::1`、ULA `fc00::/7`、
+链路本地 `fe80::/10` 与 IPv4-mapped 前缀。`2130706433`、`0x7f000001`、`0177.0.0.1` 这类
+非规范 IPv4 写法由 URL 解析器先归一成 `127.0.0.1`，因此同一套正则即可覆盖。
 
 ### PiHarness 兼容性（未验证项）
 
@@ -133,7 +141,9 @@ Cloudflare Secret，换站后解不开，所以只带走配置会得到一堆连
 以下需要部署后或 `wrangler dev --remote` 才能确认，本模块不宣称已实测：
 
 1. 真实模型调用（本地 miniflare 无 `env.AI`）。
-2. PiHarness 是否接受自建 provider model（见上文，缺数据项）。
+2. PiHarness 是否接受自建 provider model（见上文，缺数据项）。这条同时决定**对话主链路能否在
+   429 时自动切到第三方**：`callWithFallback` 目前只接在 cron 的 `agent_prompt` 规则上，
+   对话侧仅把启用的 provider 注册进 registry，跨 model 重试取决于 PiHarness 自身。
 3. 名录外提供商的真实连通性（需要配好 Secret 与网络可达的 URL）。
 4. 19 个工具的 schema 精确 token 数、以及误写率 p 的实际取值。
 5. Pi 1.5 的 1 秒流式丢失窗口、30 秒后台任务心跳、15 分钟 alarm 上限的实际表现。

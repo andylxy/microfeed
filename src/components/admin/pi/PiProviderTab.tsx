@@ -82,13 +82,15 @@ export function PiProviderTab() {
 
   const submit = useCallback(async () => {
     setBusy(true);
+    // 优先级留空就不传，交给服务端默认值；传 `Number("")` 会变成 0 而被下界拒掉。
+    const priority = form.priority.trim();
     const payload = {
       name: form.name.trim(),
       baseUrl: form.baseUrl.trim(),
       modelId: form.modelId.trim(),
       apiType: form.apiType,
       apiKeyRef: form.apiKeyRef.trim(),
-      priority: Number(form.priority),
+      ...(priority === "" ? {} : {priority: Number(priority)}),
     };
     try {
       const res = form.id === ""

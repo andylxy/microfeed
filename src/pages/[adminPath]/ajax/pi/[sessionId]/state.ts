@@ -20,14 +20,14 @@ export const GET: APIRoute = async ({locals, params, request}) => {
   const db = env.FEED_DB as unknown as PiDb;
   try {
     const session = await getPiSession(db, owner, id);
-    if (!session) return jsonResponse({error: "not found"}, {status: 404});
-    if (session.deleting) {
-      return jsonResponse({error: "purge in progress"}, {status: 409});
-    }
+    if (!session) throw new AppError(PI_ERRORS.notFound, 404);
+    if (session.deleting) throw new AppError(PI_ERRORS.purgeNeedsDelete, 409);
     const stub = env.PI_ASSISTANT.getByName(session.doName);
     const [state, entries] = await Promise.all([
       stub.readState(owner),
-      stub.readEntries(owner, 50),
+      // A7：视图窗口 50→100。PiSession.entries 的三参形式硬编码 cursor=undefined
+      // （读 .js 实证），向前翻页的 cursor 续传受 API 限制，见方案 §24.4 #10。
+      stub.readEntries(owner, 100),
     ]);
     // 快照 fail-open 守卫，两条判据任一命中即 409 transcriptMissing：
     // ① 有提交回执但 transcript 0 条；② DO meta 的 epoch 与 D1 不一致（DO 被重建/回滚到旧快照）。

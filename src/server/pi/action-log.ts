@@ -31,17 +31,22 @@ import {PI_ERRORS} from "./errors";
 /**
  * 允许被审计与回滚的目标表 → 参与快照比对的列。
  *
- * 只收 5 个自动写工具会写的 4 张表。`before_json`/`after_json` 是「列子集」而非整行：
+ * 只收 5 个自动写工具会写的 4 张表。`before_json`/`after_json` 只含下列清单的列子集：
  * `updated_at` 不含在内（每次写都会变，含进去会让回滚永远对不上）。
  */
+/**
+ * `pi_rule` 参与快照比对与守卫查询的列清单（pending-actions 的 `readRuleRow` 复用同一份）。
+ */
+export const PI_RULE_SNAPSHOT_COLUMNS = [
+  "name", "kind", "message", "schedule_spec", "timezone", "enabled", "next_run_at", "deleted_at",
+] as const;
+
 const TARGET_SNAPSHOT_COLUMNS: Record<string, readonly string[]> = {
   pi_fact: ["content", "category", "source", "status", "superseded_by", "valid_from", "valid_until"],
   pi_note: ["title", "content", "project_key", "update_note"],
   pi_task: ["title", "description", "status", "priority", "due_at", "project_key", "completed_at"],
   // pi_rule 含 `deleted_at`：软删也要能回滚（少了它，回滚只会还原字段、规则仍是删除态）。
-  pi_rule: [
-    "name", "kind", "message", "schedule_spec", "timezone", "enabled", "next_run_at", "deleted_at",
-  ],
+  pi_rule: PI_RULE_SNAPSHOT_COLUMNS,
 };
 
 const TARGET_TABLES = Object.keys(TARGET_SNAPSHOT_COLUMNS);

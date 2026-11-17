@@ -13,13 +13,12 @@
  */
 
 import type {PiDb, PiFact} from "./types";
-import type {PiFactStatus} from "@/shared/Pi";
 import {
   PI_MEMORY_MAX_FACTS,
   PI_MEMORY_MAX_PREFERENCES,
   PI_MEMORY_TOKEN_BUDGET,
 } from "@/shared/Pi";
-import {searchFacts} from "./store";
+import {rowToFact, searchFacts} from "./store";
 
 /** 历史意图触发词：命中即回溯被取代的事实链。 */
 const PAST_PATTERN = /(以前|之前|上次|早先|过去|原来|previously|earlier|last time|used to)/iu;
@@ -66,30 +65,14 @@ export async function predecessors(
       "SELECT * FROM pi_fact WHERE owner_user_id = ? AND superseded_by = ? AND deleted_at IS NULL LIMIT 1",
     ).bind(ownerUserId, cursor).first();
     if (!row) break;
-    const id = String(row.id ?? "");
+    const fact = rowToFact(row);
+    const id = fact.id;
     if (id === "" || visited.has(id)) break;
     visited.add(id);
-    chain.push({
-      id,
-      content: String(row.content ?? ""),
-      category: String(row.category ?? ""),
-      source: String(row.source ?? ""),
-      status: normalizeStatus(row.status),
-      supersededBy: row.superseded_by == null ? null : String(row.superseded_by),
-      validFrom: row.valid_from == null ? null : String(row.valid_from),
-      validUntil: row.valid_until == null ? null : String(row.valid_until),
-      createdAt: String(row.created_at ?? ""),
-      updatedAt: String(row.updated_at ?? ""),
-    });
+    chain.push(fact);
     cursor = id;
   }
   return chain;
-}
-
-function normalizeStatus(value: unknown): PiFactStatus {
-  const text = String(value ?? "");
-  if (text === "historical" || text === "uncertain") return text;
-  return "active";
 }
 
 /**

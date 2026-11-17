@@ -477,6 +477,11 @@ export const ADMIN_URLS = {
     adminUrl(`ajax/pi/${id}/prompt`, browserAdminPath()),
   ajaxPiState: (id: string) =>
     adminUrl(`ajax/pi/${id}/state`, browserAdminPath()),
+  // 继续空闲会话（turn_limit 后的「继续」）与「应用当前默认模型」。
+  ajaxPiContinue: (id: string) =>
+    adminUrl(`ajax/pi/${id}/continue`, browserAdminPath()),
+  ajaxPiModel: (id: string) =>
+    adminUrl(`ajax/pi/${id}/model`, browserAdminPath()),
   ajaxPiFacts: () => adminUrl("ajax/pi/facts", browserAdminPath()),
   ajaxPiFact: (id: string) =>
     adminUrl(`ajax/pi/facts/${id}`, browserAdminPath()),

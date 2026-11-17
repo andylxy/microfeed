@@ -27,6 +27,7 @@ import {
   finishRun,
   skipRule,
   startRun,
+  toIso,
 } from "./store";
 
 const MINUTE_MS = 60_000;
@@ -170,7 +171,7 @@ export async function fireRule(
     let result: string;
     if (rule.kind === "agent_prompt") {
       if (!runner) {
-        throw new Error("agent prompt runner not wired (T06)");
+        throw new Error("agent prompt runner not wired by the caller");
       }
       result = await runner(rule, ownerUserId);
     } else {
@@ -229,8 +230,4 @@ export function shouldRunMissed(now: Date, rule: PiRule): boolean {
   const scheduled = Date.parse(rule.nextRunAt);
   if (Number.isNaN(scheduled)) return true;
   return now.getTime() - scheduled <= MISSED_RUN_TOLERANCE_MS;
-}
-
-export function toIso(date: Date): string {
-  return date.toISOString().replace("T", " ").slice(0, 19);
 }

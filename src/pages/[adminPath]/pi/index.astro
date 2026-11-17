@@ -26,7 +26,7 @@ if (denied) {
   {onboardingResult}
   pageTitle={translate("pageTitle.pi", adminLanguage)}
 >
-  <PiApp client:only="react" adminPath={Astro.params.adminPath ?? "admin"}>
+  <PiApp client:only="react">
     <AdminPageFallback slot="fallback" kind="list" />
   </PiApp>
 </AdminShell>

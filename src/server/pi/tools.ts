@@ -23,6 +23,7 @@ import {defineExtension, defineTool, section} from "@earendil-works/pi-durable";
 import type {Registry} from "@earendil-works/pi-durable";
 import {bool, int, obj, opt, str} from "@earendil-works/pi-schema";
 import {randomShortUUID} from "@/shared/StringUtils";
+import {toFtsPhrase} from "@/shared/ItemSearchSql";
 import {
   PI_RULE_KINDS,
   type PiRuleKind,
@@ -63,6 +64,10 @@ export const PI_TOOL_NAMES = [
 
 const LIST_LIMIT = 20;
 const BODY_LIMIT = 4000;
+
+/** 「旧行已被本调用转为 historical 且指向新行」的守卫：writeFactCorrect 的新行 INSERT 与审计共用同一条件。 */
+const FACT_SUPERSEDED_GUARD_SQL =
+  "EXISTS (SELECT 1 FROM pi_fact WHERE owner_user_id = ? AND id = ? AND superseded_by = ?)";
 
 export interface PiToolContext {
   readonly db: PiDb;
@@ -296,8 +301,7 @@ function businessReadTools(context: PiToolContext) {
     }),
     replay: "safe",
     execute: async (args) => {
-      const chars = [...args.query.trim()].filter((ch) => ch.trim() !== "");
-      const phrase = `"${chars.join(" ")}"`;
+      const phrase = toFtsPhrase(args.query);
       // d1scan:ignore pi_fact_fts 是 FTS5 虚表（MATCH 走倒排索引），JOIN 侧按主键回表。
       const rows = await all(db,
         "SELECT f.id, f.content, f.category, f.status, f.valid_from FROM pi_fact_fts s " +
@@ -334,8 +338,7 @@ function businessReadTools(context: PiToolContext) {
     }),
     replay: "safe",
     execute: async (args) => {
-      const chars = [...args.query.trim()].filter((ch) => ch.trim() !== "");
-      const phrase = `"${chars.join(" ")}"`;
+      const phrase = toFtsPhrase(args.query);
       // d1scan:ignore pi_note_fts 是 FTS5 虚表（MATCH 走倒排索引），JOIN 侧按主键回表。
       const rows = await all(db,
         "SELECT n.id, n.title, n.project_key, n.updated_at FROM pi_note_fts s " +
@@ -436,7 +439,8 @@ function writeTools(context: PiToolContext) {
         valid_from: now,
         valid_until: null,
       };
-      const results = await db.batch([
+      // 纯 INSERT（随机 id）：约束冲突时 D1 直接抛错，不存在 0 行写入的返回路径。
+      await db.batch([
         db.prepare(
           "INSERT INTO pi_fact (id, owner_user_id, content, category, source, status, valid_from, created_at, updated_at) " +
             "VALUES (?, ?, ?, ?, 'agent', 'active', ?, ?, ?)",
@@ -445,9 +449,6 @@ function writeTools(context: PiToolContext) {
           tool: "writeFact", targetTable: "pi_fact", targetId: id, before: null, after: row,
         }),
       ]);
-      if ((results[0]?.meta?.changes ?? 0) === 0) {
-        throw new AppError(PI_ERRORS.invalidInput, 400);
-      }
       return {output: text(`已记住（id=${id}）。`), details: {id}};
     },
   });
@@ -494,8 +495,7 @@ function writeTools(context: PiToolContext) {
         ).bind(id, now, now, ownerUserId, args.factId),
         db.prepare(
           "INSERT INTO pi_fact (id, owner_user_id, content, category, source, status, valid_from, created_at, updated_at) " +
-            "SELECT ?, ?, ?, ?, 'correction', 'active', ?, ?, ? WHERE " +
-            "EXISTS (SELECT 1 FROM pi_fact WHERE owner_user_id = ? AND id = ? AND superseded_by = ?)",
+            `SELECT ?, ?, ?, ?, 'correction', 'active', ?, ?, ? WHERE ${FACT_SUPERSEDED_GUARD_SQL}`,
         ).bind(
           id, ownerUserId, created.content, created.category, now, now, now,
           ownerUserId, args.factId, id,
@@ -504,7 +504,7 @@ function writeTools(context: PiToolContext) {
           tool: "writeFactCorrect", targetTable: "pi_fact", targetId: args.factId,
           before: old, after: oldAfter,
         }, {
-          sql: "EXISTS (SELECT 1 FROM pi_fact WHERE owner_user_id = ? AND id = ? AND superseded_by = ?)",
+          sql: FACT_SUPERSEDED_GUARD_SQL,
           binds: [ownerUserId, args.factId, id],
         }),
       ]);
@@ -532,7 +532,8 @@ function writeTools(context: PiToolContext) {
         project_key: args.projectKey ?? "",
         update_note: "",
       };
-      const results = await db.batch([
+      // 纯 INSERT（随机 id）：约束冲突时 D1 直接抛错，不存在 0 行写入的返回路径。
+      await db.batch([
         db.prepare(
           "INSERT INTO pi_note (id, owner_user_id, title, content, project_key, update_note, created_at, updated_at) " +
             "VALUES (?, ?, ?, ?, ?, '', ?, ?)",
@@ -541,9 +542,6 @@ function writeTools(context: PiToolContext) {
           tool: "writeNote", targetTable: "pi_note", targetId: id, before: null, after: row,
         }),
       ]);
-      if ((results[0]?.meta?.changes ?? 0) === 0) {
-        throw new AppError(PI_ERRORS.invalidInput, 400);
-      }
       return {output: text(`已建笔记（id=${id}）。`), details: {id}};
     },
   });
@@ -570,7 +568,8 @@ function writeTools(context: PiToolContext) {
         project_key: args.projectKey ?? "",
         completed_at: null,
       };
-      const results = await db.batch([
+      // 纯 INSERT（随机 id）：约束冲突时 D1 直接抛错，不存在 0 行写入的返回路径。
+      await db.batch([
         db.prepare(
           "INSERT INTO pi_task (id, owner_user_id, title, description, status, priority, due_at, project_key, created_at, updated_at) " +
             "VALUES (?, ?, ?, ?, 'open', ?, ?, ?, ?, ?)",
@@ -582,9 +581,6 @@ function writeTools(context: PiToolContext) {
           tool: "writeTask", targetTable: "pi_task", targetId: id, before: null, after: row,
         }),
       ]);
-      if ((results[0]?.meta?.changes ?? 0) === 0) {
-        throw new AppError(PI_ERRORS.invalidInput, 400);
-      }
       return {output: text(`已建任务（id=${id}）。`), details: {id}};
     },
   });

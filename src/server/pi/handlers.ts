@@ -13,14 +13,13 @@ import {
   PI_ACTION_SOURCES,
   PI_PENDING_ACTION_STATUSES,
   PI_USAGE_WINDOW_DAYS,
-  isSafePiProviderUrl,
   piAiProviderCreateSchema,
   piAiProviderToggleSchema,
   piAiProviderUpdateSchema,
   piFactCorrectSchema,
   piFactCreateSchema,
   piFactReviewCreateSchema,
-  piFactReviewResolveSchema,
+  piReviewResolveSchema,
   piFactUpdateSchema,
   piNoteCreateSchema,
   piNoteUpdateSchema,
@@ -90,9 +89,10 @@ import {
   updateRule,
   updateTask,
   listUsageDays,
+  toIso,
   utcDay,
 } from "./store";
-import {readProviderSecret} from "./providers";
+import {providerDefect} from "./providers";
 import {listActionLogs, rollbackAction, type PiRollbackResult} from "./action-log";
 import {
   cancelPendingAction,
@@ -325,7 +325,7 @@ export async function listPiFactReviewsHandler(
 /**
  * 评审端点两种语义（同一 handler，方案 §7 记忆 9 handler 内）：
  * - 创建：`{factId, otherId, relationship, reason?}`
- * - 处理：`{reviewId, resolution: 'supersede' | 'dismiss'}`（exactly-once，重复 → 409）
+ * - 处理：`{reviewId, action: replace|discard|merge|keep_both}`（exactly-once，重复 → 409）
  */
 export async function submitPiFactReviewHandler(
   db: PiDb,
@@ -334,10 +334,10 @@ export async function submitPiFactReviewHandler(
 ): Promise<PiFactReview | {resolved: true}> {
   const record = body as {reviewId?: unknown} | null;
   if (record && typeof record.reviewId === "string" && record.reviewId !== "") {
-    const parsedResolve = piFactReviewResolveSchema.safeParse(body);
+    const parsedResolve = piReviewResolveSchema.safeParse(body);
     if (!parsedResolve.success) throw new AppError(PI_ERRORS.invalidInput, 400);
     const resolved = await resolveFactReview(
-      db, ownerUserId, record.reviewId, parsedResolve.data.resolution,
+      db, ownerUserId, record.reviewId, parsedResolve.data.action,
     );
     if (!resolved) throw new AppError(PI_ERRORS.pendingActionExpired, 409);
     return {resolved: true};
@@ -568,7 +568,7 @@ export async function createPiRuleHandler(
   if (!next) throw new AppError(PI_ERRORS.invalidInput, 400);
   return createRule(db, ownerUserId, randomShortUUID(), {
     ...parsed.data,
-    nextRunAt: toIsoText(next),
+    nextRunAt: toIso(next),
   });
 }
 
@@ -604,7 +604,7 @@ export async function updatePiRuleHandler(
   if (parsed.data.scheduleSpec !== undefined || parsed.data.timezone !== undefined || enabled) {
     const next = computeNextRun(scheduleSpec, timezone, new Date());
     if (!next) throw new AppError(PI_ERRORS.invalidInput, 400);
-    nextRunAt = toIsoText(next);
+    nextRunAt = toIso(next);
   }
   const updated = await updateRule(db, ownerUserId, id, {...parsed.data, nextRunAt});
   if (!updated) throw new AppError(PI_ERRORS.notFound, 404);
@@ -645,10 +645,6 @@ export async function listPiRuleRunsHandler(
       db, ownerUserId, query.ruleId, clampLimit(query.limit, 50),
     ),
   };
-}
-
-function toIsoText(date: Date): string {
-  return date.toISOString().replace("T", " ").slice(0, 19);
 }
 
 // ── 审计日志（pi_action_log）──────────────────────────────────
@@ -709,10 +705,13 @@ export async function listPiPendingActionsHandler(
   ownerUserId: string,
   query: {status?: string; limit?: string},
 ): Promise<{entries: PiPendingAction[]}> {
-  const status = query.status &&
-    (PI_PENDING_ACTION_STATUSES as readonly string[]).includes(query.status)
-    ? query.status
-    : "pending";
+  let status = "pending";
+  if (query.status !== undefined && query.status !== "") {
+    if (!(PI_PENDING_ACTION_STATUSES as readonly string[]).includes(query.status)) {
+      throw new AppError(PI_ERRORS.invalidInput, 400);
+    }
+    status = query.status;
+  }
   return {
     entries: await listPendingActions(db, ownerUserId, {
       status,
@@ -770,13 +769,23 @@ function usageWindow(): string[] {
 
 // ── AI 提供商（pi_ai_provider，D7）────────────────────────────
 
-/** 写端点统一过一遍：URL 非安全 https → 400；启用态缺 Secret → 500。 */
-function assertProviderUsable(env: unknown, provider: {baseUrl: string; apiKeyRef: string}, enabled: boolean): void {
-  if (!isSafePiProviderUrl(provider.baseUrl)) {
+/**
+ * 写入前置校验：`base_url` 非安全 https → 400；启用态缺 Secret → 500。
+ *
+ * 两档的成因不同：URL 是用户填错（请求本身不合法），缺 Secret 是部署侧没配
+ * （请求合法、运维问题），故状态码分开。停用路径不调本函数——见
+ * `togglePiAiProviderHandler` 的注释。
+ */
+function assertProviderUsable(
+  env: unknown,
+  provider: {baseUrl: string; apiKeyRef: string},
+  enabled: boolean,
+): void {
+  const defect = providerDefect(env, provider);
+  if (defect === "base_url_not_https") {
     throw new AppError(PI_ERRORS.providerConfigInvalid, 400);
   }
-  if (enabled && readProviderSecret(env, provider.apiKeyRef) === null) {
-    // 500 而非 400：请求本身合法，缺的是部署侧 Secret（运维配置问题）。
+  if (defect === "secret_missing" && enabled) {
     throw new AppError(PI_ERRORS.providerConfigInvalid, 500);
   }
 }
@@ -839,8 +848,8 @@ export async function togglePiAiProviderHandler(
   if (!parsed.success) throw new AppError(PI_ERRORS.invalidInput, 400);
   const current = await getAiProvider(db, ownerUserId, id);
   if (!current) throw new AppError(PI_ERRORS.notFound, 404);
-  // 停用不需要 Secret；启用前必须确认 Secret 已配，否则一开就全线失败。
-  assertProviderUsable(env, current, parsed.data.enabled);
+  // 停用不校验任何一项：Secret 被删、URL 被改坏的行也必须停得掉。
+  if (parsed.data.enabled) assertProviderUsable(env, current, true);
   await toggleAiProvider(db, ownerUserId, id, parsed.data.enabled);
   const updated = await getAiProvider(db, ownerUserId, id);
   if (!updated) throw new AppError(PI_ERRORS.notFound, 404);

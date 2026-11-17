@@ -21,9 +21,10 @@ import type {
   PiTask,
   PiUsageDay,
 } from "./types";
-import type {PiAiApiType, PiFactStatus, PiRuleKind} from "@/shared/Pi";
+import type {PiAiApiType, PiFactReviewAction, PiFactStatus, PiRuleKind} from "@/shared/Pi";
 import {
   PI_DO_NAME_PREFIX,
+  PI_FACT_CONTENT_MAX,
   PI_MEMORY_MAX_FACTS,
   PI_NOTE_CONTENT_MAX,
   PI_RULE_RUN_KEEP,
@@ -42,9 +43,13 @@ export function nullableText(value: unknown): string | null {
 }
 
 /** 全模块唯一的写库时间格式：`YYYY-MM-DD HH:MM:SS`（UTC 秒精度）。
- *  action-log / pending-actions 也 import 这里，不各自再写一份。 */
+ *  scheduling / pending-actions / handlers 都 import 这里，不各自再写一份。 */
+export function toIso(date: Date): string {
+  return date.toISOString().replace("T", " ").slice(0, 19);
+}
+
 export function nowIso(): string {
-  return new Date().toISOString().replace("T", " ").slice(0, 19);
+  return toIso(new Date());
 }
 
 function rowToSession(row: Record<string, unknown>): PiSessionAdmin {
@@ -150,7 +155,7 @@ export async function softDeletePiSession(
   const result = await db.prepare(
     "UPDATE pi_session SET deleted_at = ?, updated_at = ? WHERE owner_user_id = ? AND id = ? AND deleted_at IS NULL",
   ).bind(now, now, ownerUserId, id).run();
-  // 判 changes 而不是 success：success 只表示语句执行成功，恒为 true，会让
+  // 判命中行数：success 只表示语句执行成功、恒为 true，判 success 会让
   // 「会话不存在 / 已软删」也返回 200（handlers 用 false 判 404）。
   return (result.meta?.changes ?? 0) > 0;
 }
@@ -163,7 +168,7 @@ export async function purgePiSession(
   const result = await db.prepare(
     "DELETE FROM pi_session WHERE owner_user_id = ? AND id = ? AND deleted_at IS NOT NULL",
   ).bind(ownerUserId, id).run();
-  // 同上：未软删 / 不存在时 0 行，handler 据此抛 purgeNeedsDelete 409。
+  // 同上：未软删 / 不存在时命中 0 行，handler 据此抛 purgeNeedsDelete 409。
   return (result.meta?.changes ?? 0) > 0;
 }
 
@@ -194,7 +199,7 @@ export async function markDeleting(
   const result = await db.prepare(
     "UPDATE pi_session SET deleting = 1 WHERE owner_user_id = ? AND id = ?",
   ).bind(ownerUserId, id).run();
-  // 判 changes：会话不存在时 handler 要抛 404，而不是当成「标记成功」继续物删。
+  // 判命中行数：会话不存在时 handler 要抛 404，不能当成「标记成功」继续物删。
   return (result.meta?.changes ?? 0) > 0;
 }
 
@@ -210,7 +215,7 @@ export async function clearDeleting(
 
 // ── 记忆：事实（pi_fact）──────────────────────────────────────
 
-function rowToFact(row: Record<string, unknown>): PiFact {
+export function rowToFact(row: Record<string, unknown>): PiFact {
   const status = asText(row.status);
   return {
     id: asText(row.id),
@@ -260,7 +265,7 @@ export async function createFact(
   db: PiDb,
   ownerUserId: string,
   id: string,
-  input: {content: string; category?: string; source?: string; status?: PiFactStatus},
+  input: {content: string; category?: string; source?: string; status?: PiFactStatus; validFrom?: string},
 ): Promise<PiFact> {
   const now = nowIso();
   const status: PiFactStatus = input.status ?? "active";
@@ -268,12 +273,12 @@ export async function createFact(
     "INSERT INTO pi_fact (id, owner_user_id, content, category, source, status, valid_from, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
   ).bind(
     id, ownerUserId, input.content, input.category ?? "", input.source ?? "",
-    status, now, now, now,
+    status, input.validFrom ?? now, now, now,
   ).run();
   return {
     id, content: input.content, category: input.category ?? "",
     source: input.source ?? "", status, supersededBy: null,
-    validFrom: now, validUntil: null, createdAt: now, updatedAt: now,
+    validFrom: input.validFrom ?? now, validUntil: null, createdAt: now, updatedAt: now,
   };
 }
 
@@ -408,15 +413,20 @@ export async function createFactReview(
 }
 
 /**
- * 处理评审：单 batch 置 `resolved_at`；resolution='supersede' 时同批把 fact_id
- * 转 historical 并指向 other_id（两条语句要么都生效要么都不生效）。
- * 条件 `resolved_at IS NULL` 保证 exactly-once：重复处理 0 行命中返回 null。
+ * 处理评审：单 batch 置 `resolved_at`，exactly-once（`resolved_at IS NULL` 保证
+ * 重复处理 0 行命中返回 null）。四动作的落库语义（方案 §6 / §11）：
+ * - `replace`：fact 转 historical 并指向 other；
+ * - `discard`：other 软删，fact 保持 active；
+ * - `merge`：other 正文并入 fact（拼串截断到 2000），other 转 historical 指回 fact；
+ * - `keep_both`：只关闭评审，两侧都保持 active。
+ *
+ * 除 `keep_both` 外每条都是 2 条语句同一 batch，要么都生效要么都不生效。
  */
 export async function resolveFactReview(
   db: PiDb,
   ownerUserId: string,
   reviewId: string,
-  resolution: "supersede" | "dismiss",
+  action: PiFactReviewAction,
 ): Promise<PiFactReview | null> {
   const current = await db.prepare(
     "SELECT * FROM pi_fact_review WHERE owner_user_id = ? AND id = ? AND resolved_at IS NULL",
@@ -424,18 +434,44 @@ export async function resolveFactReview(
   if (!current) return null;
   const review = rowToFactReview(current);
   const now = nowIso();
-  const statements = [
-    db.prepare(
-      "UPDATE pi_fact_review SET resolved_at = ?, updated_at = ? WHERE owner_user_id = ? AND id = ? AND resolved_at IS NULL",
-    ).bind(now, now, ownerUserId, reviewId),
-  ];
-  if (resolution === "supersede") {
+  const resolveReview = db.prepare(
+    "UPDATE pi_fact_review SET resolved_at = ?, updated_at = ? WHERE owner_user_id = ? AND id = ? AND resolved_at IS NULL",
+  ).bind(now, now, ownerUserId, reviewId);
+  const statements: PiDbPreparedStatement[] = [resolveReview];
+
+  if (action === "replace") {
     statements.push(
       db.prepare(
         "UPDATE pi_fact SET status = 'historical', superseded_by = ?, valid_until = ?, updated_at = ? WHERE owner_user_id = ? AND id = ? AND status = 'active' AND deleted_at IS NULL",
       ).bind(review.otherId, now, now, ownerUserId, review.factId),
     );
+  } else if (action === "discard") {
+    statements.push(
+      db.prepare(
+        "UPDATE pi_fact SET deleted_at = ?, updated_at = ? WHERE owner_user_id = ? AND id = ? AND status = 'active' AND deleted_at IS NULL",
+      ).bind(now, now, ownerUserId, review.otherId),
+    );
+  } else if (action === "merge") {
+    const factRow = await db.prepare(
+      "SELECT content FROM pi_fact WHERE owner_user_id = ? AND id = ? AND status = 'active' AND deleted_at IS NULL",
+    ).bind(ownerUserId, review.factId).first() as {content: unknown} | null;
+    const otherRow = await db.prepare(
+      "SELECT content FROM pi_fact WHERE owner_user_id = ? AND id = ? AND status = 'active' AND deleted_at IS NULL",
+    ).bind(ownerUserId, review.otherId).first() as {content: unknown} | null;
+    if (!factRow || !otherRow) return null;
+    // 拼串后截断到单条正文上限，避免合并结果越过 2000 校验面。
+    const merged = `${asText(factRow.content)}\n${asText(otherRow.content)}`
+      .slice(0, PI_FACT_CONTENT_MAX);
+    statements.push(
+      db.prepare(
+        "UPDATE pi_fact SET content = ?, updated_at = ? WHERE owner_user_id = ? AND id = ? AND status = 'active' AND deleted_at IS NULL",
+      ).bind(merged, now, ownerUserId, review.factId),
+      db.prepare(
+        "UPDATE pi_fact SET status = 'historical', superseded_by = ?, valid_until = ?, updated_at = ? WHERE owner_user_id = ? AND id = ? AND status = 'active' AND deleted_at IS NULL",
+      ).bind(review.factId, now, now, ownerUserId, review.otherId),
+    );
   }
+
   const results = await db.batch(statements);
   if ((results[0]?.meta?.changes ?? 0) === 0) return null;
   return {...review, resolvedAt: now};
@@ -509,14 +545,14 @@ export async function createNote(
 }
 
 /**
- * 改名 / 追加正文。追加用条件 SQL 在库内判长：
+ * 改名 / 追加正文。patch.content 是追加语义（方案 §6）。追加用条件 SQL 在库内判长：
  * `length(content || ?) <= 100000` 不成立则 0 行命中 → 'too_long'（并发追加不会超限）。
  */
 export async function updateNote(
   db: PiDb,
   ownerUserId: string,
   id: string,
-  patch: {title?: string; append?: string; updateNote?: string; projectKey?: string},
+  patch: {title?: string; content?: string; updateNote?: string; projectKey?: string},
 ): Promise<{kind: "ok"; note: PiNote} | {kind: "too_long"} | {kind: "not_found"}> {
   const current = await getNote(db, ownerUserId, id);
   if (!current) return {kind: "not_found"};
@@ -524,7 +560,7 @@ export async function updateNote(
   const projectKey = patch.projectKey === undefined ? current.projectKey : patch.projectKey;
   const updateNoteText = patch.updateNote === undefined ? current.updateNote : patch.updateNote;
   const now = nowIso();
-  if (patch.append === undefined) {
+  if (patch.content === undefined) {
     await db.prepare(
       "UPDATE pi_note SET title = ?, project_key = ?, update_note = ?, updated_at = ? WHERE owner_user_id = ? AND id = ?",
     ).bind(title, projectKey, updateNoteText, now, ownerUserId, id).run();
@@ -537,15 +573,15 @@ export async function updateNote(
   const result = await db.prepare(
     "UPDATE pi_note SET content = content || ? || ?, title = ?, project_key = ?, update_note = ?, updated_at = ? WHERE owner_user_id = ? AND id = ? AND length(content) + length(?) + ? <= ?",
   ).bind(
-    separator, patch.append, title, projectKey, updateNoteText, now,
-    ownerUserId, id, separator, patch.append.length, PI_NOTE_CONTENT_MAX,
+    separator, patch.content, title, projectKey, updateNoteText, now,
+    ownerUserId, id, separator, patch.content.length, PI_NOTE_CONTENT_MAX,
   ).run();
   if ((result.meta?.changes ?? 0) === 0) return {kind: "too_long"};
   return {
     kind: "ok",
     note: {
       ...current, title, projectKey, updateNote: updateNoteText,
-      content: `${current.content}${separator}${patch.append}`, updatedAt: now,
+      content: `${current.content}${separator}${patch.content}`, updatedAt: now,
     },
   };
 }

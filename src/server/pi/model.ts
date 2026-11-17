@@ -5,11 +5,11 @@
 
 import {AppError} from "@/shared/errors";
 
-export const PI_ERROR_AI_NOT_CONFIGURED = "errors.pi.aiNotConfigured";
+import {PI_ERRORS} from "./errors";
 
 /** 空值即配置缺失，就地抛 500（不做 fallback，不写默认值）。 */
 export function resolvePiModelId(env: {PI_MODEL_ID?: string}): string {
   const id = env.PI_MODEL_ID;
-  if (!id) throw new AppError(PI_ERROR_AI_NOT_CONFIGURED, 500);
+  if (!id) throw new AppError(PI_ERRORS.aiNotConfigured, 500);
   return id;
 }

@@ -29,7 +29,7 @@ import {
   PI_PROVIDER_RETRYABLE_STATUS,
   isSafePiProviderUrl,
 } from "@/shared/Pi";
-import type {PiAiApiType, PiAiProvider} from "@/shared/Pi";
+import type {PiAiApiType} from "@/shared/Pi";
 import {PI_ERRORS} from "./errors";
 import {listAiProviders, recordAiProviderError} from "./store";
 import type {PiDb} from "./types";
@@ -83,12 +83,19 @@ export function readProviderSecret(env: unknown, ref: string): string | null {
   return typeof value === "string" && value.length > 0 ? value : null;
 }
 
-/** 一行 provider 的可用性问题；null = 可用。两条检查同时用于写入校验与装配时复查。 */
-export function providerRowProblem(env: unknown, row: PiAiProvider): string | null {
-  if (!isSafePiProviderUrl(row.baseUrl)) return "base_url is not a safe https endpoint";
-  if (readProviderSecret(env, row.apiKeyRef) === null) {
-    return `secret ${row.apiKeyRef} is not configured`;
-  }
+/** 一行 provider 的可用性缺陷；null = 可用。写入路径与装配路径共用同一判据。 */
+export type PiProviderDefect = "base_url_not_https" | "secret_missing";
+
+/**
+ * 判一行为什么不可用。两条检查同时用于写入校验与装配复查：
+ * 写入拦新错，装配容旧错（行可能是迁移或人工 SQL 写进来的）。
+ */
+export function providerDefect(
+  env: unknown,
+  row: {baseUrl: string; apiKeyRef: string},
+): PiProviderDefect | null {
+  if (!isSafePiProviderUrl(row.baseUrl)) return "base_url_not_https";
+  if (readProviderSecret(env, row.apiKeyRef) === null) return "secret_missing";
   return null;
 }
 
@@ -99,9 +106,9 @@ function providerApi(apiType: PiAiApiType) {
 /**
  * 统一 registry：Workers AI 第 1 顺位 + 库里启用的第三方（priority 升序）。
  *
- * 单行配置坏掉时**跳过并记一条错误日志**，不抛——一家的 base_url 写错不能让
- * 整个对话挂掉（Workers AI 仍可用）；前端在 AI 提供商 tab 的 last_error 看得到。
- * 与「写入时即校验」一起构成两道防线：写入拦新错，装配容旧错。
+ * 单行配置坏掉直接抛 `providerConfigInvalid` 500（fast-fail，方案 §6 / §10）：
+ * 静默跳过等于降级运行，而缺失的 Secret 是部署侧漏配，必须让管理员看到。
+ * 写入与启用路径已先拦一遍，能走到这里的坏行只有「配好之后 Secret 被删」。
  */
 export async function buildModels(
   db: PiDb,
@@ -115,13 +122,12 @@ export async function buildModels(
 
   const rows = await listAiProviders(db, ownerUserId, {enabledOnly: true});
   for (const row of rows) {
-    const problem = providerRowProblem(env, row);
-    if (problem !== null) {
-      console.error(`pi provider ${row.id} skipped: ${problem}`);
-      continue;
+    const defect = providerDefect(env, row);
+    if (defect !== null) {
+      throw new AppError(PI_ERRORS.providerConfigInvalid, 500, {
+        reason: `provider ${row.id}: ${defect}`,
+      });
     }
-    const secret = readProviderSecret(env, row.apiKeyRef);
-    if (secret === null) continue;
     models.setProvider(createProvider({
       id: row.id,
       name: row.name,
@@ -175,20 +181,23 @@ export function providerErrorStatus(error: unknown): number | null {
 const RETRYABLE_MESSAGE = /timeout|timed out|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|socket hang up|network|fetch failed|rate limit|overloaded/iu;
 
 /**
- * 错误分类三档：
+ * 错误分类三档（方案 §6：切换仅限 `PI_PROVIDER_RETRYABLE_STATUS` 与超时/网络）：
  * - `PI_PROVIDER_FATAL_STATUS`（400/401/403）：密钥或参数错，换家也一样 → 不切；
- * - `PI_PROVIDER_RETRYABLE_STATUS`（429/5xx）或超时/网络：换下一家 → 切；
+ * - `PI_PROVIDER_RETRYABLE_STATUS`（429/500/502/503/504）或超时/网络：换下一家 → 切；
  * - 其余（含无 status 的未知错误）：保守不切，避免把确定性错误放大成 N 次重试。
+ *
+ * 5xx 里不在这张表上的码（501 Not Implemented 之类）同样不切：它们指向 provider
+ * 端点本身的问题，换一家也只是把同一个错误重放一遍。
  */
 export function isRetryable(error: unknown): boolean {
   const status = providerErrorStatus(error);
   if (status !== null) {
     if ((PI_PROVIDER_FATAL_STATUS as readonly number[]).includes(status)) return false;
     if ((PI_PROVIDER_RETRYABLE_STATUS as readonly number[]).includes(status)) return true;
-    // 其它 4xx（404/422 之类）也是参数面问题，换家无益。
-    if (status >= 400 && status < 500) return false;
-    if (status >= 500) return true;
+    // 其它 4xx（404/422 之类）都是参数面问题，换家无益。
+    if (status < 500) return false;
   }
+  // 状态码不在两张表上（501、529 之类）时靠文案兜：网络/超时/overloaded 仍可切。
   const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
   return RETRYABLE_MESSAGE.test(message);
 }

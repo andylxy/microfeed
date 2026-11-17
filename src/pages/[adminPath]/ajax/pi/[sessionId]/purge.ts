@@ -7,11 +7,13 @@ import {
   clearDeleting,
   getPiSession,
 } from "@/server/pi/store";
+import {PI_ERRORS} from "@/server/pi/errors";
 import {
   markPiSessionDeletingHandler,
   purgePiSessionHandler,
 } from "@/server/pi/handlers";
 import {requireRbac} from "@/server/rbac/guard";
+import {AppError} from "@/shared/errors";
 import {PERMISSION_CODES} from "@/shared/Constants";
 
 /**
@@ -29,7 +31,7 @@ export const DELETE: APIRoute = async ({locals, params, request}) => {
   const db = env.FEED_DB as unknown as PiDb;
   try {
     const session = await getPiSession(db, owner, id);
-    if (!session) return jsonResponse({error: "not found"}, {status: 404});
+    if (!session) throw new AppError(PI_ERRORS.notFound, 404);
     await markPiSessionDeletingHandler(db, owner, id);
     const stub = env.PI_ASSISTANT.getByName(session.doName);
     await stub.destroyStorage(owner);

@@ -22,6 +22,7 @@ import {createRegistry, Harness} from "@earendil-works/pi-durable";
 import {AppError} from "@/shared/errors";
 import {PI_ERRORS} from "./errors";
 import {buildModels} from "./providers";
+import {nowIso} from "./store";
 import {installPiTools} from "./tools";
 import type {PiDb} from "./types";
 import type {PiAgentState, PiEntry, PiPendingOperation} from "@/shared/Pi";
@@ -40,7 +41,7 @@ export class PiAssistant extends DurableObject<Env> implements LifecycleObject<E
     super(ctx, env);
 
     // Workers AI 是默认模型（PI_MODEL_ID）。名录外第三方在每次 harness 打开时
-    // 由 buildModels 现查库装配——provider 配置随时可变，不能钉死在构造期。
+    // 由 buildModels 现查库装配——provider 配置随时可变，构造期只固定默认模型。
     const ai = createAI({binding: env.AI});
 
     const id = env.PI_MODEL_ID;
@@ -113,11 +114,20 @@ export class PiAssistant extends DurableObject<Env> implements LifecycleObject<E
     );
   }
 
-  /** 切模型：PiModel 只需 provider/id，且必须在 models registry 中。 */
-  async setModel(ownerUserId: string, model: PiModel): Promise<void> {
+  /**
+   * 切模型：PiModel 只需 provider/id，且必须在 models registry 中。
+   *
+   * 成功后同步 `pi_session.model_id`（方案 §17-A1）：D1 的 model_id 是创建时
+   * 快照，不同步的话侧栏徽标永远停在创建时的模型上，切换等于没发生。
+   */
+  async setModel(ownerUserId: string, sessionId: string, model: PiModel): Promise<void> {
     this.claimOwner(ownerUserId);
     await this.ensureStarted();
     await this.harness.session().setModel(model);
+    const db = this.env.FEED_DB as unknown as PiDb;
+    await db.prepare(
+      "UPDATE pi_session SET model_id = ?, updated_at = ? WHERE owner_user_id = ? AND id = ? AND deleted_at IS NULL",
+    ).bind(model.id, nowIso(), ownerUserId, sessionId).run();
   }
 
   /** 首次提交前把 D1 的 transcript_epoch 写进 DO storage（快照丢失第二判据，方案 §17-A6）。

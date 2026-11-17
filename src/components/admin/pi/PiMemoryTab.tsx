@@ -12,7 +12,7 @@ import {showToast} from "@/client/ToastUtils";
 import {useTranslation} from "@/client/i18n";
 import {Button} from "@/components/ui/button";
 import {ADMIN_URLS} from "@/shared/StringUtils";
-import type {PiFact, PiFactReview} from "@/shared/Pi";
+import type {PiFact, PiFactReview, PiFactReviewAction} from "@/shared/Pi";
 
 interface FactsResponse {
   entries: PiFact[];
@@ -99,12 +99,12 @@ export function PiMemoryTab() {
     }
   }, [load, t]);
 
-  const resolveReview = useCallback(async (reviewId: string, resolution: "supersede" | "dismiss") => {
+  const resolveReview = useCallback(async (reviewId: string, action: PiFactReviewAction) => {
     try {
       const res = await fetch(ADMIN_URLS.ajaxPiFactReviews(), {
         method: "POST",
         headers: {"content-type": "application/json"},
-        body: JSON.stringify({reviewId, resolution}),
+        body: JSON.stringify({reviewId, action}),
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       void load();
@@ -221,16 +221,20 @@ export function PiMemoryTab() {
         ) : (
           reviews.map((review) => (
             <div key={review.id} className="rounded-md border bg-card p-3">
-              <p className="text-xs text-muted-foreground">
-                {review.relationship} · {review.factId} ↔ {review.otherId}
-              </p>
+              <p className="text-sm break-all">{review.factId} ↔ {review.otherId}</p>
               {review.reason ? <p className="text-sm">{review.reason}</p> : null}
-              <div className="mt-2 flex gap-2">
-                <Button type="button" onClick={() => void resolveReview(review.id, "supersede")}>
-                  {t("pi.memory.supersede")}
+              <div className="mt-2 flex flex-wrap gap-2">
+                <Button type="button" onClick={() => void resolveReview(review.id, "replace")}>
+                  {t("pi.memory.actionReplace")}
                 </Button>
-                <Button type="button" variant="outline" onClick={() => void resolveReview(review.id, "dismiss")}>
-                  {t("pi.memory.dismiss")}
+                <Button type="button" variant="outline" onClick={() => void resolveReview(review.id, "merge")}>
+                  {t("pi.memory.actionMerge")}
+                </Button>
+                <Button type="button" variant="outline" onClick={() => void resolveReview(review.id, "discard")}>
+                  {t("pi.memory.actionDiscard")}
+                </Button>
+                <Button type="button" variant="outline" onClick={() => void resolveReview(review.id, "keep_both")}>
+                  {t("pi.memory.actionKeepBoth")}
                 </Button>
               </div>
             </div>

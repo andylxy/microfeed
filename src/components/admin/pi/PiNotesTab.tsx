@@ -1,8 +1,8 @@
 /**
  * Pi 助手 · 笔记 tab（ADR-0077 T03）：project_key 分组 + 新建 + 追加正文 + FTS 检索。
  *
- * 追加走 `PUT ajax/pi/notes/[id]` 的 `{append}` 语义（库内条件判长，>100,000 字符
- * 返回 400 invalidInput）；不做整段覆盖，避免并发编辑互相吃掉内容。
+ * 追加走 `PUT ajax/pi/notes/[id]` 的 `{content}` 追加语义（方案 §6；库内条件判长，
+ * >100,000 字符返回 400 invalidInput）；不做整段覆盖，避免并发编辑互相吃掉内容。
  */
 
 import {useCallback, useEffect, useMemo, useState} from "react";
@@ -65,7 +65,7 @@ export function PiNotesTab() {
       const res = await fetch(ADMIN_URLS.ajaxPiNote(appending.id), {
         method: "PUT",
         headers: {"content-type": "application/json"},
-        body: JSON.stringify({append: text}),
+        body: JSON.stringify({content: text}),
       });
       if (res.status === 400) {
         showToast(t("errors.pi.invalidInput"), "error");

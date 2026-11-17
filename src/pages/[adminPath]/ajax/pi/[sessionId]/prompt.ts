@@ -4,11 +4,13 @@ import type {APIRoute} from "astro";
 import {jsonResponse, serviceError} from "@/server/http";
 import type {PiDb} from "@/server/pi/types";
 import {getPiSession} from "@/server/pi/store";
+import {PI_ERRORS} from "@/server/pi/errors";
 import {
   parsePiPrompt,
   touchPiSessionOperationHandler,
 } from "@/server/pi/handlers";
 import {requireRbac} from "@/server/rbac/guard";
+import {AppError} from "@/shared/errors";
 import {PERMISSION_CODES} from "@/shared/Constants";
 
 /** 提交指令（POST）：校验 body → 读会话 doName → DO submitPrompt → 记 last_operation_id。 */
@@ -24,10 +26,8 @@ export const POST: APIRoute = async ({locals, params, request}) => {
   try {
     const input = parsePiPrompt(body);
     const session = await getPiSession(db, owner, id);
-    if (!session) return jsonResponse({error: "not found"}, {status: 404});
-    if (session.deleting) {
-      return jsonResponse({error: "purge in progress"}, {status: 409});
-    }
+    if (!session) throw new AppError(PI_ERRORS.notFound, 404);
+    if (session.deleting) throw new AppError(PI_ERRORS.purgeNeedsDelete, 409);
     const stub = env.PI_ASSISTANT.getByName(session.doName);
     // 首次提交时把 D1 的 transcript_epoch 写进 DO meta，作快照丢失的第二判据。
     await stub.initTranscript(owner, session.transcriptEpoch);

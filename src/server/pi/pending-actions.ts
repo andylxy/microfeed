@@ -31,14 +31,10 @@ import {
   type PiRuleProposalOp,
 } from "@/shared/Pi";
 import type {PiDb, PiDbPreparedStatement} from "./types";
-import {asText, nullableText, nowIso, prepareUsage} from "./store";
-import {prepareActionLog, snapshotRow} from "./action-log";
-import {computeNextRun, toIso} from "./scheduling";
+import {asText, nullableText, nowIso, prepareUsage, toIso} from "./store";
+import {PI_RULE_SNAPSHOT_COLUMNS, prepareActionLog, snapshotRow} from "./action-log";
+import {computeNextRun} from "./scheduling";
 import {PI_ERRORS} from "./errors";
-
-const SNAPSHOT_COLUMNS = [
-  "name", "kind", "message", "schedule_spec", "timezone", "enabled", "next_run_at", "deleted_at",
-] as const;
 
 function rowToPendingAction(row: Record<string, unknown>): PiPendingAction {
   return {
@@ -179,7 +175,7 @@ async function readRuleRow(
   id: string,
 ): Promise<Record<string, unknown> | null> {
   return db.prepare(
-    `SELECT ${SNAPSHOT_COLUMNS.join(", ")}, updated_at FROM pi_rule WHERE owner_user_id = ? AND id = ?`,
+    `SELECT ${PI_RULE_SNAPSHOT_COLUMNS.join(", ")}, updated_at FROM pi_rule WHERE owner_user_id = ? AND id = ?`,
   ).bind(ownerUserId, id).first();
 }
 
