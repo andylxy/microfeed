@@ -18,6 +18,7 @@ import {
   scanDueRules,
   shouldRunMissed,
 } from "@/server/pi/scheduling";
+import type {PiDb, PiDbPreparedStatement} from "@/server/pi/types";
 import {emptyPiDatabase, type PiSqliteDb} from "./support/pi-sqlite-db";
 
 const OWNER = "u1";
@@ -282,4 +283,180 @@ describe("fireRule 直接调用", () => {
     const advanced = await getRule(db, OWNER, rule.id);
     expect(advanced?.nextRunAt).toBe("2026-11-17 03:00:00");
   });
+
+  // H1 孤儿回收：上次崩溃残留的 running 行，在本次 fireRule 开跑前被判 failed。
+  it("开跑前回收该规则遗留的 running 行（孤儿自愈，不永久挂起）", async () => {
+    const db = emptyPiDatabase();
+    const rule = await addRule(db, {scheduleSpec: "every:60", message: "hi"});
+
+    // 手工插一条上轮崩溃残留的 running 孤儿行。
+    const orphanId = `orphan-${nextId()}`;
+    await db.prepare(
+      "INSERT INTO pi_rule_run (id, rule_id, started_at, status, created_at) VALUES (?, ?, ?, 'running', ?)",
+    ).bind(orphanId, rule.id, "2026-11-17 01:00:00", "2026-11-17 01:00:00").run();
+
+    await fireRule(db, rule, OWNER, NOW, nextId());
+
+    const runs = await listRuleRuns(db, OWNER, rule.id);
+    // 孤儿行 + 本次新跑 = 2 条；孤儿被回收成 failed，新跑正常 ok。
+    expect(runs).toHaveLength(2);
+    const orphan = runs.find((run) => run.id === orphanId);
+    expect(orphan?.status).toBe("failed");
+    expect(orphan?.error).toContain("stale running run reclaimed");
+    expect(orphan?.finishedAt).not.toBeNull();
+    expect(runs.find((run) => run.id !== orphanId)?.status).toBe("ok");
+  });
+
+  it("回收只作用于本规则，不动其他规则的 running 行", async () => {
+    const db = emptyPiDatabase();
+    const rule = await addRule(db, {scheduleSpec: "every:60", message: "hi"});
+    const other = await addRule(db, {scheduleSpec: "every:60", message: "other"});
+
+    // other 规则有一条 running 行（正在跑），不应被 rule 的回收波及。
+    const otherRunningId = `other-${nextId()}`;
+    await db.prepare(
+      "INSERT INTO pi_rule_run (id, rule_id, started_at, status, created_at) VALUES (?, ?, ?, 'running', ?)",
+    ).bind(otherRunningId, other.id, "2026-11-17 01:00:00", "2026-11-17 01:00:00").run();
+
+    await fireRule(db, rule, OWNER, NOW, nextId());
+
+    const otherRuns = await listRuleRuns(db, OWNER, other.id);
+    expect(otherRuns).toHaveLength(1);
+    expect(otherRuns[0]?.id).toBe(otherRunningId);
+    expect(otherRuns[0]?.status).toBe("running");
+  });
+
+  // H1：终结执行记录 + 推进游标必须走 db.batch 原子提交，禁分两次 run。
+  it("成功路用 db.batch 把 finishRun 与 advanceRule 同批提交（2 条语句）", async () => {
+    const db = emptyPiDatabase();
+    const rule = await addRule(db, {scheduleSpec: "every:60", message: "hi"});
+
+    const batches: PiDbPreparedStatement[][] = [];
+    const spy: PiDb = {
+      prepare: (query) => db.prepare(query),
+      batch: async (statements) => {
+        batches.push(statements);
+        return db.batch(statements);
+      },
+    };
+
+    const result = await fireRule(spy, rule, OWNER, NOW, nextId());
+
+    expect(result.status).toBe("ok");
+    expect(batches).toHaveLength(1);
+    expect(batches[0]).toHaveLength(2);
+
+    // 两条语句都真实生效：执行记录 ok + 游标推进。
+    const runs = await listRuleRuns(db, OWNER, rule.id);
+    expect(runs[0]?.status).toBe("ok");
+    const advanced = await getRule(db, OWNER, rule.id);
+    expect(advanced?.runCount).toBe(1);
+  });
+
+  it("失败路同样用 db.batch 原子提交（终结 failed + 推进游标）", async () => {
+    const db = emptyPiDatabase();
+    const rule = await addRule(db, {kind: "agent_prompt", scheduleSpec: "every:60"});
+
+    const batches: PiDbPreparedStatement[][] = [];
+    const spy: PiDb = {
+      prepare: (query) => db.prepare(query),
+      batch: async (statements) => {
+        batches.push(statements);
+        return db.batch(statements);
+      },
+    };
+
+    const result = await fireRule(spy, rule, OWNER, NOW, nextId());
+
+    expect(result.status).toBe("failed");
+    expect(batches).toHaveLength(1);
+    expect(batches[0]).toHaveLength(2);
+    expect((await listRuleRuns(db, OWNER, rule.id))[0]?.status).toBe("failed");
+    expect((await getRule(db, OWNER, rule.id))?.runCount).toBe(1);
+  });
 });
+
+describe("scanDueRules：单条异常不中断整批（H3）", () => {
+  it("某条规则 startRun 抛错时，剩余到期规则仍执行", async () => {
+    const db = emptyPiDatabase();
+    const first = await addRule(db, {
+      scheduleSpec: "every:60", message: "第一条", nextRunAt: "2026-11-17 01:00:00",
+    });
+    const second = await addRule(db, {
+      scheduleSpec: "every:60", message: "第二条", nextRunAt: "2026-11-17 01:00:00",
+    });
+
+    // 包装 db：第一次 startRun 的 INSERT 抛错，模拟该条规则 D1 抖动。
+    let startRunCalls = 0;
+    const flaky: PiDb = {
+      prepare: (query) => {
+        const statement = db.prepare(query);
+        if (query.includes("INSERT INTO pi_rule_run")) {
+          startRunCalls += 1;
+          if (startRunCalls === 1) {
+            return {
+              bind: () => flakyBind(),
+              run: async () => {
+                throw new Error("injected startRun failure");
+              },
+            } as unknown as PiDbPreparedStatement;
+          }
+        }
+        return statement;
+      },
+      batch: (statements) => db.batch(statements),
+    };
+
+    const results = await scanDueRules(flaky, NOW, nextId);
+    const byId = new Map(results.map((result) => [result.ruleId, result]));
+
+    // 第一条记 failed（被逐条隔离捕获），第二条照常 ok。
+    expect(byId.get(first.id)?.status).toBe("failed");
+    expect(byId.get(first.id)?.error).toContain("injected startRun failure");
+    expect(byId.get(second.id)?.status).toBe("ok");
+
+    // 第二条真实落库：执行记录 + 游标推进。
+    const secondRuns = await listRuleRuns(db, OWNER, second.id);
+    expect(secondRuns).toHaveLength(1);
+    expect((await getRule(db, OWNER, second.id))?.runCount).toBe(1);
+  });
+
+  it("被隔离的那条不写执行记录（startRun 已抛，无残留半成品）", async () => {
+    const db = emptyPiDatabase();
+    const only = await addRule(db, {
+      scheduleSpec: "every:60", message: "唯一", nextRunAt: "2026-11-17 01:00:00",
+    });
+
+    const flaky: PiDb = {
+      prepare: (query) => {
+        if (query.includes("INSERT INTO pi_rule_run")) {
+          return {
+            bind: () => flakyBind(),
+            run: async () => {
+              throw new Error("boom");
+            },
+          } as unknown as PiDbPreparedStatement;
+        }
+        return db.prepare(query);
+      },
+      batch: (statements) => db.batch(statements),
+    };
+
+    const results = await scanDueRules(flaky, NOW, nextId);
+    expect(results).toHaveLength(1);
+    expect(results[0]?.status).toBe("failed");
+    expect(await listRuleRuns(db, OWNER, only.id)).toEqual([]);
+  });
+});
+
+/** 占位 statement：只为满足 fireRule 的 startRun 调用形状，run 时抛错。 */
+function flakyBind(): PiDbPreparedStatement {
+  return {
+    bind: () => flakyBind(),
+    run: async () => {
+      throw new Error("injected startRun failure");
+    },
+    all: async () => ({results: []}),
+    first: async () => null,
+  };
+}

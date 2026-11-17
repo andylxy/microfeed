@@ -138,13 +138,17 @@ D7 新增的是一层 provider 装配（`createProvider` + 自建 registry），
 
 ## 未验证项（如实标注）
 
-以下需要部署后或 `wrangler dev --remote` 才能确认，本模块不宣称已实测：
+以下需要部署后或 `wrangler dev --remote` 才能确认，本模块不宣称已实测。
+**逐条验证步骤见 `docs/pi/deploy-verify.md`**。本地已验 3 项（2026-11-17）：默认 AI 静态配置一致性、
+自建 provider model 可被 pi-ai 调用、名录外第三方真实连通性（第三方走标准 HTTP，不依赖 `env.AI`，
+本地即可真调用）；其余需远程：
 
 1. 真实模型调用（本地 miniflare 无 `env.AI`）。
-2. PiHarness 是否接受自建 provider model（见上文，缺数据项）。这条同时决定**对话主链路能否在
+2. PiHarness 完整对话链路是否接受自建 provider model（缺数据项；「自建 model 可被 pi-ai 调用」这半
+   已本地验，剩「作 `defaults.model`/`setModel()` 走完整对话」需 dev）。这条同时决定**对话主链路能否在
    429 时自动切到第三方**：`callWithFallback` 目前只接在 cron 的 `agent_prompt` 规则上，
    对话侧仅把启用的 provider 注册进 registry，跨 model 重试取决于 PiHarness 自身。
-3. 名录外提供商的真实连通性（需要配好 Secret 与网络可达的 URL）。
+3. ~~名录外提供商的真实连通性~~ ✅ 已本地验（sensenova-6.8-flash-lite，走 HTTP 真调用返回正文）。
 4. 19 个工具的 schema 精确 token 数、以及误写率 p 的实际取值。
 5. Pi 1.5 的 1 秒流式丢失窗口、30 秒后台任务心跳、15 分钟 alarm 上限的实际表现。
 6. cron 实际触发间隔（依赖部署环境，最坏延迟 3599 秒）。
@@ -153,5 +157,6 @@ D7 新增的是一层 provider 装配（`createProvider` + 自建 registry），
 
 - ADR-0077：`docs/novel-cms/adr/0077-standalone-pi-module.md`
 - 技术规范：`.tasks/2026-11-09-pi-ai-module-spec.md`
+- 部署验证清单：`docs/pi/deploy-verify.md`
 - 权限模型：`docs/zh/14-authorization-data-model.md`
 - 新增模块范式：`docs/zh/09-new-module.md`

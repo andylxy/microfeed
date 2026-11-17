@@ -21,10 +21,12 @@
 import type {PiDb, PiRule} from "./types";
 import {PI_RULE_MAX_DAYS} from "@/shared/Pi";
 import {
-  advanceRule,
+  advanceRuleStatement,
   disableRule,
+  disableRuleStatement,
   dueRules,
-  finishRun,
+  finishRunStatement,
+  reclaimStaleRunningRuns,
   skipRule,
   startRun,
   toIso,
@@ -155,14 +157,19 @@ export async function fireRule(
   const nextRunIso = nextRun ? toIso(nextRun) : null;
   const nowIsoText = toIso(now);
 
+  // H1 孤儿回收：本次要开新跑 = 上一轮已死（cron 每小时一轮、同规则顺序执行不并发）。
+  // 先把该规则崩溃残留的 `running` 行判 failed，否则它会永久挂着（pruneRuleRuns 按
+  // OFFSET 留 500，不按 status 回收）。放在 startRun 之前，三条分支都覆盖。
+  await reclaimStaleRunningRuns(db, rule.id);
+
   if (nextRun === null) {
     // 超 400 天无合法时刻 / spec 非法 → 关规则并留 failed 记录（不静默）。
     await startRun(db, runId, rule.id);
-    await finishRun(
-      db, runId, "failed", null,
-      "no valid schedule within 400 days",
-    );
-    await disableRule(db, rule.id);
+    // 终结执行记录 + 关规则原子提交：避免「记了 failed 但规则还开着」的下小时重扫。
+    await db.batch([
+      finishRunStatement(db, runId, "failed", null, "no valid schedule within 400 days"),
+      disableRuleStatement(db, rule.id),
+    ]);
     return {ruleId: rule.id, status: "failed", nextRunAt: null, error: "no valid schedule within 400 days"};
   }
 
@@ -177,14 +184,20 @@ export async function fireRule(
     } else {
       result = rule.message;
     }
-    await finishRun(db, runId, "ok", result, null);
-    await advanceRule(db, rule.id, nowIsoText, nextRunIso, true);
+    // 终结执行记录 + 推进游标必须原子：否则「记了 ok 但游标没推」会让下一小时
+    // cron 把同一条规则再跑一遍（重复执行 / run_count 多加）。db.batch 整批回滚。
+    await db.batch([
+      finishRunStatement(db, runId, "ok", result, null),
+      advanceRuleStatement(db, rule.id, nowIsoText, nextRunIso, true),
+    ]);
     return {ruleId: rule.id, status: "ok", nextRunAt: nextRunIso};
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    await finishRun(db, runId, "failed", null, message);
-    // 失败仍推进游标：否则同一规则每小时重复失败，无限堆积执行记录。
-    await advanceRule(db, rule.id, nowIsoText, nextRunIso, true);
+    // 失败仍推进游标：否则同一规则每小时重复失败，无限堆积执行记录。同样原子提交。
+    await db.batch([
+      finishRunStatement(db, runId, "failed", null, message),
+      advanceRuleStatement(db, rule.id, nowIsoText, nextRunIso, true),
+    ]);
     return {ruleId: rule.id, status: "failed", nextRunAt: nextRunIso, error: message};
   }
 }
@@ -205,21 +218,30 @@ export async function scanDueRules(
   const due = await dueRules(db, toIso(now));
   const results: PiFireResult[] = [];
   for (const rule of due) {
-    if (!shouldRunMissed(now, rule)) {
-      const next = computeNextRun(rule.scheduleSpec, rule.timezone, now);
-      if (next === null) {
-        await disableRule(db, rule.id);
-        results.push({
-          ruleId: rule.id, status: "failed", nextRunAt: null,
-          error: "no valid schedule within 400 days",
-        });
-      } else {
-        await skipRule(db, rule.id, toIso(next));
-        results.push({ruleId: rule.id, status: "ok", nextRunAt: toIso(next)});
+    // 逐条隔离：单条规则的 D1 抖动（如 startRun 抛错）不得中断整批扫描，
+    // 否则当小时剩余到期规则全部不执行。这里记一条 failed，游标不推，下小时重扫。
+    try {
+      if (!shouldRunMissed(now, rule)) {
+        const next = computeNextRun(rule.scheduleSpec, rule.timezone, now);
+        if (next === null) {
+          await disableRule(db, rule.id);
+          results.push({
+            ruleId: rule.id, status: "failed", nextRunAt: null,
+            error: "no valid schedule within 400 days",
+          });
+        } else {
+          await skipRule(db, rule.id, toIso(next));
+          results.push({ruleId: rule.id, status: "ok", nextRunAt: toIso(next)});
+        }
+        continue;
       }
-      continue;
+      results.push(await fireRule(db, rule, rule.ownerUserId, now, newRunId(), runner));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      results.push({
+        ruleId: rule.id, status: "failed", nextRunAt: rule.nextRunAt, error: message,
+      });
     }
-    results.push(await fireRule(db, rule, rule.ownerUserId, now, newRunId(), runner));
   }
   return results;
 }

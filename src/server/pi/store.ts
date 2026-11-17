@@ -952,25 +952,33 @@ export async function dueRules(db: PiDb, now: string, limit = 200): Promise<PiDu
   }));
 }
 
-/** 规则执行后推进游标：last_run_at/next_run_at/run_count 同一条 UPDATE。 */
-export async function advanceRule(
+/** advanceRule 的 statement 形态：只绑定不执行，供 `fireRule` 用 db.batch 与 finishRun 原子提交。 */
+export function advanceRuleStatement(
   db: PiDb,
   ruleId: string,
   lastRunAt: string,
   nextRunAt: string | null,
   enabled: boolean,
-): Promise<void> {
-  await db.prepare(
+): PiDbPreparedStatement {
+  return db.prepare(
     "UPDATE pi_rule SET last_run_at = ?, next_run_at = ?, run_count = run_count + 1, enabled = ?, updated_at = ? WHERE id = ?",
-  ).bind(lastRunAt, nextRunAt, enabled ? 1 : 0, lastRunAt, ruleId).run();
+  ).bind(lastRunAt, nextRunAt, enabled ? 1 : 0, lastRunAt, ruleId);
+}
+
+/** disableRule 的 statement 形态：只绑定不执行，供 `fireRule` 关规则分支用 db.batch 与 finishRun 原子提交。 */
+export function disableRuleStatement(
+  db: PiDb,
+  ruleId: string,
+): PiDbPreparedStatement {
+  const now = nowIso();
+  return db.prepare(
+    "UPDATE pi_rule SET enabled = 0, next_run_at = NULL, updated_at = ? WHERE id = ?",
+  ).bind(now, ruleId);
 }
 
 /** 关闭规则（computeNextRun 超 400 天时用；与 advanceRule 分开以免 run_count 被推）。 */
 export async function disableRule(db: PiDb, ruleId: string): Promise<void> {
-  const now = nowIso();
-  await db.prepare(
-    "UPDATE pi_rule SET enabled = 0, next_run_at = NULL, updated_at = ? WHERE id = ?",
-  ).bind(now, ruleId).run();
+  await disableRuleStatement(db, ruleId).run();
 }
 
 /** 跳过一次陈旧触发点：只推 next_run_at，不增 run_count、不写执行记录。 */
@@ -1000,6 +1008,34 @@ export async function startRun(
   };
 }
 
+/** H1 孤儿回收：把某规则遗留的 `status='running'` 行判 failed。
+ *  本次要开新跑 = 上一轮已死（cron 每小时一轮、同规则顺序执行不并发），
+ *  否则崩溃残留的 running 行会永久挂着（pruneRuleRuns 按 OFFSET 留 500，不按 status 回收）。 */
+export async function reclaimStaleRunningRuns(
+  db: PiDb,
+  ruleId: string,
+): Promise<number> {
+  const now = nowIso();
+  const result = await db.prepare(
+    "UPDATE pi_rule_run SET finished_at = ?, status = 'failed', error = ? WHERE rule_id = ? AND status = 'running'",
+  ).bind(now, "stale running run reclaimed by a newer fire", ruleId).run();
+  return result.meta?.changes ?? 0;
+}
+
+/** finishRun 的 statement 形态：只绑定不执行，供 `fireRule` 用 db.batch 与 advanceRule 原子提交。 */
+export function finishRunStatement(
+  db: PiDb,
+  id: string,
+  status: "ok" | "failed",
+  result?: string | null,
+  error?: string | null,
+): PiDbPreparedStatement {
+  const now = nowIso();
+  return db.prepare(
+    "UPDATE pi_rule_run SET finished_at = ?, status = ?, result = ?, error = ? WHERE id = ?",
+  ).bind(now, status, result ?? null, error ?? null, id);
+}
+
 export async function finishRun(
   db: PiDb,
   id: string,
@@ -1007,10 +1043,7 @@ export async function finishRun(
   result?: string | null,
   error?: string | null,
 ): Promise<void> {
-  const now = nowIso();
-  await db.prepare(
-    "UPDATE pi_rule_run SET finished_at = ?, status = ?, result = ?, error = ? WHERE id = ?",
-  ).bind(now, status, result ?? null, error ?? null, id).run();
+  await finishRunStatement(db, id, status, result, error).run();
 }
 
 /** d1scan:ignore 走 pi_rule_run_rule (rule_id, started_at) 左前缀，每规则取前 N 条。 */
