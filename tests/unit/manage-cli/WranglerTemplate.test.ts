@@ -203,7 +203,7 @@ describe("Wrangler configuration template", () => {
       "utf8",
     );
     // 只剥整行 `//` 注释后必须仍能解析：静态段里的行内注释会让 :31 的
-    // JSON.parse 抛 SyntaxError，而错误信息指向的是模板而非调用点。
+    // JSON.parse 抛 SyntaxError，错误信息指向模板自身，不指向测试调用点。
     expect(() => JSON.parse(stripLineComments(
       template
         .replace("__WORKERS_DEV__", "true")

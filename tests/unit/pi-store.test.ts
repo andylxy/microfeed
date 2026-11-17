@@ -212,8 +212,8 @@ describe("correctFact：新建 + 退役同 batch", () => {
   });
 });
 
-describe("resolveFactReview：exactly-once", () => {
-  it("supersede 同批把 fact 转 historical 并指向 other", async () => {
+describe("resolveFactReview：exactly-once + 四动作", () => {
+  it("replace 同批把 fact 转 historical 并指向 other", async () => {
     const db = emptyPiDatabase();
     const a = await createFact(db, OWNER, nextId("f"), {content: "A"});
     const b = await createFact(db, OWNER, nextId("f"), {content: "B"});
@@ -221,12 +221,12 @@ describe("resolveFactReview：exactly-once", () => {
       factId: a.id, otherId: b.id, relationship: "contradiction",
     });
 
-    const resolved = await resolveFactReview(db, OWNER, review.id, "supersede");
+    const resolved = await resolveFactReview(db, OWNER, review.id, "replace");
     expect(resolved?.resolvedAt).not.toBeNull();
     expect((await getFact(db, OWNER, a.id))?.supersededBy).toBe(b.id);
   });
 
-  it("dismiss 只置 resolved_at，不动事实", async () => {
+  it("discard 软删 other，fact 保持 active", async () => {
     const db = emptyPiDatabase();
     const a = await createFact(db, OWNER, nextId("f"), {content: "A"});
     const b = await createFact(db, OWNER, nextId("f"), {content: "B"});
@@ -234,8 +234,39 @@ describe("resolveFactReview：exactly-once", () => {
       factId: a.id, otherId: b.id, relationship: "possible_update",
     });
 
-    expect(await resolveFactReview(db, OWNER, review.id, "dismiss")).not.toBeNull();
+    expect(await resolveFactReview(db, OWNER, review.id, "discard")).not.toBeNull();
     expect((await getFact(db, OWNER, a.id))?.status).toBe("active");
+    expect(await getFact(db, OWNER, b.id)).toBeNull();
+  });
+
+  it("merge 把 other 正文并入 fact，other 转 historical 指回 fact", async () => {
+    const db = emptyPiDatabase();
+    const a = await createFact(db, OWNER, nextId("f"), {content: "黄芪补气"});
+    const b = await createFact(db, OWNER, nextId("f"), {content: "黄芪固表"});
+    const review = await createFactReview(db, OWNER, nextId("r"), {
+      factId: a.id, otherId: b.id, relationship: "refines",
+    });
+
+    expect(await resolveFactReview(db, OWNER, review.id, "merge")).not.toBeNull();
+    const fact = await getFact(db, OWNER, a.id);
+    expect(fact?.content).toBe("黄芪补气\n黄芪固表");
+    expect(fact?.status).toBe("active");
+    const other = await getFact(db, OWNER, b.id);
+    expect(other?.status).toBe("historical");
+    expect(other?.supersededBy).toBe(a.id);
+  });
+
+  it("keep_both 只置 resolved_at，两侧都保持 active", async () => {
+    const db = emptyPiDatabase();
+    const a = await createFact(db, OWNER, nextId("f"), {content: "A"});
+    const b = await createFact(db, OWNER, nextId("f"), {content: "B"});
+    const review = await createFactReview(db, OWNER, nextId("r"), {
+      factId: a.id, otherId: b.id, relationship: "possible_update",
+    });
+
+    expect(await resolveFactReview(db, OWNER, review.id, "keep_both")).not.toBeNull();
+    expect((await getFact(db, OWNER, a.id))?.status).toBe("active");
+    expect((await getFact(db, OWNER, b.id))?.status).toBe("active");
   });
 
   it("重复处理同一条评审返回 null（第二次不再生效）", async () => {
@@ -246,8 +277,8 @@ describe("resolveFactReview：exactly-once", () => {
       factId: a.id, otherId: b.id, relationship: "contradiction",
     });
 
-    expect(await resolveFactReview(db, OWNER, review.id, "supersede")).not.toBeNull();
-    expect(await resolveFactReview(db, OWNER, review.id, "supersede")).toBeNull();
+    expect(await resolveFactReview(db, OWNER, review.id, "replace")).not.toBeNull();
+    expect(await resolveFactReview(db, OWNER, review.id, "replace")).toBeNull();
   });
 
   it("跨账号处理 0 行命中", async () => {
@@ -258,7 +289,7 @@ describe("resolveFactReview：exactly-once", () => {
       factId: a.id, otherId: b.id, relationship: "contradiction",
     });
 
-    expect(await resolveFactReview(db, OTHER, review.id, "supersede")).toBeNull();
+    expect(await resolveFactReview(db, OTHER, review.id, "replace")).toBeNull();
     expect((await getFact(db, OWNER, a.id))?.status).toBe("active");
   });
 });

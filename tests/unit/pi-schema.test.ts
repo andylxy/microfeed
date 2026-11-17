@@ -11,6 +11,7 @@ import {describe, expect, it} from "vitest";
 import {
   PI_FACT_CONTENT_MAX,
   PI_NOTE_CONTENT_MAX,
+  PI_NOTE_CREATE_CONTENT_MAX,
   PI_PROMPT_MAX_LENGTH,
   piFactCorrectSchema,
   piFactCreateSchema,
@@ -115,25 +116,26 @@ describe("piFactReviewCreateSchema", () => {
 });
 
 describe("piNoteCreateSchema / piNoteUpdateSchema", () => {
-  it("空对象通过（标题与正文都可空）", () => {
-    expect(piNoteCreateSchema.safeParse({}).success).toBe(true);
+  it("create 必填 title 与 content（方案 §6：title 1–200、content 0–50,000）", () => {
+    expect(piNoteCreateSchema.safeParse({}).success).toBe(false);
+    expect(piNoteCreateSchema.safeParse({title: "标题"}).success).toBe(false);
+    expect(piNoteCreateSchema.safeParse({title: "标题", content: ""}).success).toBe(true);
+    expect(piNoteCreateSchema.safeParse({title: "", content: ""}).success).toBe(false);
   });
 
-  it(`正文上界 ${PI_NOTE_CONTENT_MAX}`, () => {
-    expect(piNoteCreateSchema.safeParse({content: fill(PI_NOTE_CONTENT_MAX)}).success).toBe(true);
-    expect(piNoteCreateSchema.safeParse({content: fill(PI_NOTE_CONTENT_MAX + 1)}).success).toBe(false);
+  it(`create 正文上界 ${PI_NOTE_CREATE_CONTENT_MAX}（patch 才放行到 ${PI_NOTE_CONTENT_MAX}）`, () => {
+    expect(piNoteCreateSchema.safeParse({title: "t", content: fill(PI_NOTE_CREATE_CONTENT_MAX)}).success).toBe(true);
+    expect(piNoteCreateSchema.safeParse({title: "t", content: fill(PI_NOTE_CREATE_CONTENT_MAX + 1)}).success).toBe(false);
   });
 
-  it("update 的 append 不能为空串（空追加是无意义写）", () => {
-    expect(piNoteUpdateSchema.safeParse({append: ""}).success).toBe(false);
-    expect(piNoteUpdateSchema.safeParse({append: "补一句"}).success).toBe(true);
+  it("update 的 content 是追加语义：空串拒、非空过", () => {
+    expect(piNoteUpdateSchema.safeParse({content: ""}).success).toBe(false);
+    expect(piNoteUpdateSchema.safeParse({content: "补一句"}).success).toBe(true);
+    expect(piNoteUpdateSchema.safeParse({content: fill(PI_NOTE_CONTENT_MAX + 1)}).success).toBe(false);
   });
 
-  it("update 不允许传 content（整段覆盖要走 append 语义）", () => {
-    const parsed = piNoteUpdateSchema.safeParse({content: "整段替换"});
-    // 未知键被 strip 掉：解析成功，但结果里没有 content。
-    expect(parsed.success).toBe(true);
-    expect(parsed.success && "content" in parsed.data).toBe(false);
+  it("update 的 title 不能是空串", () => {
+    expect(piNoteUpdateSchema.safeParse({title: ""}).success).toBe(false);
   });
 });
 

@@ -10,13 +10,13 @@
 
 import {describe, expect, it, vi} from "vitest";
 
-import {AppError} from "@/shared/errors";
 import {piAiProviderCreateSchema, isSafePiProviderUrl} from "@/shared/Pi";
 import {
+  buildModels,
   callWithFallback,
   isRetryable,
   modelTargets,
-  providerRowProblem,
+  providerDefect,
   type PiModelLookup,
 } from "@/server/pi/providers";
 import {
@@ -31,6 +31,7 @@ import {
   toggleAiProvider,
   deleteAiProvider,
 } from "@/server/pi/store";
+import {expectPiError} from "./support/pi-errors";
 import {emptyPiDatabase, type PiSqliteDb} from "./support/pi-sqlite-db";
 
 const OWNER = "u1";
@@ -68,20 +69,6 @@ function first<T>(items: readonly T[]): T {
   return value;
 }
 
-async function expectPiError(
-  run: () => Promise<unknown>,
-  key: string,
-  status: number,
-): Promise<void> {
-  const error = await run().then(
-    () => null,
-    (thrown: unknown) => thrown,
-  );
-  expect(error).toBeInstanceOf(AppError);
-  expect((error as AppError).i18nKey).toBe(key);
-  expect((error as AppError).status).toBe(status);
-}
-
 describe("isSafePiProviderUrl", () => {
   it("https 公网地址通过", () => {
     expect(isSafePiProviderUrl("https://api.openai.com/v1")).toBe(true);
@@ -111,6 +98,39 @@ describe("isSafePiProviderUrl", () => {
     }
   });
 
+  it("非规范写法与尾点绕过都被拦", () => {
+    for (const url of [
+      // 尾点 = 同一个根区全限定名，DNS 解析结果与不带点相同。
+      "https://localhost./v1",
+      "https://LOCALHOST./v1",
+      "https://internal.local./v1",
+      // WHATWG URL 会先把这些归一成 127.0.0.1，再交给同一套正则。
+      "https://2130706433/v1",
+      "https://0x7f000001/v1",
+      "https://0177.0.0.1/v1",
+      "https://127.0.0.1./v1",
+      // CGNAT 与内网专有名。
+      "https://100.64.0.1/v1",
+      "https://metadata.google.internal/v1",
+    ]) {
+      expect(isSafePiProviderUrl(url), url).toBe(false);
+    }
+  });
+
+  it("IPv6 的 ULA / 链路本地 / IPv4-mapped 也拒绝", () => {
+    for (const url of [
+      "https://[fd00::1]/v1",
+      "https://[fc00::1]/v1",
+      "https://[fe80::1]/v1",
+      "https://[febf::1]/v1",
+      "https://[::ffff:127.0.0.1]/v1",
+    ]) {
+      expect(isSafePiProviderUrl(url), url).toBe(false);
+    }
+    // 公网 IPv6 仍放行，别把整段 IPv6 关掉。
+    expect(isSafePiProviderUrl("https://[2606:4700:4700::1111]/v1")).toBe(true);
+  });
+
   it("带凭据的 URL 拒绝（密钥会进请求行与日志）", () => {
     expect(isSafePiProviderUrl("https://user:pass@api.example.com/v1")).toBe(false);
   });
@@ -136,9 +156,39 @@ describe("piAiProviderCreateSchema", () => {
       baseUrl: "https://api.example.com/v1",
       modelId: "m1",
     };
-    expect(piAiProviderCreateSchema.safeParse({...base, apiKeyRef: "PI_OPENAI_KEY"}).success).toBe(true);
-    expect(piAiProviderCreateSchema.safeParse({...base, apiKeyRef: "sk-live-abc123"}).success).toBe(false);
-    expect(piAiProviderCreateSchema.safeParse({...base, apiKeyRef: "lower_case"}).success).toBe(false);
+    const ok = ["PI_OPENAI_KEY", "openai_key", "_private"];
+    for (const apiKeyRef of ok) {
+      expect(piAiProviderCreateSchema.safeParse({...base, apiKeyRef}).success, apiKeyRef).toBe(true);
+    }
+    // 真实密钥普遍带连字符或点号；数字开头与超长也不合格。
+    const bad = ["sk-live-abc123", "sk.live.abc", "1ABC", "A".repeat(101), ""];
+    for (const apiKeyRef of bad) {
+      expect(piAiProviderCreateSchema.safeParse({...base, apiKeyRef}).success, apiKeyRef).toBe(false);
+    }
+  });
+
+  it("base_url 在解析期就拦非 https 与内网 host", () => {
+    const base = {name: "p1", modelId: "m1", apiKeyRef: "PI_KEY"};
+    for (const baseUrl of ["http://api.example.com/v1", "https://127.0.0.1/v1", "https://[::1]/v1"]) {
+      expect(piAiProviderCreateSchema.safeParse({...base, baseUrl}).success, baseUrl).toBe(false);
+    }
+    expect(piAiProviderCreateSchema.safeParse({...base, baseUrl: "https://api.example.com/v1"}).success)
+      .toBe(true);
+  });
+
+  it("priority 取值 1–999（方案 §6）", () => {
+    const base = {
+      name: "p1",
+      baseUrl: "https://api.example.com/v1",
+      modelId: "m1",
+      apiKeyRef: "PI_KEY",
+    };
+    expect(piAiProviderCreateSchema.safeParse({...base, priority: 1}).success).toBe(true);
+    expect(piAiProviderCreateSchema.safeParse({...base, priority: 999}).success).toBe(true);
+    for (const priority of [0, 1000, -1, 1.5]) {
+      expect(piAiProviderCreateSchema.safeParse({...base, priority}).success, String(priority))
+        .toBe(false);
+    }
   });
 });
 
@@ -153,6 +203,13 @@ describe("isRetryable", () => {
     for (const status of [400, 401, 403, 404, 422]) {
       expect(isRetryable(httpError(status)), String(status)).toBe(false);
     }
+  });
+
+  it("可切列表之外的 5xx 不切（方案 §6 只认 429/500/502/503/504）", () => {
+    expect(isRetryable(httpError(501))).toBe(false);
+    expect(isRetryable(httpError(505))).toBe(false);
+    // 529（Anthropic overloaded）靠文案兜，仍可切。
+    expect(isRetryable(Object.assign(new Error("overloaded_error"), {status: 529}))).toBe(true);
   });
 
   it("超时与网络错误可切，普通错误不切", () => {
@@ -364,17 +421,60 @@ describe("provider handlers", () => {
       "errors.pi.providerConfigInvalid", 500);
     expect(first(await listAiProviders(db, OWNER)).enabled).toBe(false);
   });
+
+  it("停用不做任何校验：Secret 被删、URL 被改坏的旧行也停得掉", async () => {
+    const db = emptyPiDatabase();
+    // 一行 base_url 已坏的旧数据 + 一个Secret 缺失的环境：停用必须成功，否则
+    // 管理员会被自己锁在外面（既开不起来，也关不掉）。
+    seedProvider(db, "a", {baseUrl: "http://insecure.example.com/v1"});
+    const updated = await togglePiAiProviderHandler(db, OWNER, "a", {enabled: false}, {});
+    expect(updated.enabled).toBe(false);
+    expect(first(await listAiProviders(db, OWNER)).enabled).toBe(false);
+  });
 });
 
-describe("providerRowProblem / modelTargets", () => {
-  it("缺 Secret 与不安全 URL 都报出问题", async () => {
+describe("buildModels", () => {
+  /** 假 AI 绑定：`createAI` 只读 `binding`，不真发请求。 */
+  const aiEnv = {AI: {run: async () => ({})}, PI_MODEL_ID: "m-workers"};
+
+  it("owner 未固化（空串）时只装 Workers AI，不查库", async () => {
+    const db = emptyPiDatabase();
+    seedProvider(db, "a");
+    const models = await buildModels(db, aiEnv as unknown as Env, "");
+    expect(models.getModels().some((model) => model.provider === "a")).toBe(false);
+  });
+
+  it("启用的第三方进 registry，停用的不进", async () => {
+    const db = emptyPiDatabase();
+    seedProvider(db, "a", {priority: 10});
+    seedProvider(db, "off", {priority: 20, enabled: false});
+    const env = {...aiEnv, PI_TEST_KEY: "sk-test"};
+    const models = await buildModels(db, env as unknown as Env, OWNER);
+    const ids = models.getModels().map((model) => model.provider);
+    expect(ids).toContain("a");
+    expect(ids).not.toContain("off");
+  });
+
+  it("坏行 fast-fail 抛 500，不静默跳过（方案 §6）", async () => {
+    const db = emptyPiDatabase();
+    seedProvider(db, "a");
+    await expectPiError(
+      () => buildModels(db, aiEnv as unknown as Env, OWNER),
+      "errors.pi.providerConfigInvalid",
+      500,
+    );
+  });
+});
+
+describe("providerDefect / modelTargets", () => {
+  it("缺 Secret 与不安全 URL 都报出缺陷码", async () => {
     const db = emptyPiDatabase();
     seedProvider(db, "a");
     const row = first(await listAiProviders(db, OWNER));
-    expect(providerRowProblem({PI_TEST_KEY: "v"}, row)).toBeNull();
-    expect(providerRowProblem({}, row)).toContain("PI_TEST_KEY");
-    expect(providerRowProblem({PI_TEST_KEY: "v"}, {...row, baseUrl: "http://x/v1"}))
-      .toContain("https");
+    expect(providerDefect({PI_TEST_KEY: "v"}, row)).toBeNull();
+    expect(providerDefect({}, row)).toBe("secret_missing");
+    expect(providerDefect({PI_TEST_KEY: "v"}, {...row, baseUrl: "http://x/v1"}))
+      .toBe("base_url_not_https");
   });
 
   it("targets：Workers AI 第 1，其后按 priority/id，停用的不入列", async () => {

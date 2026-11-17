@@ -10,14 +10,13 @@
 import {describe, expect, it} from "vitest";
 
 import {PI_RULE_MAX_DAYS} from "@/shared/Pi";
-import {createRule, getRule, listRuleRuns} from "@/server/pi/store";
+import {createRule, getRule, listRuleRuns, toIso} from "@/server/pi/store";
 import {
   computeNextRun,
   fireRule,
   parseSchedule,
   scanDueRules,
   shouldRunMissed,
-  toIso,
 } from "@/server/pi/scheduling";
 import {emptyPiDatabase, type PiSqliteDb} from "./support/pi-sqlite-db";
 
@@ -126,7 +125,7 @@ describe("computeNextRun：日历边界", () => {
 
   it(`400 天内找不到合法时刻返回 null（上限 ${PI_RULE_MAX_DAYS} 天）`, () => {
     // daily 在合法时区下不可能落空；用 monthly:30 + 极小时区构造落空路径：
-    // 这里改用非法 spec，验证「不是死循环而是 null」。
+    // 这里改用非法 spec，验证「解析失败返回 null、不会死循环」。
     expect(computeNextRun("every:0", "UTC", NOW)).toBeNull();
   });
 });

@@ -9,7 +9,6 @@
 
 import {describe, expect, it} from "vitest";
 
-import {AppError} from "@/shared/errors";
 import {PI_ERRORS} from "@/server/pi/errors";
 import {createFact, createNote, createPiSession, getFact} from "@/server/pi/store";
 import {
@@ -28,6 +27,7 @@ import {
   togglePiAiProviderHandler,
   updatePiSessionHandler,
 } from "@/server/pi/handlers";
+import {expectPiError} from "./support/pi-errors";
 import {emptyPiDatabase, type PiSqliteDb} from "./support/pi-sqlite-db";
 
 const OWNER = "u1";
@@ -37,23 +37,6 @@ let sequence = 0;
 function nextId(prefix = "x"): string {
   sequence += 1;
   return `${prefix}${String(sequence).padStart(10, "0")}`;
-}
-
-/** 断言抛出的是指定 `AppError`（i18nKey + status 双双核对）。 */
-async function expectPiError(
-  run: () => Promise<unknown>,
-  key: string,
-  status: number,
-): Promise<void> {
-  try {
-    await run();
-  } catch (error) {
-    expect(error).toBeInstanceOf(AppError);
-    expect((error as AppError).i18nKey).toBe(key);
-    expect((error as AppError).status).toBe(status);
-    return;
-  }
-  throw new Error(`预期抛出 ${key}，实际没有抛错`);
 }
 
 function seedSession(db: PiSqliteDb, title = "会话") {
@@ -191,9 +174,9 @@ describe("ruleConflict（409）", () => {
     });
     const reviewId = (created as {id: string}).id;
 
-    await submitPiFactReviewHandler(db, OWNER, {reviewId, resolution: "dismiss"});
+    await submitPiFactReviewHandler(db, OWNER, {reviewId, action: "keep_both"});
     await expectPiError(
-      () => submitPiFactReviewHandler(db, OWNER, {reviewId, resolution: "dismiss"}),
+      () => submitPiFactReviewHandler(db, OWNER, {reviewId, action: "keep_both"}),
       PI_ERRORS.pendingActionExpired, 409,
     );
   });

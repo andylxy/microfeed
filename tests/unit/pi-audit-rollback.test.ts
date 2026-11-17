@@ -11,34 +11,17 @@
 
 import {describe, expect, it} from "vitest";
 
-import {AppError} from "@/shared/errors";
 import {
   listActionLogs,
   prepareActionLog,
   rollbackAction,
   snapshotRow,
 } from "@/server/pi/action-log";
+import {expectPiError} from "./support/pi-errors";
 import {emptyPiDatabase, type PiSqliteDb} from "./support/pi-sqlite-db";
 
 const OWNER = "u1";
 const NOW = "2026-11-17 01:00:00";
-
-/** `AppError.message` 是翻译后的文案，断言错误种类要看 `i18nKey`。 */
-async function expectPiError(
-  run: () => Promise<unknown>,
-  key: string,
-  status: number,
-): Promise<void> {
-  try {
-    await run();
-  } catch (error) {
-    expect(error).toBeInstanceOf(AppError);
-    expect((error as AppError).i18nKey).toBe(key);
-    expect((error as AppError).status).toBe(status);
-    return;
-  }
-  throw new Error(`预期抛出 ${key}，实际没有抛错`);
-}
 
 const FACT_COLUMNS =
   "id, owner_user_id, content, category, source, status, valid_from, created_at, updated_at";

@@ -10,7 +10,6 @@
 
 import {describe, expect, it} from "vitest";
 
-import {AppError} from "@/shared/errors";
 import type {PiPendingAction, PiRuleProposal} from "@/shared/Pi";
 import {
   cancelPendingAction,
@@ -21,6 +20,7 @@ import {
 } from "@/server/pi/pending-actions";
 import {rollbackAction} from "@/server/pi/action-log";
 import {getUsageDay} from "@/server/pi/store";
+import {expectPiError} from "./support/pi-errors";
 import {emptyPiDatabase, type PiSqliteDb} from "./support/pi-sqlite-db";
 
 const OWNER = "u1";
@@ -29,22 +29,6 @@ const NOW = "2026-11-17 01:00:00";
 const RULE_COLUMNS =
   "id, owner_user_id, name, kind, message, schedule_spec, timezone, enabled, next_run_at, " +
   "run_count, created_at, updated_at, deleted_at";
-
-async function expectPiError(
-  run: () => Promise<unknown>,
-  key: string,
-  status: number,
-): Promise<void> {
-  try {
-    await run();
-  } catch (error) {
-    expect(error).toBeInstanceOf(AppError);
-    expect((error as AppError).i18nKey).toBe(key);
-    expect((error as AppError).status).toBe(status);
-    return;
-  }
-  throw new Error(`预期抛出 ${key}，实际没有抛错`);
-}
 
 function seedRule(db: PiSqliteDb): void {
   db.database.prepare(
