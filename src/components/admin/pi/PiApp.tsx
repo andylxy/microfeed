@@ -8,6 +8,19 @@
 
 import {useCallback, useEffect, useState} from "react";
 
+import {
+  Activity,
+  Bot,
+  Brain,
+  CalendarClock,
+  ClipboardCheck,
+  MessageSquare,
+  NotebookPen,
+  ScrollText,
+  Server,
+  type LucideIcon,
+} from "lucide-react";
+
 import {showToast} from "@/client/ToastUtils";
 import {useTranslation} from "@/client/i18n";
 import {AdminTreeNavLayout} from "@/components/admin/shared/AdminTreeNavLayout";
@@ -49,46 +62,33 @@ export default function PiApp() {
     void loadSessions();
   }, [loadSessions]);
 
-  const tabs: {key: PiTab; label: string}[] = [
-    {key: "chat", label: t("pi.ui.tabChat")},
-    {key: "memory", label: t("pi.ui.tabMemory")},
-    {key: "notes", label: t("pi.ui.tabNotes")},
-    {key: "tasks", label: t("pi.ui.tabTasks")},
-    {key: "rules", label: t("pi.ui.tabRules")},
-    {key: "audit", label: t("pi.ui.tabAudit")},
-    {key: "pending", label: t("pi.ui.tabPending")},
-    {key: "providers", label: t("pi.ui.tabProviders")},
-    {key: "usage", label: t("pi.ui.tabUsage")},
+  const tabs: {key: PiTab; label: string; icon: LucideIcon}[] = [
+    {key: "chat", label: t("pi.ui.tabChat"), icon: MessageSquare},
+    {key: "memory", label: t("pi.ui.tabMemory"), icon: Brain},
+    {key: "notes", label: t("pi.ui.tabNotes"), icon: NotebookPen},
+    {key: "tasks", label: t("pi.ui.tabTasks"), icon: CalendarClock},
+    {key: "rules", label: t("pi.ui.tabRules"), icon: Bot},
+    {key: "audit", label: t("pi.ui.tabAudit"), icon: ScrollText},
+    {key: "pending", label: t("pi.ui.tabPending"), icon: ClipboardCheck},
+    {key: "providers", label: t("pi.ui.tabProviders"), icon: Server},
+    {key: "usage", label: t("pi.ui.tabUsage"), icon: Activity},
   ];
 
+  /** 左栏只放 9 个 tab；会话列表由 PiChatTab 自己持有，避免两份同屏。 */
   const nav = (
-    <div className="flex flex-col gap-2">
-      <div className="flex flex-col gap-1">
-        {tabs.map((item) => (
-          <Button
-            key={item.key}
-            type="button"
-            variant={tab === item.key ? "default" : "outline"}
-            onClick={() => setTab(item.key)}
-          >
-            {item.label}
-          </Button>
-        ))}
-      </div>
-      {tab === "chat" ? (
-        <div className="mt-2 flex flex-col gap-2">
-          {sessions.map((session) => (
-            <button
-              key={session.id}
-              type="button"
-              onClick={() => setCurrentId(session.id)}
-              className={`rounded-md border p-2 text-left ${session.id === currentId ? "bg-primary/10" : "bg-card"}`}
-            >
-              {session.title || t("pi.ui.sessionUntitled")}
-            </button>
-          ))}
-        </div>
-      ) : null}
+    <div className="flex flex-col gap-1">
+      {tabs.map(({key, label, icon: Icon}) => (
+        <Button
+          key={key}
+          type="button"
+          variant={tab === key ? "default" : "ghost"}
+          className="justify-start gap-2.5"
+          onClick={() => setTab(key)}
+        >
+          <Icon className="size-4 shrink-0" />
+          {label}
+        </Button>
+      ))}
     </div>
   );
 

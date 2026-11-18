@@ -8,8 +8,12 @@
 
 import {useCallback, useEffect, useState} from "react";
 
+import {Activity} from "lucide-react";
+
 import {showToast} from "@/client/ToastUtils";
 import {useTranslation} from "@/client/i18n";
+import {EmptyState} from "@/components/ui/empty-state";
+import {PageHeader} from "@/components/ui/page-header";
 import {ADMIN_URLS} from "@/shared/StringUtils";
 import type {PiUsageDay} from "@/shared/Pi";
 import {readErrorMessage} from "./piFormat";
@@ -54,38 +58,53 @@ export function PiUsageTab() {
   ];
 
   return (
-    <div className="flex flex-col gap-4">
-      <section className="rounded-[14px] border bg-card p-5 text-card-foreground shadow-xs">
-        <h2 className="text-lg font-semibold">{t("pi.usage.today")}</h2>
-        {today ? null : (
-          <p className="mt-1 text-xs text-muted-foreground">{t("pi.usage.empty")}</p>
-        )}
-        <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2">
-          {rows.map((row) => (
-            <div key={row.key} className="rounded-md border bg-background p-3">
-              <p className="text-xs text-muted-foreground">{row.label}</p>
-              <p className="text-xl font-semibold">{row.value ?? 0}</p>
-            </div>
-          ))}
-        </div>
-        <p className="mt-5 text-xs text-muted-foreground">{t("pi.usage.note")}</p>
-      </section>
+    <div className="mx-auto flex w-full max-w-3xl flex-col gap-5 px-4 py-8 md:px-8">
+      <PageHeader title={t("pi.usage.title")} description={t("pi.usage.note")} />
 
-      <section className="rounded-[14px] border bg-card p-5 text-card-foreground shadow-xs">
-        <h2 className="text-lg font-semibold">{t("pi.usage.last7")}</h2>
-        <div className="mt-4 flex flex-col gap-1">
-          {(usage?.days ?? []).map((day) => (
-            <div key={day.day} className="grid grid-cols-2 gap-2 rounded-md border bg-background p-2 text-xs md:grid-cols-6">
-              <span className="font-mono">{day.day}</span>
-              <span>{t("pi.usage.requests")}: {day.aiRequests}</span>
-              <span>{t("pi.usage.inputTokens")}: {day.inputTokens}</span>
-              <span>{t("pi.usage.outputTokens")}: {day.outputTokens}</span>
-              <span>{t("pi.usage.toolCalls")}: {day.toolCalls}</span>
-              <span>{t("pi.usage.errors")}: {day.aiErrors}</span>
+      {!usage ? (
+        <EmptyState
+          icon={<Activity />}
+          title={t("pi.usage.title")}
+          description={t("pi.usage.empty")}
+        />
+      ) : (
+        <>
+          <section className="rounded-[14px] border bg-card p-5 text-card-foreground shadow-xs">
+            <h3 className="text-sm font-medium text-muted-foreground">{t("pi.usage.today")}</h3>
+            <div className="mt-3 grid grid-cols-2 gap-3 md:grid-cols-5">
+              {rows.map((row) => (
+                <div key={row.key} className="rounded-lg border bg-background p-4">
+                  <p className="text-xs text-muted-foreground">{row.label}</p>
+                  <p className="mt-1 text-2xl font-semibold tabular-nums">{row.value ?? 0}</p>
+                </div>
+              ))}
             </div>
-          ))}
-        </div>
-      </section>
+          </section>
+
+          <section className="rounded-[14px] border bg-card p-5 text-card-foreground shadow-xs">
+            <h3 className="text-sm font-medium text-muted-foreground">{t("pi.usage.last7")}</h3>
+            <div className="mt-3 divide-y divide-border overflow-hidden rounded-lg border bg-background text-xs">
+              {(usage.days ?? []).length === 0 ? (
+                <p className="p-4 text-center text-muted-foreground">{t("pi.usage.empty")}</p>
+              ) : (
+                usage.days.map((day) => (
+                  <div
+                    key={day.day}
+                    className="grid grid-cols-2 gap-2 px-4 py-3 md:grid-cols-6"
+                  >
+                    <span className="font-mono font-medium">{day.day}</span>
+                    <span>{t("pi.usage.requests")}: <b className="tabular-nums">{day.aiRequests}</b></span>
+                    <span>{t("pi.usage.inputTokens")}: <b className="tabular-nums">{day.inputTokens}</b></span>
+                    <span>{t("pi.usage.outputTokens")}: <b className="tabular-nums">{day.outputTokens}</b></span>
+                    <span>{t("pi.usage.toolCalls")}: <b className="tabular-nums">{day.toolCalls}</b></span>
+                    <span>{t("pi.usage.errors")}: <b className="tabular-nums">{day.aiErrors}</b></span>
+                  </div>
+                ))
+              )}
+            </div>
+          </section>
+        </>
+      )}
     </div>
   );
 }

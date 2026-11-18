@@ -12,9 +12,16 @@
 
 import {useCallback, useEffect, useState} from "react";
 
+import {Plus, Server} from "lucide-react";
+
 import {showToast} from "@/client/ToastUtils";
 import {useTranslation} from "@/client/i18n";
+import AdminDialog from "@/components/admin/shared/AdminDialog";
+import {Badge} from "@/components/ui/badge";
 import {Button} from "@/components/ui/button";
+import {EmptyState} from "@/components/ui/empty-state";
+import {Input} from "@/components/ui/input";
+import {PageHeader} from "@/components/ui/page-header";
 import {ADMIN_URLS} from "@/shared/StringUtils";
 import {PI_AI_API_TYPES, type PiAiApiType, type PiAiProvider} from "@/shared/Pi";
 import {formatPiTime, readErrorMessage} from "./piFormat";
@@ -49,6 +56,7 @@ export function PiProviderTab() {
   const [entries, setEntries] = useState<PiAiProvider[]>([]);
   const [form, setForm] = useState<FormState>(EMPTY_FORM);
   const [busy, setBusy] = useState(false);
+  const [dialogOpen, setDialogOpen] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -68,6 +76,11 @@ export function PiProviderTab() {
     setForm((current) => ({...current, ...patch}));
   }, []);
 
+  const openNew = useCallback(() => {
+    setForm(EMPTY_FORM);
+    setDialogOpen(true);
+  }, []);
+
   const startEdit = useCallback((provider: PiAiProvider) => {
     setForm({
       id: provider.id,
@@ -78,6 +91,7 @@ export function PiProviderTab() {
       apiKeyRef: provider.apiKeyRef,
       priority: String(provider.priority),
     });
+    setDialogOpen(true);
   }, []);
 
   const submit = useCallback(async () => {
@@ -109,6 +123,7 @@ export function PiProviderTab() {
         return;
       }
       setForm(EMPTY_FORM);
+      setDialogOpen(false);
       void load();
     } catch {
       showToast(t("common.networkError"), "error");
@@ -157,95 +172,60 @@ export function PiProviderTab() {
   }, [form.id, load, t]);
 
   return (
-    <div className="flex flex-col gap-4">
-      <p className="text-xs text-muted-foreground">{t("pi.providers.hint")}</p>
-
-      <div className="flex flex-col gap-2 rounded-[14px] border bg-card p-4 shadow-xs">
-        <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
-          <input
-            value={form.name}
-            onChange={(event) => update({name: event.target.value})}
-            className="rounded-md border bg-background p-2"
-            placeholder={t("pi.providers.name")}
-          />
-          <input
-            value={form.baseUrl}
-            onChange={(event) => update({baseUrl: event.target.value})}
-            className="rounded-md border bg-background p-2"
-            placeholder={t("pi.providers.baseUrl")}
-          />
-          <input
-            value={form.modelId}
-            onChange={(event) => update({modelId: event.target.value})}
-            className="rounded-md border bg-background p-2"
-            placeholder={t("pi.providers.modelId")}
-          />
-          <select
-            value={form.apiType}
-            onChange={(event) => update({apiType: event.target.value as PiAiApiType})}
-            className="rounded-md border bg-background p-2"
-          >
-            {PI_AI_API_TYPES.map((apiType) => (
-              <option key={apiType} value={apiType}>{apiType}</option>
-            ))}
-          </select>
-          <input
-            value={form.apiKeyRef}
-            onChange={(event) => update({apiKeyRef: event.target.value})}
-            className="rounded-md border bg-background p-2"
-            placeholder={t("pi.providers.apiKeyRef")}
-          />
-          <input
-            value={form.priority}
-            onChange={(event) => update({priority: event.target.value})}
-            className="rounded-md border bg-background p-2"
-            placeholder={t("pi.providers.priority")}
-          />
-        </div>
-        <p className="text-xs text-muted-foreground">{t("pi.providers.secretHint")}</p>
-        <div className="flex gap-2">
-          <Button type="button" disabled={busy} onClick={() => void submit()}>
-            {form.id === "" ? t("pi.providers.create") : t("pi.providers.save")}
+    <div className="mx-auto flex w-full max-w-3xl flex-col gap-5 px-4 py-8 md:px-8">
+      <PageHeader
+        title={t("pi.ui.tabProviders")}
+        description={t("pi.providers.hint")}
+        action={
+          <Button type="button" size="sm" onClick={openNew}>
+            <Plus /> {t("pi.providers.create")}
           </Button>
-          {form.id === "" ? null : (
-            <Button type="button" variant="outline" onClick={() => setForm(EMPTY_FORM)}>
-              {t("pi.providers.cancel")}
-            </Button>
-          )}
-        </div>
-      </div>
+        }
+      />
 
-      <section className="flex flex-col gap-2">
-        {entries.length === 0 ? (
-          <p className="text-sm text-muted-foreground">{t("pi.providers.empty")}</p>
-        ) : (
-          entries.map((provider) => (
-            <div key={provider.id} className="rounded-md border bg-card p-3">
-              <div className="flex flex-wrap items-center gap-2 text-xs">
-                <span className="font-medium">{provider.name}</span>
-                <span className="font-mono text-muted-foreground">{provider.modelId}</span>
-                <span className="text-muted-foreground">{provider.apiType}</span>
-                <span className="text-muted-foreground">
-                  {t("pi.providers.priority")} {provider.priority}
-                </span>
-                <span className={provider.enabled ? "text-emerald-600" : "text-muted-foreground"}>
-                  {provider.enabled ? t("pi.providers.statusEnabled") : t("pi.providers.statusDisabled")}
-                </span>
+      {entries.length === 0 ? (
+        <EmptyState
+          icon={<Server />}
+          title={t("pi.providers.empty")}
+          action={
+            <Button type="button" size="sm" onClick={openNew}>
+              <Plus /> {t("pi.providers.create")}
+            </Button>
+          }
+        />
+      ) : (
+        <section className="divide-y divide-border overflow-hidden rounded-[14px] border bg-card shadow-xs">
+          {entries.map((provider) => (
+            <div key={provider.id} className="flex flex-wrap items-start gap-3 p-4">
+              <div className="min-w-0 flex-1 basis-[calc(100%-6rem)]">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-medium">{provider.name}</span>
+                  <Badge tone={provider.enabled ? "success" : "neutral"}>
+                    {provider.enabled
+                      ? t("pi.providers.statusEnabled")
+                      : t("pi.providers.statusDisabled")}
+                  </Badge>
+                  <Badge>{provider.apiType}</Badge>
+                  <Badge tone="accent">
+                    {t("pi.providers.priority")} {provider.priority}
+                  </Badge>
+                </div>
+                <p className="mt-1.5 break-all font-mono text-xs text-muted-foreground">
+                  {provider.baseUrl} · {provider.modelId} · {provider.apiKeyRef}
+                </p>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  {t("pi.providers.lastError")}: {provider.lastError ?? t("pi.providers.lastErrorNone")}
+                  {provider.lastErrorAt ? ` (${formatPiTime(provider.lastErrorAt)})` : ""}
+                </p>
               </div>
-              <p className="mt-1 break-all font-mono text-xs text-muted-foreground">
-                {provider.baseUrl} · {provider.apiKeyRef}
-              </p>
-              <p className="mt-1 text-xs text-muted-foreground">
-                {t("pi.providers.lastError")}: {provider.lastError ?? t("pi.providers.lastErrorNone")}
-                {provider.lastErrorAt ? ` (${formatPiTime(provider.lastErrorAt)})` : ""}
-              </p>
-              <div className="mt-2 flex flex-wrap gap-2">
-                <Button type="button" variant="outline" onClick={() => startEdit(provider)}>
+              <div className="flex shrink-0 items-center gap-1">
+                <Button type="button" variant="ghost" size="sm" onClick={() => startEdit(provider)}>
                   {t("pi.providers.edit")}
                 </Button>
                 <Button
                   type="button"
-                  variant="outline"
+                  variant="ghost"
+                  size="sm"
                   disabled={busy}
                   onClick={() => void toggle(provider)}
                 >
@@ -253,7 +233,8 @@ export function PiProviderTab() {
                 </Button>
                 <Button
                   type="button"
-                  variant="outline"
+                  variant="ghost"
+                  size="sm"
                   disabled={busy}
                   onClick={() => void remove(provider)}
                 >
@@ -261,9 +242,61 @@ export function PiProviderTab() {
                 </Button>
               </div>
             </div>
-          ))
-        )}
-      </section>
+          ))}
+        </section>
+      )}
+
+      <AdminDialog
+        open={dialogOpen}
+        onOpenChange={setDialogOpen}
+        title={form.id === "" ? t("pi.providers.create") : t("pi.providers.edit")}
+      >
+        <div className="grid gap-3 p-4">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <label className="grid gap-1.5">
+              <span className="text-xs font-medium text-muted-foreground">{t("pi.providers.name")}</span>
+              <Input value={form.name} onChange={(e) => update({name: e.target.value})} placeholder={t("pi.providers.name")} />
+            </label>
+            <label className="grid gap-1.5">
+              <span className="text-xs font-medium text-muted-foreground">{t("pi.providers.baseUrl")}</span>
+              <Input value={form.baseUrl} onChange={(e) => update({baseUrl: e.target.value})} placeholder={t("pi.providers.baseUrl")} />
+            </label>
+            <label className="grid gap-1.5">
+              <span className="text-xs font-medium text-muted-foreground">{t("pi.providers.modelId")}</span>
+              <Input value={form.modelId} onChange={(e) => update({modelId: e.target.value})} placeholder={t("pi.providers.modelId")} />
+            </label>
+            <label className="grid gap-1.5">
+              <span className="text-xs font-medium text-muted-foreground">{t("pi.providers.apiType")}</span>
+              <select
+                value={form.apiType}
+                onChange={(e) => update({apiType: e.target.value as PiAiApiType})}
+                className="h-9 rounded-[10px] border border-input bg-background px-3 text-sm"
+              >
+                {PI_AI_API_TYPES.map((apiType) => (
+                  <option key={apiType} value={apiType}>{apiType}</option>
+                ))}
+              </select>
+            </label>
+            <label className="grid gap-1.5">
+              <span className="text-xs font-medium text-muted-foreground">{t("pi.providers.apiKeyRef")}</span>
+              <Input value={form.apiKeyRef} onChange={(e) => update({apiKeyRef: e.target.value})} placeholder={t("pi.providers.apiKeyRef")} />
+            </label>
+            <label className="grid gap-1.5">
+              <span className="text-xs font-medium text-muted-foreground">{t("pi.providers.priority")}</span>
+              <Input value={form.priority} onChange={(e) => update({priority: e.target.value})} placeholder={t("pi.providers.priority")} inputMode="numeric" />
+            </label>
+          </div>
+          <p className="text-xs text-muted-foreground">{t("pi.providers.secretHint")}</p>
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="outline" onClick={() => setDialogOpen(false)}>
+              {t("pi.providers.cancel")}
+            </Button>
+            <Button type="button" disabled={busy} onClick={() => void submit()}>
+              {form.id === "" ? t("pi.providers.create") : t("pi.providers.save")}
+            </Button>
+          </div>
+        </div>
+      </AdminDialog>
     </div>
   );
 }

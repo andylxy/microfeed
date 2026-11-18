@@ -8,9 +8,14 @@
 
 import {useCallback, useEffect, useState} from "react";
 
+import {ScrollText} from "lucide-react";
+
 import {showToast} from "@/client/ToastUtils";
 import {useTranslation} from "@/client/i18n";
+import {Badge, type BadgeTone} from "@/components/ui/badge";
 import {Button} from "@/components/ui/button";
+import {EmptyState} from "@/components/ui/empty-state";
+import {PageHeader} from "@/components/ui/page-header";
 import {ADMIN_URLS} from "@/shared/StringUtils";
 import {PI_ACTION_FLAGS, PI_ACTION_SOURCES, type PiActionFlag, type PiActionLog, type PiActionSource} from "@/shared/Pi";
 import {formatPiTime, readErrorMessage} from "./piFormat";
@@ -33,6 +38,14 @@ const SOURCE_LABELS: Record<PiActionSource, string> = {
   agent: "pi.audit.sourceAgent",
   user: "pi.audit.sourceUser",
   cron: "pi.audit.sourceCron",
+};
+
+const FLAG_TONE: Record<PiActionFlag, BadgeTone> = {
+  normal: "neutral",
+  supersede: "warning",
+  delete: "danger",
+  cross_project: "warning",
+  rollback: "accent",
 };
 
 function buildQuery(flag: string, source: string, cursor?: PiActionLog): string {
@@ -90,79 +103,89 @@ export function PiAuditTab() {
   }, [fetchPage, t]);
 
   return (
-    <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-center gap-2">
-        <select
-          value={flag}
-          onChange={(event) => setFlag(event.target.value)}
-          className="rounded-md border bg-background p-2 text-sm"
-          aria-label={t("pi.audit.flag")}
-        >
-          <option value="">{t("pi.audit.allFlags")}</option>
-          {PI_ACTION_FLAGS.map((value) => (
-            <option key={value} value={value}>{t(FLAG_LABELS[value])}</option>
-          ))}
-        </select>
-        <select
-          value={source}
-          onChange={(event) => setSource(event.target.value)}
-          className="rounded-md border bg-background p-2 text-sm"
-          aria-label={t("pi.audit.source")}
-        >
-          <option value="">{t("pi.audit.allSources")}</option>
-          {PI_ACTION_SOURCES.map((value) => (
-            <option key={value} value={value}>{t(SOURCE_LABELS[value])}</option>
-          ))}
-        </select>
-      </div>
-
-      <section className="flex flex-col gap-2">
-        {entries.length === 0 ? (
-          <p className="text-sm text-muted-foreground">{t("pi.audit.empty")}</p>
-        ) : (
-          entries.map((entry) => (
-            <div
-              key={entry.id}
-              className={`rounded-md border bg-card p-3 text-xs ${entry.flag === "normal" ? "" : "border-amber-500/60"}`}
+    <div className="mx-auto flex w-full max-w-3xl flex-col gap-5 px-4 py-8 md:px-8">
+      <PageHeader
+        title={t("pi.audit.title")}
+        action={
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={flag}
+              onChange={(event) => setFlag(event.target.value)}
+              className="h-9 rounded-[10px] border border-input bg-background px-3 text-sm"
+              aria-label={t("pi.audit.flag")}
             >
+              <option value="">{t("pi.audit.allFlags")}</option>
+              {PI_ACTION_FLAGS.map((value) => (
+                <option key={value} value={value}>{t(FLAG_LABELS[value])}</option>
+              ))}
+            </select>
+            <select
+              value={source}
+              onChange={(event) => setSource(event.target.value)}
+              className="h-9 rounded-[10px] border border-input bg-background px-3 text-sm"
+              aria-label={t("pi.audit.source")}
+            >
+              <option value="">{t("pi.audit.allSources")}</option>
+              {PI_ACTION_SOURCES.map((value) => (
+                <option key={value} value={value}>{t(SOURCE_LABELS[value])}</option>
+              ))}
+            </select>
+          </div>
+        }
+      />
+
+      {entries.length === 0 ? (
+        <EmptyState icon={<ScrollText />} title={t("pi.audit.empty")} />
+      ) : (
+        <section className="divide-y divide-border overflow-hidden rounded-[14px] border bg-card shadow-xs">
+          {entries.map((entry) => (
+            <div key={entry.id} className="p-4 text-xs">
               <div className="flex flex-wrap items-center gap-2">
+                <Badge tone={FLAG_TONE[entry.flag]}>{t(FLAG_LABELS[entry.flag])}</Badge>
                 <span className="font-mono font-medium">{entry.tool}</span>
                 <span className="text-muted-foreground">
                   {entry.targetTable}/{entry.targetId}
                 </span>
-                <span className="rounded border px-1">{t(FLAG_LABELS[entry.flag])}</span>
-                <span className="text-muted-foreground">{t(SOURCE_LABELS[entry.source])}</span>
+                <Badge>{t(SOURCE_LABELS[entry.source])}</Badge>
                 <span className="ml-auto text-muted-foreground">{formatPiTime(entry.writtenAt)}</span>
               </div>
-              <div className="mt-1 grid grid-cols-1 gap-1 md:grid-cols-2">
-                <pre className="overflow-x-auto rounded bg-muted/40 p-2">{entry.beforeJson ?? "—"}</pre>
-                <pre className="overflow-x-auto rounded bg-muted/40 p-2">{entry.afterJson ?? "—"}</pre>
+              <div className="mt-2 grid grid-cols-1 gap-2 md:grid-cols-2">
+                <div className="rounded-lg bg-muted/50 p-2">
+                  <p className="mb-1 text-[10px] uppercase text-muted-foreground">{t("pi.audit.before")}</p>
+                  <pre className="overflow-x-auto whitespace-pre-wrap break-all">{entry.beforeJson ?? "—"}</pre>
+                </div>
+                <div className="rounded-lg bg-muted/50 p-2">
+                  <p className="mb-1 text-[10px] uppercase text-muted-foreground">{t("pi.audit.after")}</p>
+                  <pre className="overflow-x-auto whitespace-pre-wrap break-all">{entry.afterJson ?? "—"}</pre>
+                </div>
               </div>
-              <div className="mt-2 flex items-center gap-2">
+              <div className="mt-2">
                 {entry.rolledBackAt ? (
                   <span className="text-muted-foreground">
                     {t("pi.audit.rolledBack")} · {formatPiTime(entry.rolledBackAt)}
                   </span>
                 ) : (
-                  <Button type="button" variant="outline" onClick={() => void rollback(entry)}>
+                  <Button type="button" variant="ghost" size="sm" onClick={() => void rollback(entry)}>
                     {t("pi.audit.rollback")}
                   </Button>
                 )}
               </div>
             </div>
-          ))
-        )}
-      </section>
+          ))}
+        </section>
+      )}
 
       {hasMore ? (
-        <Button
-          type="button"
-          variant="outline"
-          disabled={loading}
-          onClick={() => void fetchPage(entries[entries.length - 1])}
-        >
-          {t("pi.audit.more")}
-        </Button>
+        <div className="flex justify-center">
+          <Button
+            type="button"
+            variant="outline"
+            disabled={loading}
+            onClick={() => void fetchPage(entries[entries.length - 1])}
+          >
+            {t("pi.audit.more")}
+          </Button>
+        </div>
       ) : null}
     </div>
   );

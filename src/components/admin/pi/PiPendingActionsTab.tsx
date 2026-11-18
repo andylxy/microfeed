@@ -8,9 +8,14 @@
 
 import {useCallback, useEffect, useState} from "react";
 
+import {ClipboardCheck} from "lucide-react";
+
 import {showToast} from "@/client/ToastUtils";
 import {useTranslation} from "@/client/i18n";
+import {Badge} from "@/components/ui/badge";
 import {Button} from "@/components/ui/button";
+import {EmptyState} from "@/components/ui/empty-state";
+import {PageHeader} from "@/components/ui/page-header";
 import {ADMIN_URLS} from "@/shared/StringUtils";
 import type {PiPendingAction, PiRuleProposal} from "@/shared/Pi";
 import {formatPiTime, readErrorMessage} from "./piFormat";
@@ -86,16 +91,19 @@ export function PiPendingActionsTab() {
   }, [load, t]);
 
   return (
-    <div className="flex flex-col gap-4">
-      <p className="text-xs text-muted-foreground">{t("pi.actions.confirmHint")}</p>
-      <section className="flex flex-col gap-2">
-        {entries.length === 0 ? (
-          <p className="text-sm text-muted-foreground">{t("pi.actions.empty")}</p>
-        ) : (
-          entries.map((entry) => (
-            <div key={entry.id} className="rounded-md border bg-card p-3">
+    <div className="mx-auto flex w-full max-w-3xl flex-col gap-5 px-4 py-8 md:px-8">
+      <PageHeader
+        title={t("pi.actions.title")}
+        description={t("pi.actions.confirmHint")}
+      />
+      {entries.length === 0 ? (
+        <EmptyState icon={<ClipboardCheck />} title={t("pi.actions.empty")} />
+      ) : (
+        <section className="flex flex-col gap-3">
+          {entries.map((entry) => (
+            <div key={entry.id} className="rounded-[14px] border bg-card p-4 shadow-xs">
               <div className="flex flex-wrap items-center gap-2 text-xs">
-                <span className="font-mono font-medium">{entry.tool}</span>
+                <Badge tone="accent"><span className="font-mono">{entry.tool}</span></Badge>
                 <span className="text-muted-foreground">
                   {t("pi.actions.targetVersion")} {entry.targetVersion}
                 </span>
@@ -103,18 +111,13 @@ export function PiPendingActionsTab() {
                   {t("pi.actions.expiresAt")}: {formatPiTime(entry.expiresAt)}
                 </span>
               </div>
-              <p className="mt-1 text-sm">{entry.preview || parsePreview(entry)}</p>
-              {entry.preview ? (
-                <p className="mt-1 text-xs text-muted-foreground">{parsePreview(entry)}</p>
-              ) : null}
-              <div className="mt-2 flex gap-2">
-                <Button
-                  type="button"
-                  disabled={busyId === entry.id}
-                  onClick={() => void confirm(entry.id)}
-                >
-                  {t("pi.actions.confirm")}
-                </Button>
+              <div className="mt-3 rounded-lg bg-muted/60 px-3 py-2">
+                <p className="text-sm font-medium">{entry.preview || parsePreview(entry)}</p>
+                {entry.preview ? (
+                  <p className="mt-1 font-mono text-xs text-muted-foreground">{parsePreview(entry)}</p>
+                ) : null}
+              </div>
+              <div className="mt-3 flex justify-end gap-2">
                 <Button
                   type="button"
                   variant="outline"
@@ -123,11 +126,18 @@ export function PiPendingActionsTab() {
                 >
                   {t("pi.actions.cancel")}
                 </Button>
+                <Button
+                  type="button"
+                  disabled={busyId === entry.id}
+                  onClick={() => void confirm(entry.id)}
+                >
+                  {t("pi.actions.confirm")}
+                </Button>
               </div>
             </div>
-          ))
-        )}
-      </section>
+          ))}
+        </section>
+      )}
     </div>
   );
 }
