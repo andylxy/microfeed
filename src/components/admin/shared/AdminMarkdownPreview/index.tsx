@@ -2,6 +2,7 @@ import {useColorMode} from "@/client/useColorMode";
 import MarkdownPreview from "@uiw/react-markdown-preview";
 import remarkBreaks from "remark-breaks";
 import remarkNoIndentedCode from "@/components/admin/shared/AdminMarkdownEditor/remarkNoIndentedCode";
+import remarkNoRawHtml from "@/components/admin/shared/AdminMarkdownEditor/remarkNoRawHtml";
 
 /**
  * 后台只读 Markdown 预览的统一容器。
@@ -22,29 +23,44 @@ import remarkNoIndentedCode from "@/components/admin/shared/AdminMarkdownEditor/
 
 // 逐层约束：根容器与内部 pre/table/img 全部 min-w-0 + max-w-full，超长内容由
 // overflow-x-auto 在容器内消化。这套 class 与 AdminMarkdownEditor 编辑态预览同源。
-const CONTAINER_CLASS =
-  "w-full min-w-0 max-w-full overflow-x-auto break-words rounded-md border bg-muted/30 p-4 text-sm [&_.wmde-markdown]:min-w-0 [&_.wmde-markdown]:max-w-full [&_.wmde-markdown]:overflow-x-auto [&_.wmde-markdown]:break-words [&_img]:max-w-full [&_pre]:min-w-0 [&_pre]:max-w-full [&_pre]:overflow-x-auto [&_.wmde-markdown_pre_code]:whitespace-pre-wrap! [&_table]:min-w-0 [&_table]:max-w-full [&_table]:overflow-x-auto";
+// 卡片态与裸态共用这段约束，只在外层追加各自的边框/底色/字号。
+const COMMON_CONSTRAINTS =
+  "w-full min-w-0 max-w-full overflow-x-auto break-words [&_.wmde-markdown]:min-w-0 [&_.wmde-markdown]:max-w-full [&_.wmde-markdown]:overflow-x-auto [&_.wmde-markdown]:break-words [&_img]:max-w-full [&_pre]:min-w-0 [&_pre]:max-w-full [&_pre]:overflow-x-auto [&_.wmde-markdown_pre_code]:whitespace-pre-wrap! [&_table]:min-w-0 [&_table]:max-w-full [&_table]:overflow-x-auto";
+const CONTAINER_CLASS = `${COMMON_CONSTRAINTS} rounded-md border bg-muted/30 p-4 text-sm`;
+/** 聊天气泡里的裸渲染：保留逐层防撑破约束，去掉卡片边框/底色/内边距。 */
+const BARE_CLASS = `${COMMON_CONSTRAINTS} text-[15px] leading-7`;
 
 export interface AdminMarkdownPreviewProps {
   /** Markdown 源码，原样渲染不改写（$ 标记等原样呈现） */
   source: string;
   /** 附加到外层容器的 class（例如外间距）；逐层约束 class 始终保留 */
   className?: string;
+  /** card = 详情页只读卡片（默认）；bare = 对话气泡等无边框容器。 */
+  variant?: "card" | "bare";
+  /**
+   * 把源码里的原始 HTML 还原成可见文本（AI 回复必须开）。
+   * 预览库固定带 rehype-raw，没有 props 可以关，改用 remark 插件在解析阶段去掉 html 节点。
+   */
+  skipHtml?: boolean;
 }
 
 export default function AdminMarkdownPreview({
   source,
   className,
+  variant = "card",
+  skipHtml = false,
 }: AdminMarkdownPreviewProps) {
   const colorMode = useColorMode();
+  const base = variant === "bare" ? BARE_CLASS : CONTAINER_CLASS;
+  const remarkPlugins = skipHtml
+    ? [remarkBreaks, remarkNoIndentedCode, remarkNoRawHtml]
+    : [remarkBreaks, remarkNoIndentedCode];
   return (
     <div
-      className={
-        className ? `${CONTAINER_CLASS} ${className}` : CONTAINER_CLASS
-      }
+      className={className ? `${base} ${className}` : base}
     >
       <MarkdownPreview
-        remarkPlugins={[remarkBreaks, remarkNoIndentedCode]}
+        remarkPlugins={remarkPlugins}
         source={source}
         wrapperElement={
           colorMode ? {"data-color-mode": colorMode} : undefined
