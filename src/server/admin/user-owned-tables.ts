@@ -30,8 +30,9 @@ export const USER_OWNED_TABLES = [
   {column: "user_id", table: "ext_user_permissions"},
   {column: "user_id", table: "ext_user_roles"},
   {column: "user_id", table: "ext_user_security"},
-  // Pi 助手（ADR-0077）：全部以 owner_user_id 划账号归属；漏登记时删 1 个账号
-  // 留 N 行孤儿（会话/事实/评审/笔记/任务/规则/审计/待确认/用量/提供商）。
+  // Pi 助手（ADR-0077）：个人数据以 owner_user_id 划账号归属；漏登记时删 1 个
+  // 账号留 N 行孤儿（会话/事实/评审/笔记/任务/规则/审计/待确认/用量）。
+  // `pi_ai_provider` 是全站配置（ADR-0079），不随创建者删号移除，见下方豁免清单。
   {column: "owner_user_id", table: "pi_session"},
   {column: "owner_user_id", table: "pi_fact"},
   {column: "owner_user_id", table: "pi_fact_review"},
@@ -41,13 +42,14 @@ export const USER_OWNED_TABLES = [
   {column: "owner_user_id", table: "pi_action_log"},
   {column: "owner_user_id", table: "pi_pending_action"},
   {column: "owner_user_id", table: "pi_usage_daily"},
-  {column: "owner_user_id", table: "pi_ai_provider"},
 ] as const;
 
 /**
- * 账号删除后仍需保留的表：审计流水独立于账号生命周期。
+ * 账号删除后仍需保留的表。
  *
- * 这张表记的是 API 调用流水（本机 13,068 行），账号消失后仍需可查。不要因为
- * 「补全清单」把它一起清掉。
+ * - `ext_api_access_log`：审计流水独立于账号生命周期（本机 13,068 行），账号消失后
+ *   仍需可查。不要因为「补全清单」把它一起清掉。
+ * - `pi_ai_provider`：全站 AI 接入配置（ADR-0079）。`owner_user_id` 只是创建者审计列，
+ *   删掉创建者不能连带删掉全站正在用的 provider 配置。
  */
-export const USER_DELETE_EXEMPT = ["ext_api_access_log"] as const;
+export const USER_DELETE_EXEMPT = ["ext_api_access_log", "pi_ai_provider"] as const;

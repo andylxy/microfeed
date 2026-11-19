@@ -11,10 +11,10 @@ import {
 import {requireRbac} from "@/server/rbac/guard";
 import {PERMISSION_CODES} from "@/shared/Constants";
 
-/** 单规则读（GET）/ 改（PUT，改 spec/时区/启用会重算 next_run_at）/ 软删（DELETE）。 */
+/** 单规则读（GET）/ 改（PUT，改 spec/时区/启用会重算 next_run_at）/ 物理删（DELETE，连同执行记录与待确认提议）。 */
 export const GET: APIRoute = async ({locals, params, request}) => {
   const guard = await requireRbac(
-    locals, PERMISSION_CODES.CONTENT_PI_READ, request, env.FEED_DB,
+    locals, PERMISSION_CODES.CONTENT_PI_RULES_READ, request, env.FEED_DB,
   );
   if (guard) return guard;
   try {
@@ -33,7 +33,7 @@ export const GET: APIRoute = async ({locals, params, request}) => {
 
 export const PUT: APIRoute = async ({locals, params, request}) => {
   const guard = await requireRbac(
-    locals, PERMISSION_CODES.CONTENT_PI_MANAGE, request, env.FEED_DB,
+    locals, PERMISSION_CODES.CONTENT_PI_RULES_MANAGE, request, env.FEED_DB,
   );
   if (guard) return guard;
   const body = await request.json().catch(() => null);
@@ -54,7 +54,7 @@ export const PUT: APIRoute = async ({locals, params, request}) => {
 
 export const DELETE: APIRoute = async ({locals, params, request}) => {
   const guard = await requireRbac(
-    locals, PERMISSION_CODES.CONTENT_PI_MANAGE, request, env.FEED_DB,
+    locals, PERMISSION_CODES.CONTENT_PI_RULES_MANAGE, request, env.FEED_DB,
   );
   if (guard) return guard;
   try {

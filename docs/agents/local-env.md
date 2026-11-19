@@ -11,6 +11,43 @@
 - 更改 UI 文案（i18n）时，既有测试可能断言旧英文文案；运行测试并把断言更新为对应的 i18n 键调用或新的渲染文本。
 - GitHub 的 git 推送（receive-pack）必须走本机出口代理：系统 IE/WinINET 代理为 `127.0.0.1:10808`（浏览器也走它）。Git for Windows 默认不读取 IE 代理；push 长时间无响应时执行 `git config --global http.proxy http://127.0.0.1:10808`（撤销：`git config --global --unset http.proxy`）。该代理由本机 VPN/代理客户端提供，客户端运行时普通 push 可直接成功，客户端未启动时间接推送会失败。
 
+## 浏览器 UI 调试环境（Playwright MCP + Chromium）
+
+> 用途：在真浏览器里做 UI 调试与截图。数据准备、状态断言优先走测试接口（见下「务实分工」），浏览器只负责渲染与交互。
+
+**安装位置（持久、一次装好复用）**：
+
+- MCP 与 Playwright 包：项目根 `.agent-tools/playwright-mcp/`（`.gitignore:153` 已忽略），`package.json` 锁 `@playwright/mcp 0.0.86` + `playwright 1.65.1`。
+- Chromium 浏览器二进制：Playwright 默认缓存 `C:\Users\zhs\AppData\Local\ms-playwright\`，已装 Chromium Headless Shell `159.0.8154.6`、ffmpeg `1013`、winldd `1007`。重装浏览器用 `node .agent-tools/playwright-mcp/node_modules/playwright/cli.js install chromium`（本机 `npx` 解析不了包 bin shim，见上文）。
+- 一次性截图与会话产物：`.agent-tmp/playwright-output/`（任务结束清空），不写进仓库。
+
+**MCP 配置**（在用户级 `~/.workbuddy/mcp.json` 的 `mcpServers` 里，两个入口）：
+
+- `playwright`：本地 Chromium 无头独立实例，`--headless --browser chromium --viewport-size 1440x900 --ignore-roots`，`disabled:false`，日常 UI 调试默认用这个。
+- `playwright-cdp`：`--cdp-endpoint http://127.0.0.1:9333`，`disabled:true`。仅在需要附着到**已登录的**系统 Chrome 时启用；CDP 端点未起时保持关闭，避免 MCP 启动即报连接失败。
+- 命令统一用托管 Node 绝对路径 `C:\Users\zhs\.workbuddy\binaries\node\versions\22.22.2-6\node.exe` 启动本地 `cli.js`，不依赖 PATH / npx 解析。
+- **改完配置不会自动生效**：需在 WorkBuddy 左下角「+」打开连接器管理页 → 该页**右上角**的自定义连接器入口 → 对新增 server 点「信任」；`playwright-cdp` 启用前同样要信任。agent 侧没有启用自定义 MCP 的工具接口（连接器列表接口看不到自定义 MCP server），这一步只能由用户在客户端点。
+- 握手自检（不启服务、不跑业务门禁）：向 `cli.js` 的 stdin 发一行 `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"probe","version":"1"}}}`，应回 `result.serverInfo.name = "Playwright"`。2026-11-19 实测返回 `protocolVersion 2024-11-05`。
+
+**CDP 附着模式（按需）**：
+
+```bash
+# 单独终端启动系统 Chrome；profile 放 .agent-tmp/，用完关闭 Chrome 并删除
+"C:/Users/zhs/AppData/Local/Google/Chrome/Application/chrome.exe" --headless=new \
+  --no-proxy-server --remote-debugging-port=9333 \
+  --user-data-dir=".agent-tmp/chrome-cdp-tmp" about:blank
+curl http://127.0.0.1:9333/json/version   # 返回 JSON 即 CDP 可用
+```
+
+启动前 `curl --max-time 2 http://127.0.0.1:9333/json/version` 返回 `000`（未监听）；返回 JSON 后再把 `playwright-cdp` 的 `disabled` 改为 `false` 并信任。用完改回 `true`，删除 `.agent-tmp/chrome-cdp-tmp`。
+
+**务实分工（CDP agent 优先用测试接口）**：
+
+1. 本地 dev 服务由用户在自己终端跑 `dev-local.bat`（前台选 1 / 后台选 2），地址 `http://192.168.2.158:4321/`。agent 后台任务启动的服务会被任务生命周期回收，不要用它做长时间 UI 调试。
+2. 造数据、改状态、查结果 → 测试接口：本地 D1 按本册「真库与参数」带 `--persist-to --config` 查；页面 ajax 端点用 `curl`；完整登录与改动流程用 `scripts/e2e/e2e-admin-settings.mjs` + `scripts/e2e/E2E-ADMIN-SETTINGS-RUNBOOK.md`。测试账号 `probe-admin@local.test` 的口令只存用户级记忆，不写进仓库文档。
+3. Playwright MCP 只负责「看得见」的部分：页面渲染、点击交互、DOM 断言、截图。能用测试接口确认的事实不要靠像素比对推断。
+4. 旧的自写 CDP 脚本（`.scratch/` 下的 `*.mjs`）不再作为默认路径；只有 Playwright MCP 附着模式也解决不了的场景才临时用，用完删除。
+
 ## 本地 D1/R2/DO 操作的真库与参数
 
 > 本节是本地 D1 / R2 / DO 操作的强制前置读取项：对本地实例做任何 D1 / R2 / DO 操作前必须先读本节，避免改错库。

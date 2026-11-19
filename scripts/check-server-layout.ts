@@ -97,6 +97,9 @@ const WHITELIST = new Set([
   // 全局安全响应头（ADR-0047 D2 / F2）：middleware 导出层的单一包裹点，
   // 与 http.ts 同属跨域响应助手，2026-10-24 新增。
   "security-headers.ts",
+  // 全局诊断日志开关（DEBUG=1，见 wrangler vars）：server 层任意模块可 import，
+  // 属跨域基础设施助手，与 http.ts / security-headers.ts 同类。
+  "debug.ts",
 ]);
 
 const entries = readdirSync(serverRoot);

@@ -13,7 +13,7 @@ import {PERMISSION_CODES} from "@/shared/Constants";
 /** 规则列表（GET）/ 新建（POST，spec 非法直接 400）。 */
 export const GET: APIRoute = async ({locals, request}) => {
   const guard = await requireRbac(
-    locals, PERMISSION_CODES.CONTENT_PI_READ, request, env.FEED_DB,
+    locals, PERMISSION_CODES.CONTENT_PI_RULES_READ, request, env.FEED_DB,
   );
   if (guard) return guard;
   const url = new URL(request.url);
@@ -33,7 +33,7 @@ export const GET: APIRoute = async ({locals, request}) => {
 
 export const POST: APIRoute = async ({locals, request}) => {
   const guard = await requireRbac(
-    locals, PERMISSION_CODES.CONTENT_PI_MANAGE, request, env.FEED_DB,
+    locals, PERMISSION_CODES.CONTENT_PI_RULES_MANAGE, request, env.FEED_DB,
   );
   if (guard) return guard;
   const body = await request.json().catch(() => null);

@@ -3,7 +3,8 @@
  *
  * 只碰 `pi_*` 表，不 import env；DO 内的 transcript/inbox/tasks 由 Pi Durable
  * 自己的 SQLite 承载，两库物理隔离、互不 join（ADR-0077 D1）。
- * 所有查询必带 `owner_user_id = ?`（账号隔离，安全边界 §11）。
+ * 个人数据表的查询必带 `owner_user_id = ?`（账号隔离，安全边界 §11）；
+ * `pi_ai_provider` 是全站共享配置（ADR-0079），不在此列。
  * 时间只用 nowIso()（UTC 秒精度），不混 CURRENT_TIMESTAMP。
  */
 
@@ -59,7 +60,6 @@ function rowToSession(row: Record<string, unknown>): PiSessionAdmin {
     title: asText(row.title),
     modelId: nullableText(row.model_id),
     lastOperationId: nullableText(row.last_operation_id),
-    deleting: Number(row.deleting ?? 0) === 1,
     transcriptEpoch: Number(row.transcript_epoch ?? 0),
     createdAt: asText(row.created_at),
     updatedAt: asText(row.updated_at),
@@ -67,7 +67,7 @@ function rowToSession(row: Record<string, unknown>): PiSessionAdmin {
 }
 
 /** 会话列表：按 updated_at DESC, id DESC keyset（禁 OFFSET）。
- *  d1scan:ignore 走 pi_session_owner (owner_user_id, deleted_at, updated_at, id) 前缀索引，点查账号行，无大表全扫。 */
+ *  d1scan:ignore 走 pi_session_owner (owner_user_id, updated_at, id) 前缀索引，点查账号行，无大表全扫。 */
 export async function loadPiSessions(
   db: PiDb,
   ownerUserId: string,
@@ -75,8 +75,8 @@ export async function loadPiSessions(
   cursor?: {updatedAt: string; id: string},
 ): Promise<PiSessionAdmin[]> {
   const sql = cursor
-    ? "SELECT * FROM pi_session WHERE owner_user_id = ? AND deleted_at IS NULL AND (updated_at, id) < (?, ?) ORDER BY updated_at DESC, id DESC LIMIT ?"
-    : "SELECT * FROM pi_session WHERE owner_user_id = ? AND deleted_at IS NULL ORDER BY updated_at DESC, id DESC LIMIT ?";
+    ? "SELECT * FROM pi_session WHERE owner_user_id = ? AND (updated_at, id) < (?, ?) ORDER BY updated_at DESC, id DESC LIMIT ?"
+    : "SELECT * FROM pi_session WHERE owner_user_id = ? ORDER BY updated_at DESC, id DESC LIMIT ?";
   const result = cursor
     ? await db.prepare(sql).bind(ownerUserId, cursor.updatedAt, cursor.id, limit).all()
     : await db.prepare(sql).bind(ownerUserId, limit).all();
@@ -121,11 +121,11 @@ export async function createPiSession(
   const now = nowIso();
   const doName = `${PI_DO_NAME_PREFIX}${id}`;
   await db.prepare(
-    "INSERT INTO pi_session (id, owner_user_id, title, do_name, model_id, deleting, transcript_epoch, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)",
+    "INSERT INTO pi_session (id, owner_user_id, title, do_name, model_id, transcript_epoch, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
   ).bind(id, ownerUserId, input.title ?? "", doName, modelId, transcriptEpoch, now, now).run();
   return {
     id, doName, title: input.title ?? "", modelId, lastOperationId: null,
-    deleting: false, transcriptEpoch, createdAt: now, updatedAt: now,
+    transcriptEpoch, createdAt: now, updatedAt: now,
   };
 }
 
@@ -146,29 +146,15 @@ export async function updatePiSession(
   return {...current, title, updatedAt: now};
 }
 
-export async function softDeletePiSession(
-  db: PiDb,
-  ownerUserId: string,
-  id: string,
-): Promise<boolean> {
-  const now = nowIso();
-  const result = await db.prepare(
-    "UPDATE pi_session SET deleted_at = ?, updated_at = ? WHERE owner_user_id = ? AND id = ? AND deleted_at IS NULL",
-  ).bind(now, now, ownerUserId, id).run();
-  // 判命中行数：success 只表示语句执行成功、恒为 true，判 success 会让
-  // 「会话不存在 / 已软删」也返回 200（handlers 用 false 判 404）。
-  return (result.meta?.changes ?? 0) > 0;
-}
-
-export async function purgePiSession(
+/** 物理删除单行（ADR-0080：Pi 全模块取消软删除）。0 行 = 不存在，handler 抛 404。 */
+export async function deletePiSession(
   db: PiDb,
   ownerUserId: string,
   id: string,
 ): Promise<boolean> {
   const result = await db.prepare(
-    "DELETE FROM pi_session WHERE owner_user_id = ? AND id = ? AND deleted_at IS NOT NULL",
+    "DELETE FROM pi_session WHERE owner_user_id = ? AND id = ?",
   ).bind(ownerUserId, id).run();
-  // 同上：未软删 / 不存在时命中 0 行，handler 据此抛 purgeNeedsDelete 409。
   return (result.meta?.changes ?? 0) > 0;
 }
 
@@ -189,28 +175,6 @@ export async function touchPiSessionOperation(
       "UPDATE pi_session SET last_operation_id = ?, updated_at = ? WHERE owner_user_id = ? AND id = ?",
     ).bind(operationId, now, ownerUserId, id).run();
   }
-}
-
-export async function markDeleting(
-  db: PiDb,
-  ownerUserId: string,
-  id: string,
-): Promise<boolean> {
-  const result = await db.prepare(
-    "UPDATE pi_session SET deleting = 1 WHERE owner_user_id = ? AND id = ?",
-  ).bind(ownerUserId, id).run();
-  // 判命中行数：会话不存在时 handler 要抛 404，不能当成「标记成功」继续物删。
-  return (result.meta?.changes ?? 0) > 0;
-}
-
-export async function clearDeleting(
-  db: PiDb,
-  ownerUserId: string,
-  id: string,
-): Promise<void> {
-  await db.prepare(
-    "UPDATE pi_session SET deleting = 0 WHERE owner_user_id = ? AND id = ?",
-  ).bind(ownerUserId, id).run();
 }
 
 // ── 记忆：事实（pi_fact）──────────────────────────────────────
@@ -241,8 +205,8 @@ export async function listFacts(
   const limit = options.limit ?? 50;
   const status = options.status ?? "active";
   const sql = options.cursor
-    ? "SELECT * FROM pi_fact WHERE owner_user_id = ? AND status = ? AND deleted_at IS NULL AND (updated_at, id) < (?, ?) ORDER BY updated_at DESC, id DESC LIMIT ?"
-    : "SELECT * FROM pi_fact WHERE owner_user_id = ? AND status = ? AND deleted_at IS NULL ORDER BY updated_at DESC, id DESC LIMIT ?";
+    ? "SELECT * FROM pi_fact WHERE owner_user_id = ? AND status = ? AND (updated_at, id) < (?, ?) ORDER BY updated_at DESC, id DESC LIMIT ?"
+    : "SELECT * FROM pi_fact WHERE owner_user_id = ? AND status = ? ORDER BY updated_at DESC, id DESC LIMIT ?";
   const result = options.cursor
     ? await db.prepare(sql).bind(ownerUserId, status, options.cursor.updatedAt, options.cursor.id, limit).all()
     : await db.prepare(sql).bind(ownerUserId, status, limit).all();
@@ -256,7 +220,7 @@ export async function getFact(
   id: string,
 ): Promise<PiFact | null> {
   const row = await db.prepare(
-    "SELECT * FROM pi_fact WHERE owner_user_id = ? AND id = ? AND deleted_at IS NULL",
+    "SELECT * FROM pi_fact WHERE owner_user_id = ? AND id = ?",
   ).bind(ownerUserId, id).first();
   return row ? rowToFact(row) : null;
 }
@@ -321,7 +285,7 @@ export async function correctFact(
       "INSERT INTO pi_fact (id, owner_user_id, content, category, source, status, valid_from, created_at, updated_at) VALUES (?, ?, ?, ?, 'correction', 'active', ?, ?, ?)",
     ).bind(newId, ownerUserId, content, category ?? "", now, now, now),
     db.prepare(
-      "UPDATE pi_fact SET status = 'historical', superseded_by = ?, valid_until = ?, updated_at = ? WHERE owner_user_id = ? AND id = ? AND status = 'active' AND deleted_at IS NULL",
+      "UPDATE pi_fact SET status = 'historical', superseded_by = ?, valid_until = ?, updated_at = ? WHERE owner_user_id = ? AND id = ? AND status = 'active'",
     ).bind(newId, now, now, ownerUserId, factId),
   ]);
   const superseded = (results[1]?.meta?.changes ?? 0) > 0;
@@ -344,22 +308,27 @@ export async function supersedeFact(
 ): Promise<boolean> {
   const now = nowIso();
   const result = await db.prepare(
-    "UPDATE pi_fact SET status = 'historical', superseded_by = ?, valid_until = ?, updated_at = ? WHERE owner_user_id = ? AND id = ? AND status = 'active' AND deleted_at IS NULL",
+    "UPDATE pi_fact SET status = 'historical', superseded_by = ?, valid_until = ?, updated_at = ? WHERE owner_user_id = ? AND id = ? AND status = 'active'",
   ).bind(supersededBy, now, now, ownerUserId, factId).run();
   return (result.meta?.changes ?? 0) > 0;
 }
 
-/** 软删事实：只标 deleted_at，评审链仍可追溯该 id。 */
-export async function softDeleteFact(
+/**
+ * 物理删除事实 + 指向它的评审行（ADR-0080）。评审表无外键，单 batch 一起删，
+ * 避免留下指向已消失 fact 的孤儿行。
+ */
+export async function deleteFact(
   db: PiDb,
   ownerUserId: string,
   id: string,
 ): Promise<boolean> {
-  const now = nowIso();
-  const result = await db.prepare(
-    "UPDATE pi_fact SET deleted_at = ?, updated_at = ? WHERE owner_user_id = ? AND id = ? AND deleted_at IS NULL",
-  ).bind(now, now, ownerUserId, id).run();
-  return (result.meta?.changes ?? 0) > 0;
+  const results = await db.batch([
+    db.prepare(
+      "DELETE FROM pi_fact_review WHERE owner_user_id = ? AND (fact_id = ? OR other_id = ?)",
+    ).bind(ownerUserId, id, id),
+    db.prepare("DELETE FROM pi_fact WHERE owner_user_id = ? AND id = ?").bind(ownerUserId, id),
+  ]);
+  return (results[1]?.meta?.changes ?? 0) > 0;
 }
 
 // ── 记忆：冲突评审（pi_fact_review）──────────────────────────
@@ -416,7 +385,7 @@ export async function createFactReview(
  * 处理评审：单 batch 置 `resolved_at`，exactly-once（`resolved_at IS NULL` 保证
  * 重复处理 0 行命中返回 null）。四动作的落库语义（方案 §6 / §11）：
  * - `replace`：fact 转 historical 并指向 other；
- * - `discard`：other 软删，fact 保持 active；
+ * - `discard`：物理删掉 other，fact 保持 active；
  * - `merge`：other 正文并入 fact（拼串截断到 2000），other 转 historical 指回 fact；
  * - `keep_both`：只关闭评审，两侧都保持 active。
  *
@@ -444,16 +413,16 @@ export async function resolveFactReview(
   let mergedSource: {fact: string; other: string} | null = null;
   if (action === "merge") {
     const factRow = await db.prepare(
-      "SELECT content FROM pi_fact WHERE owner_user_id = ? AND id = ? AND status = 'active' AND deleted_at IS NULL",
+      "SELECT content FROM pi_fact WHERE owner_user_id = ? AND id = ? AND status = 'active'",
     ).bind(ownerUserId, review.factId).first() as {content: unknown} | null;
     const otherRow = await db.prepare(
-      "SELECT content FROM pi_fact WHERE owner_user_id = ? AND id = ? AND status = 'active' AND deleted_at IS NULL",
+      "SELECT content FROM pi_fact WHERE owner_user_id = ? AND id = ? AND status = 'active'",
     ).bind(ownerUserId, review.otherId).first() as {content: unknown} | null;
     if (!factRow || !otherRow) return null;
     mergedSource = {fact: asText(factRow.content), other: asText(otherRow.content)};
     claimSql +=
-      " AND EXISTS (SELECT 1 FROM pi_fact WHERE owner_user_id = ? AND id = ? AND content IS ? AND status = 'active' AND deleted_at IS NULL)" +
-      " AND EXISTS (SELECT 1 FROM pi_fact WHERE owner_user_id = ? AND id = ? AND content IS ? AND status = 'active' AND deleted_at IS NULL)";
+      " AND EXISTS (SELECT 1 FROM pi_fact WHERE owner_user_id = ? AND id = ? AND content IS ? AND status = 'active')" +
+      " AND EXISTS (SELECT 1 FROM pi_fact WHERE owner_user_id = ? AND id = ? AND content IS ? AND status = 'active')";
     claimBinds.push(
       ownerUserId, review.factId, mergedSource.fact,
       ownerUserId, review.otherId, mergedSource.other,
@@ -465,14 +434,18 @@ export async function resolveFactReview(
   if (action === "replace") {
     statements.push(
       db.prepare(
-        "UPDATE pi_fact SET status = 'historical', superseded_by = ?, valid_until = ?, updated_at = ? WHERE owner_user_id = ? AND id = ? AND status = 'active' AND deleted_at IS NULL",
+        "UPDATE pi_fact SET status = 'historical', superseded_by = ?, valid_until = ?, updated_at = ? WHERE owner_user_id = ? AND id = ? AND status = 'active'",
       ).bind(review.otherId, now, now, ownerUserId, review.factId),
     );
   } else if (action === "discard") {
+    // 丢弃 = 物理删掉被丢弃的那条事实（连同指向它的评审行，保留当前这条）。
     statements.push(
       db.prepare(
-        "UPDATE pi_fact SET deleted_at = ?, updated_at = ? WHERE owner_user_id = ? AND id = ? AND status = 'active' AND deleted_at IS NULL",
-      ).bind(now, now, ownerUserId, review.otherId),
+        "DELETE FROM pi_fact_review WHERE owner_user_id = ? AND (fact_id = ? OR other_id = ?) AND id <> ?",
+      ).bind(ownerUserId, review.otherId, review.otherId, review.id),
+      db.prepare(
+        "DELETE FROM pi_fact WHERE owner_user_id = ? AND id = ? AND status = 'active'",
+      ).bind(ownerUserId, review.otherId),
     );
   } else if (action === "merge" && mergedSource) {
     // 拼串后截断到单条正文上限，避免合并结果越过 2000 校验面。
@@ -480,10 +453,10 @@ export async function resolveFactReview(
       .slice(0, PI_FACT_CONTENT_MAX);
     statements.push(
       db.prepare(
-        "UPDATE pi_fact SET content = ?, updated_at = ? WHERE owner_user_id = ? AND id = ? AND status = 'active' AND deleted_at IS NULL",
+        "UPDATE pi_fact SET content = ?, updated_at = ? WHERE owner_user_id = ? AND id = ? AND status = 'active'",
       ).bind(merged, now, ownerUserId, review.factId),
       db.prepare(
-        "UPDATE pi_fact SET status = 'historical', superseded_by = ?, valid_until = ?, updated_at = ? WHERE owner_user_id = ? AND id = ? AND status = 'active' AND deleted_at IS NULL",
+        "UPDATE pi_fact SET status = 'historical', superseded_by = ?, valid_until = ?, updated_at = ? WHERE owner_user_id = ? AND id = ? AND status = 'active'",
       ).bind(review.factId, now, now, ownerUserId, review.otherId),
     );
   }
@@ -516,7 +489,7 @@ export async function listNotes(
 ): Promise<PiNote[]> {
   const limit = options.limit ?? 50;
   const byProject = options.projectKey !== undefined;
-  const clauses = ["owner_user_id = ?", "deleted_at IS NULL"];
+  const clauses = ["owner_user_id = ?"];
   const binds: unknown[] = [ownerUserId];
   if (byProject) {
     clauses.push("project_key = ?");
@@ -538,7 +511,7 @@ export async function getNote(
   id: string,
 ): Promise<PiNote | null> {
   const row = await db.prepare(
-    "SELECT * FROM pi_note WHERE owner_user_id = ? AND id = ? AND deleted_at IS NULL",
+    "SELECT * FROM pi_note WHERE owner_user_id = ? AND id = ?",
   ).bind(ownerUserId, id).first();
   return row ? rowToNote(row) : null;
 }
@@ -602,25 +575,14 @@ export async function updateNote(
   };
 }
 
-export async function softDeleteNote(
-  db: PiDb,
-  ownerUserId: string,
-  id: string,
-): Promise<boolean> {
-  const now = nowIso();
-  const result = await db.prepare(
-    "UPDATE pi_note SET deleted_at = ?, updated_at = ? WHERE owner_user_id = ? AND id = ? AND deleted_at IS NULL",
-  ).bind(now, now, ownerUserId, id).run();
-  return (result.meta?.changes ?? 0) > 0;
-}
-
-export async function purgeNote(
+/** 物理删除笔记（ADR-0080）。0 行 = 不存在，handler 抛 404。 */
+export async function deleteNote(
   db: PiDb,
   ownerUserId: string,
   id: string,
 ): Promise<boolean> {
   const result = await db.prepare(
-    "DELETE FROM pi_note WHERE owner_user_id = ? AND id = ? AND deleted_at IS NOT NULL",
+    "DELETE FROM pi_note WHERE owner_user_id = ? AND id = ?",
   ).bind(ownerUserId, id).run();
   return (result.meta?.changes ?? 0) > 0;
 }
@@ -638,7 +600,7 @@ async function ftsReady(db: PiDb, table: string): Promise<boolean> {
 
 /**
  * 事实检索：haystack 短语匹配（中文任意子串可命中），命中后强制
- * `status='active' AND deleted_at IS NULL`（索引含退役行，方案 §17-B5）。
+ * `status='active'`（索引含退役行，方案 §17-B5）。
  * 索引未建时返回空集，不抛错也不降级成 LIKE。
  * d1scan:ignore pi_fact_fts 是 FTS5 虚拟表，MATCH 走倒排索引；fact_id 回表按主键点查 ≤ limit 行。
  */
@@ -652,12 +614,12 @@ export async function searchFacts(
   if (phrase === "") return [];
   if (!await ftsReady(db, PI_FACT_FTS_TABLE)) return [];
   const result = await db.prepare(
-    `SELECT f.* FROM ${PI_FACT_FTS_TABLE} s JOIN pi_fact f ON f.id = s.fact_id WHERE s.${PI_FACT_FTS_TABLE} MATCH ? AND f.owner_user_id = ? AND f.status = 'active' AND f.deleted_at IS NULL ORDER BY rank LIMIT ?`,
+    `SELECT f.* FROM ${PI_FACT_FTS_TABLE} s JOIN pi_fact f ON f.id = s.fact_id WHERE s.${PI_FACT_FTS_TABLE} MATCH ? AND f.owner_user_id = ? AND f.status = 'active' ORDER BY rank LIMIT ?`,
   ).bind(phrase, ownerUserId, limit).all();
   return (result.results ?? []).map(rowToFact);
 }
 
-/** 笔记检索：haystack 覆盖标题 + 正文，软删行排除。
+/** 笔记检索：haystack 覆盖标题 + 正文。
  *  d1scan:ignore pi_note_fts 是 FTS5 虚拟表，MATCH 走倒排索引；note_id 回表按主键点查 ≤ limit 行。 */
 export async function searchNotes(
   db: PiDb,
@@ -669,7 +631,7 @@ export async function searchNotes(
   if (phrase === "") return [];
   if (!await ftsReady(db, PI_NOTE_FTS_TABLE)) return [];
   const result = await db.prepare(
-    `SELECT n.* FROM ${PI_NOTE_FTS_TABLE} s JOIN pi_note n ON n.id = s.note_id WHERE s.${PI_NOTE_FTS_TABLE} MATCH ? AND n.owner_user_id = ? AND n.deleted_at IS NULL ORDER BY rank LIMIT ?`,
+    `SELECT n.* FROM ${PI_NOTE_FTS_TABLE} s JOIN pi_note n ON n.id = s.note_id WHERE s.${PI_NOTE_FTS_TABLE} MATCH ? AND n.owner_user_id = ? ORDER BY rank LIMIT ?`,
   ).bind(phrase, ownerUserId, limit).all();
   return (result.results ?? []).map(rowToNote);
 }
@@ -700,7 +662,7 @@ export async function listTasks(
 ): Promise<PiTask[]> {
   const limit = options.limit ?? 50;
   const byStatus = options.status === "open" || options.status === "done";
-  const clauses = ["owner_user_id = ?", "deleted_at IS NULL"];
+  const clauses = ["owner_user_id = ?"];
   const binds: unknown[] = [ownerUserId];
   if (byStatus) {
     clauses.push("status = ?");
@@ -722,7 +684,7 @@ export async function getTask(
   id: string,
 ): Promise<PiTask | null> {
   const row = await db.prepare(
-    "SELECT * FROM pi_task WHERE owner_user_id = ? AND id = ? AND deleted_at IS NULL",
+    "SELECT * FROM pi_task WHERE owner_user_id = ? AND id = ?",
   ).bind(ownerUserId, id).first();
   return row ? rowToTask(row) : null;
 }
@@ -786,20 +748,20 @@ export async function completeTask(
 ): Promise<boolean> {
   const now = nowIso();
   const result = await db.prepare(
-    "UPDATE pi_task SET status = 'done', completed_at = ?, updated_at = ? WHERE owner_user_id = ? AND id = ? AND completed_at IS NULL AND deleted_at IS NULL",
+    "UPDATE pi_task SET status = 'done', completed_at = ?, updated_at = ? WHERE owner_user_id = ? AND id = ? AND completed_at IS NULL",
   ).bind(now, now, ownerUserId, id).run();
   return (result.meta?.changes ?? 0) > 0;
 }
 
-export async function softDeleteTask(
+/** 物理删除任务（ADR-0080）。0 行 = 不存在，handler 抛 404。 */
+export async function deleteTask(
   db: PiDb,
   ownerUserId: string,
   id: string,
 ): Promise<boolean> {
-  const now = nowIso();
   const result = await db.prepare(
-    "UPDATE pi_task SET deleted_at = ?, updated_at = ? WHERE owner_user_id = ? AND id = ? AND deleted_at IS NULL",
-  ).bind(now, now, ownerUserId, id).run();
+    "DELETE FROM pi_task WHERE owner_user_id = ? AND id = ?",
+  ).bind(ownerUserId, id).run();
   return (result.meta?.changes ?? 0) > 0;
 }
 
@@ -843,7 +805,7 @@ export async function listRules(
   limit = 100,
 ): Promise<PiRule[]> {
   const result = await db.prepare(
-    "SELECT * FROM pi_rule WHERE owner_user_id = ? AND deleted_at IS NULL ORDER BY updated_at DESC, id DESC LIMIT ?",
+    "SELECT * FROM pi_rule WHERE owner_user_id = ? ORDER BY updated_at DESC, id DESC LIMIT ?",
   ).bind(ownerUserId, limit).all();
   return (result.results ?? []).map(rowToRule);
 }
@@ -855,7 +817,7 @@ export async function getRule(
   id: string,
 ): Promise<PiRule | null> {
   const row = await db.prepare(
-    "SELECT * FROM pi_rule WHERE owner_user_id = ? AND id = ? AND deleted_at IS NULL",
+    "SELECT * FROM pi_rule WHERE owner_user_id = ? AND id = ?",
   ).bind(ownerUserId, id).first();
   return row ? rowToRule(row) : null;
 }
@@ -923,16 +885,27 @@ export async function updateRule(
   };
 }
 
-export async function softDeleteRule(
+/**
+ * 物理删除规则 + 它的执行记录与待确认提议（ADR-0080）。三张表无外键，单 batch
+ * 一起删，避免 pi_rule_run / pi_pending_action 留下指向已消失规则的孤儿行。
+ */
+export async function deleteRule(
   db: PiDb,
   ownerUserId: string,
   id: string,
 ): Promise<boolean> {
-  const now = nowIso();
-  const result = await db.prepare(
-    "UPDATE pi_rule SET deleted_at = ?, enabled = 0, updated_at = ? WHERE owner_user_id = ? AND id = ? AND deleted_at IS NULL",
-  ).bind(now, now, ownerUserId, id).run();
-  return (result.meta?.changes ?? 0) > 0;
+  const results = await db.batch([
+    // pi_rule_run 没有 owner 列，用 EXISTS 守 pi_rule 归属，避免跨账号误删。
+    db.prepare(
+      "DELETE FROM pi_rule_run WHERE rule_id = ? " +
+        "AND EXISTS (SELECT 1 FROM pi_rule WHERE id = ? AND owner_user_id = ?)",
+    ).bind(id, id, ownerUserId),
+    db.prepare(
+      "DELETE FROM pi_pending_action WHERE owner_user_id = ? AND target_id = ?",
+    ).bind(ownerUserId, id),
+    db.prepare("DELETE FROM pi_rule WHERE owner_user_id = ? AND id = ?").bind(ownerUserId, id),
+  ]);
+  return (results[2]?.meta?.changes ?? 0) > 0;
 }
 
 /** cron 扫描的到期规则：带 `ownerUserId`，agent_prompt 的 runner 才能按账号取 provider。 */
@@ -944,7 +917,7 @@ export type PiDueRule = PiRule & {ownerUserId: string};
  */
 export async function dueRules(db: PiDb, now: string, limit = 200): Promise<PiDueRule[]> {
   const result = await db.prepare(
-    "SELECT * FROM pi_rule WHERE enabled = 1 AND deleted_at IS NULL AND next_run_at IS NOT NULL AND next_run_at <= ? ORDER BY next_run_at ASC, id ASC LIMIT ?",
+    "SELECT * FROM pi_rule WHERE enabled = 1 AND next_run_at IS NOT NULL AND next_run_at <= ? ORDER BY next_run_at ASC, id ASC LIMIT ?",
   ).bind(now, limit).all();
   return (result.results ?? []).map((row) => ({
     ...rowToRule(row),
@@ -1175,6 +1148,8 @@ function rowToProvider(row: Record<string, unknown>): PiAiProvider {
     modelId: asText(row.model_id),
     apiType: apiType === "anthropic-messages" ? "anthropic-messages" : "openai-completions",
     apiKeyRef: asText(row.api_key_ref),
+    // 迁移 0208 前的旧行两列为 NULL：hint 归一为空串，cipher 由 CredentialStore 单独取。
+    apiKeyHint: nullableText(row.api_key_hint) ?? "",
     priority: Number(row.priority ?? 100),
     enabled: Number(row.enabled ?? 0) === 1,
     lastError: nullableText(row.last_error),
@@ -1185,34 +1160,53 @@ function rowToProvider(row: Record<string, unknown>): PiAiProvider {
 }
 
 /**
- * 列表按 `priority ASC, id ASC`——同 priority 用 id 稳定 tie-break，
- * 否则两家同优先级 provider 的接管顺序会随查询计划变化（D7 顺序必须可复现）。
+ * 全局 provider 列表（全站共享，非按账号隔离）。按 `priority ASC, id ASC`——
+ * 同 priority 用 id 稳定 tie-break，否则两家同优先级 provider 的接管顺序会随
+ * 查询计划变化（D7 顺序必须可复现）。
  *
- * d1scan:ignore 走 pi_ai_provider_owner (owner_user_id, enabled, priority, id) 左前缀。
+ * `owner_user_id` 只作「创建者」审计列，读路径不按它过滤；谁能改由 RBAC 的
+ * `content:pi-providers:*` 码把关。
+ *
+ * d1scan:ignore provider 数量个位，全表过滤后排序。
  */
 export async function listAiProviders(
   db: PiDb,
-  ownerUserId: string,
   options: {enabledOnly?: boolean} = {},
 ): Promise<PiAiProvider[]> {
-  const clauses = ["owner_user_id = ?", "deleted_at IS NULL"];
+  const clauses: string[] = [];
   if (options.enabledOnly) clauses.push("enabled = 1");
+  const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
   const result = await db.prepare(
-    `SELECT * FROM pi_ai_provider WHERE ${clauses.join(" AND ")} ORDER BY priority ASC, id ASC`,
-  ).bind(ownerUserId).all();
+    `SELECT * FROM pi_ai_provider ${where} ORDER BY priority ASC, id ASC`,
+  ).all();
   return (result.results ?? []).map(rowToProvider);
 }
 
-/** d1scan:ignore 主键点查，单行。 */
+/** d1scan:ignore 主键点查，单行。全局配置，不按 owner 过滤。 */
 export async function getAiProvider(
   db: PiDb,
-  ownerUserId: string,
   id: string,
 ): Promise<PiAiProvider | null> {
   const row = await db.prepare(
-    "SELECT * FROM pi_ai_provider WHERE owner_user_id = ? AND id = ? AND deleted_at IS NULL",
-  ).bind(ownerUserId, id).first();
+    "SELECT * FROM pi_ai_provider WHERE id = ?",
+  ).bind(id).first();
   return row ? rowToProvider(row) : null;
+}
+
+/**
+ * 按行 id 点查密钥密文（ADR-0082）。只供 CredentialStore 与可用性判据使用，
+ * 不进 PiAiProvider 实体、不进任何响应——明文与密文都不出服务端。
+ * d1scan:ignore 主键点查，扫描 1 行。
+ */
+export async function readProviderKeyCipher(
+  db: PiDb,
+  id: string,
+): Promise<string | null> {
+  const row = await db.prepare(
+    "SELECT api_key_cipher FROM pi_ai_provider WHERE id = ?",
+  ).bind(id).first();
+  const cipher = row?.["api_key_cipher"];
+  return typeof cipher === "string" ? cipher : null;
 }
 
 export interface PiAiProviderInput {
@@ -1223,11 +1217,17 @@ export interface PiAiProviderInput {
   apiKeyRef: string;
   priority?: number;
   enabled?: boolean;
+  /** 加密后的密文 / 末四位提示，由 handler 调 key-crypto 生成；明文不进 store。 */
+  cipher?: string | null;
+  apiKeyHint?: string;
 }
 
+/**
+ * 新建全局 provider。`createdBy` 只写进 `owner_user_id` 作创建者审计，不参与读取过滤。
+ */
 export async function createAiProvider(
   db: PiDb,
-  ownerUserId: string,
+  createdBy: string,
   id: string,
   input: PiAiProviderInput,
 ): Promise<PiAiProvider> {
@@ -1239,6 +1239,7 @@ export async function createAiProvider(
     modelId: input.modelId,
     apiType: input.apiType ?? "openai-completions",
     apiKeyRef: input.apiKeyRef,
+    apiKeyHint: input.apiKeyHint ?? "",
     priority: input.priority ?? 100,
     enabled: input.enabled ?? true,
     lastError: null,
@@ -1246,11 +1247,13 @@ export async function createAiProvider(
     createdAt: now,
     updatedAt: now,
   };
+  // 迁移 0208 后 13 列：新增 api_key_cipher / api_key_hint 两列。
   await db.prepare(
-    "INSERT INTO pi_ai_provider (id, owner_user_id, name, base_url, model_id, api_type, api_key_ref, priority, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    "INSERT INTO pi_ai_provider (id, owner_user_id, name, base_url, model_id, api_type, api_key_ref, api_key_cipher, api_key_hint, priority, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
   ).bind(
-    id, ownerUserId, provider.name, provider.baseUrl, provider.modelId,
-    provider.apiType, provider.apiKeyRef, provider.priority,
+    id, createdBy, provider.name, provider.baseUrl, provider.modelId,
+    provider.apiType, provider.apiKeyRef, input.cipher ?? null,
+    provider.apiKeyHint, provider.priority,
     provider.enabled ? 1 : 0, now, now,
   ).run();
   return provider;
@@ -1259,11 +1262,10 @@ export async function createAiProvider(
 /** 合并式更新：未传字段保持原值（禁 spread 覆盖，避免把未传字段写成 undefined）。 */
 export async function updateAiProvider(
   db: PiDb,
-  ownerUserId: string,
   id: string,
   patch: Partial<PiAiProviderInput>,
 ): Promise<PiAiProvider | null> {
-  const current = await getAiProvider(db, ownerUserId, id);
+  const current = await getAiProvider(db, id);
   if (!current) return null;
   const name = patch.name ?? current.name;
   const baseUrl = patch.baseUrl ?? current.baseUrl;
@@ -1272,41 +1274,45 @@ export async function updateAiProvider(
   const apiKeyRef = patch.apiKeyRef ?? current.apiKeyRef;
   const priority = patch.priority ?? current.priority;
   const enabled = patch.enabled ?? current.enabled;
+  // 未换 key：保留库里现存密文与 hint；换 key：用 handler 加密后的值整组覆盖。
+  const currentCipher = await readProviderKeyCipher(db, id);
+  const cipher = patch.cipher === undefined ? currentCipher : patch.cipher;
+  const apiKeyHint = patch.apiKeyHint === undefined
+    ? current.apiKeyHint
+    : patch.apiKeyHint;
   const now = nowIso();
   await db.prepare(
-    "UPDATE pi_ai_provider SET name = ?, base_url = ?, model_id = ?, api_type = ?, api_key_ref = ?, priority = ?, enabled = ?, updated_at = ? WHERE owner_user_id = ? AND id = ?",
+    "UPDATE pi_ai_provider SET name = ?, base_url = ?, model_id = ?, api_type = ?, api_key_ref = ?, api_key_cipher = ?, api_key_hint = ?, priority = ?, enabled = ?, updated_at = ? WHERE id = ?",
   ).bind(
-    name, baseUrl, modelId, apiType, apiKeyRef, priority,
-    enabled ? 1 : 0, now, ownerUserId, id,
+    name, baseUrl, modelId, apiType, apiKeyRef, cipher, apiKeyHint, priority,
+    enabled ? 1 : 0, now, id,
   ).run();
   return {
-    ...current, name, baseUrl, modelId, apiType, apiKeyRef, priority, enabled, updatedAt: now,
+    ...current, name, baseUrl, modelId, apiType, apiKeyRef, priority, enabled,
+    apiKeyHint, updatedAt: now,
   };
 }
 
-/** 只切启停；0 行命中 = 不存在或已删。 */
+/** 只切启停；0 行命中 = 不存在或已删。全局配置，不按 owner 限权。 */
 export async function toggleAiProvider(
   db: PiDb,
-  ownerUserId: string,
   id: string,
   enabled: boolean,
 ): Promise<boolean> {
   const result = await db.prepare(
-    "UPDATE pi_ai_provider SET enabled = ?, updated_at = ? WHERE owner_user_id = ? AND id = ? AND deleted_at IS NULL",
-  ).bind(enabled ? 1 : 0, nowIso(), ownerUserId, id).run();
+    "UPDATE pi_ai_provider SET enabled = ?, updated_at = ? WHERE id = ?",
+  ).bind(enabled ? 1 : 0, nowIso(), id).run();
   return (result.meta?.changes ?? 0) > 0;
 }
 
-/** 软删行、保留 Secret：Secret 是部署侧资源，删行不能动它（D7 红线）。 */
+/** 物理删行、保留 Secret：Secret 是部署侧资源，删行不能动它（D7 红线；ADR-0080）。 */
 export async function deleteAiProvider(
   db: PiDb,
-  ownerUserId: string,
   id: string,
 ): Promise<boolean> {
-  const now = nowIso();
   const result = await db.prepare(
-    "UPDATE pi_ai_provider SET deleted_at = ?, enabled = 0, updated_at = ? WHERE owner_user_id = ? AND id = ? AND deleted_at IS NULL",
-  ).bind(now, now, ownerUserId, id).run();
+    "DELETE FROM pi_ai_provider WHERE id = ?",
+  ).bind(id).run();
   return (result.meta?.changes ?? 0) > 0;
 }
 
@@ -1316,12 +1322,11 @@ export async function deleteAiProvider(
  */
 export async function recordAiProviderError(
   db: PiDb,
-  ownerUserId: string,
   id: string,
   message: string,
 ): Promise<void> {
   const now = nowIso();
   await db.prepare(
-    "UPDATE pi_ai_provider SET last_error = ?, last_error_at = ?, updated_at = ? WHERE owner_user_id = ? AND id = ? AND deleted_at IS NULL",
-  ).bind(message.slice(0, 500), now, now, ownerUserId, id).run();
+    "UPDATE pi_ai_provider SET last_error = ?, last_error_at = ?, updated_at = ? WHERE id = ?",
+  ).bind(message.slice(0, 500), now, now, id).run();
 }

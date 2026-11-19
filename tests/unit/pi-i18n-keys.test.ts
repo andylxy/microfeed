@@ -1,5 +1,5 @@
 /**
- * `errors.pi.*` 的 19 个键在双语里都能 resolve（方案 §12 / §10 收集盲区）。
+ * `errors.pi.*` 的 18 个键在双语里都能 resolve（方案 §12 / §10 收集盲区）。
  *
  * 为什么要单独一个文件：`scripts/check-i18n.ts:59-66` 的 `PATTERNS` 只认
  * `new AppError(<字符串字面量>)`，而本模块的范式是 `new AppError(PI_ERRORS.xxx, 400)`
@@ -28,8 +28,8 @@ const en = translationResources.en.translation as unknown as NestedRecord;
 const zh = translationResources["zh-CN"].translation as unknown as NestedRecord;
 
 describe("errors.pi 键", () => {
-  it("PI_ERRORS 恰好 19 键（新增错误键要同步改这里与两份 i18n）", () => {
-    expect(Object.keys(PI_ERRORS)).toHaveLength(19);
+  it("PI_ERRORS 恰好 18 键（新增错误键要同步改这里与两份 i18n）", () => {
+    expect(Object.keys(PI_ERRORS)).toHaveLength(18);
   });
 
   it("每个键都以 errors.pi. 开头且无重复值", () => {
@@ -71,13 +71,26 @@ describe("errors.pi 键", () => {
 });
 
 describe("Pi 页面的菜单与标题键", () => {
-  it("menu.item.pi 双语存在（侧栏入口）", () => {
+  it("menu.item.pi 双语存在（group_pi 分组节点的 i18n_key 指向它，ADR-0078 保留）", () => {
     expect(typeof resolve(en, "menu.item.pi")).toBe("string");
     expect(typeof resolve(zh, "menu.item.pi")).toBe("string");
   });
 
-  it("pageTitle.pi / pageDocumentTitle.pi 双语存在（与其余 42 个页面同一套键）", () => {
-    for (const key of ["pageTitle.pi", "pageDocumentTitle.pi"]) {
+  // ADR-0078 拆分后：9 个子页各有一套 pageTitle / pageDocumentTitle（驼峰键，
+  // 与其余模块同一套约定）。旧 pageTitle.pi / pageDocumentTitle.pi 随单页退役。
+  const piPageKeys = [
+    "pageTitle.piChat", "pageDocumentTitle.piChat",
+    "pageTitle.piMemory", "pageDocumentTitle.piMemory",
+    "pageTitle.piNotes", "pageDocumentTitle.piNotes",
+    "pageTitle.piTasks", "pageDocumentTitle.piTasks",
+    "pageTitle.piRules", "pageDocumentTitle.piRules",
+    "pageTitle.piAudit", "pageDocumentTitle.piAudit",
+    "pageTitle.piPending", "pageDocumentTitle.piPending",
+    "pageTitle.piProviders", "pageDocumentTitle.piProviders",
+    "pageTitle.piUsage", "pageDocumentTitle.piUsage",
+  ];
+  it("9 个子页的 pageTitle / pageDocumentTitle 双语存在", () => {
+    for (const key of piPageKeys) {
       expect(typeof resolve(en, key), `en 缺 ${key}`).toBe("string");
       expect(typeof resolve(zh, key), `zh-CN 缺 ${key}`).toBe("string");
     }

@@ -11,22 +11,26 @@
 
 import {useCallback, useEffect, useLayoutEffect, useRef, useState} from "react";
 
-import {ArrowUp, Bot, Check, Copy, MoreHorizontal, Pencil, Plus, Search, Sparkles, Trash2} from "lucide-react";
+import {ArrowUp, Bot, Check, Copy, Cpu, MoreHorizontal, Pencil, Plus, Search, Sparkles, Trash2, User} from "lucide-react";
 
 import {showToast} from "@/client/ToastUtils";
 import {useTranslation} from "@/client/i18n";
 import AdminDialog from "@/components/admin/shared/AdminDialog";
 import AdminMarkdownPreview from "@/components/admin/shared/AdminMarkdownPreview";
+import AdminSelect, {type AdminSelectOption} from "@/components/admin/shared/AdminSelect";
 import {Button} from "@/components/ui/button";
 import {Input} from "@/components/ui/input";
+import {Textarea} from "@/components/ui/textarea";
 import {ADMIN_URLS} from "@/shared/StringUtils";
 import type {
   PiAgentState,
   PiEntry,
+  PiModelOption,
   PiSessionAdmin,
+  PiStreamEvent,
   PiSubmitReceipt,
 } from "@/shared/Pi";
-import {formatPiRelative, piRelativeLabels} from "./piFormat";
+import {formatPiRelative, piRelativeLabels, readErrorMessage} from "./piFormat";
 import {shouldStopOnTranscriptMissing, shouldStopPolling} from "./piPolling";
 import {
   advanceReveal,
@@ -54,6 +58,11 @@ const POLL_GRACE_MS = 45_000;
 /** 网络连续失败 3 次才停表，避免单次抖动让回复永远不再被拉取。 */
 const MAX_POLL_FAILURES = 3;
 
+/** 模型选项：value 仅作 AdminSelect 的唯一键；provider/modelId 随 option 携带，不从 value 反解。 */
+type ModelSelectOption = AdminSelectOption & {provider: string; modelId: string};
+const modelOptionValue = (choice: {provider: string; id: string}): string =>
+  `${choice.provider}\u0000${choice.id}`;
+
 /** 三点脉冲：空文本 assistant 占位与「正在思考」块共用。 */
 function ThinkingDots({label}: {label?: string}) {
   return (
@@ -70,6 +79,38 @@ function ThinkingDots({label}: {label?: string}) {
   );
 }
 
+/**
+ * 思考过程块（ADR-0083）：生成中（streaming）展开、随部分快照实时刷新灰色小字；
+ * 回复结束后该流式块整块卸载，由已落盘的历史块（默认折叠）接管，用户可手动开合。
+ */
+function ThinkingBlock({text, streaming, t}: {
+  text: string;
+  streaming?: boolean;
+  t: ReturnType<typeof useTranslation>["t"];
+}) {
+  // 流式块生成中展开；历史块（无 streaming）默认折叠，均保留手动开合。
+  const [open, setOpen] = useState(streaming === true);
+  if (!text.trim()) return null;
+  return (
+    <div className="mb-2 overflow-hidden rounded-lg border border-dashed border-border">
+      <button
+        type="button"
+        onClick={() => setOpen((value) => !value)}
+        aria-expanded={open}
+        className="flex w-full items-center gap-1.5 px-2.5 py-1.5 text-left text-xs text-muted-foreground hover:text-foreground"
+      >
+        <Cpu className="size-3.5" />
+        {open ? (streaming ? t("pi.ui.thinkingStream") : t("pi.ui.thinkingHide")) : t("pi.ui.thinkingToggle")}
+      </button>
+      {open ? (
+        <p className="max-h-48 overflow-y-auto whitespace-pre-wrap break-words border-t border-dashed border-border px-2.5 py-2 text-xs leading-5 text-muted-foreground">
+          {text}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 export function PiChatTab({sessions, currentId, onSelect, onRefreshSessions}: Props) {
   const {t} = useTranslation();
   const [entries, setEntries] = useState<PiEntry[]>([]);
@@ -81,16 +122,23 @@ export function PiChatTab({sessions, currentId, onSelect, onRefreshSessions}: Pr
   const [menuId, setMenuId] = useState("");
   const [renaming, setRenaming] = useState<{id: string; title: string} | null>(null);
   const [deleting, setDeleting] = useState<PiSessionAdmin | null>(null);
+  /** 模型下拉：可选项（owner 级，加载一次）+ 用户显式选择（null = 跟随会话默认）。 */
+  const [models, setModels] = useState<PiModelOption[]>([]);
+  const [selectedModel, setSelectedModel] = useState<{provider: string; id: string} | null>(null);
   /** 已复制回复的消息 id，1.5 秒后复原，用于切换图标。 */
   const [copiedId, setCopiedId] = useState("");
   /** 每条 assistant 消息已揭示的字符数：新消息从 0 开始逐字，历史消息初次加载即全文。 */
   const [revealed, setRevealed] = useState<RevealMap>({});
+  /** SSE 流式中的思考/正文快照（ADR-0083）：生成中实时显示；null = 非流式。 */
+  const [stream, setStream] = useState<{thinking: string; text: string; failure: string} | null>(null);
   const seenRef = useRef<Set<string>>(new Set());
   const initializedRef = useRef(false);
   const timer = useRef<ReturnType<typeof setInterval> | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const stickToBottom = useRef(true);
+  /** 当前打开的会话行菜单容器：pointerdown 守卫用它判断点击是否在菜单内。 */
+  const menuRef = useRef<HTMLDivElement | null>(null);
   // 打字机用 ref 镜像最新值：ticker 是单一稳定 interval，只读 ref，
   // 不随 revealed/entries 的重渲染重建，避免轮询与逐字更新互相打断。
   const entriesRef = useRef<PiEntry[]>([]);
@@ -98,6 +146,10 @@ export function PiChatTab({sessions, currentId, onSelect, onRefreshSessions}: Pr
   const pollUntilRef = useRef(0);
   const replyBaselineRef = useRef(0);
   const failuresRef = useRef(0);
+  /** 活跃 SSE 订阅：切会话/卸载时关掉，避免跨会话串流。 */
+  const streamRef = useRef<EventSource | null>(null);
+  /** 本轮回复已结束的门闩：done 后屏蔽 state.partial 旧快照，避免思考块闪回展开。 */
+  const streamDoneRef = useRef(false);
 
   const applyRevealed = useCallback((next: RevealMap) => {
     revealedRef.current = next;
@@ -169,6 +221,59 @@ export function PiChatTab({sessions, currentId, onSelect, onRefreshSessions}: Pr
     }, POLL_INTERVAL_MS);
   }, [loadState]);
 
+  /** 关掉活跃 SSE 订阅并清流式快照。 */
+  const closeStream = useCallback(() => {
+    streamRef.current?.close();
+    streamRef.current = null;
+    setStream(null);
+  }, []);
+
+  /**
+   * 开 SSE 订阅（ADR-0083）：收 pi.live partial 全量快照实时更新 stream；done=true
+   * 表示 run 结束、partial 已转正为 transcript 的 assistant entry，拉一次全量 entries
+   * 并关流。SSE 建立失败/断开时静默回落既有 2s 轮询（轮询链路保留不动）。
+   */
+  const startStream = useCallback((id: string) => {
+    closeStream();
+    streamDoneRef.current = false;
+    let source: EventSource;
+    try {
+      source = new EventSource(ADMIN_URLS.ajaxPiStream(id));
+    } catch (error) {
+      console.warn("[pi:stream] EventSource 不可用，回落 2s 轮询", error);
+      return;
+    }
+    streamRef.current = source;
+    source.onmessage = (event) => {
+      let data: PiStreamEvent;
+      try {
+        data = JSON.parse(event.data) as PiStreamEvent;
+      } catch (error) {
+        console.warn("[pi:stream] 忽略非法 SSE 帧", error);
+        return;
+      }
+      const failure = data.runFailure?.message || (data.runFailure?.reason ? String(data.runFailure.reason) : "");
+      setStream({thinking: data.thinking, text: data.text, failure});
+      if (data.done) {
+        streamDoneRef.current = true;
+        source.close();
+        streamRef.current = null;
+        setStream(null);
+        // partial 已转正为 transcript：拉全量 entries 渲染最终回复（走打字机），
+        // 并让轮询据 replyLanded 停表。
+        void loadState(id);
+      }
+    };
+    // onerror：EventSource 自动重连期间旧快照会挡住 state.partial 兜底，故立即清流；
+    // 彻底失败（端点 4xx/5xx、readyState=CLOSED）再清掉引用停止重连。
+    source.onerror = () => {
+      setStream(null);
+      if (source.readyState === EventSource.CLOSED) {
+        streamRef.current = null;
+      }
+    };
+  }, [closeStream, loadState]);
+
   useEffect(() => {
     if (timer.current) clearInterval(timer.current);
     timer.current = null;
@@ -179,6 +284,7 @@ export function PiChatTab({sessions, currentId, onSelect, onRefreshSessions}: Pr
     pollUntilRef.current = 0;
     failuresRef.current = 0;
     stickToBottom.current = true;
+    streamDoneRef.current = false;
     applyRevealed({});
     if (!currentId) {
       entriesRef.current = [];
@@ -191,8 +297,28 @@ export function PiChatTab({sessions, currentId, onSelect, onRefreshSessions}: Pr
     return () => {
       if (timer.current) clearInterval(timer.current);
       timer.current = null;
+      // 切会话/卸载关掉 SSE，避免上个会话的流式快照串到新会话。
+      closeStream();
     };
-  }, [currentId, ensurePolling, loadState, applyRevealed]);
+  }, [currentId, ensurePolling, loadState, applyRevealed, closeStream]);
+
+  // 模型可选项（owner 级）：进页面加载一次。拉不到不打断对话，下拉仅剩「自动」。
+  useEffect(() => {
+    let alive = true;
+    void (async () => {
+      try {
+        const res = await fetch(ADMIN_URLS.ajaxPiModels(), {cache: "no-store"});
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = (await res.json()) as {entries: PiModelOption[]};
+        if (alive) setModels(data.entries ?? []);
+      } catch {
+        if (alive) setModels([]);
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   // 打字机：单一稳定 interval，随会话启停；每 tick 只读 ref 镜像推进，
   // 不把 revealed/entries 放进依赖，避免每 25ms 重建 ticker 与轮询抢渲染。
@@ -206,9 +332,16 @@ export function PiChatTab({sessions, currentId, onSelect, onRefreshSessions}: Pr
   }, [currentId, applyRevealed]);
 
   // 会话行菜单点外部即关闭（参照 talorys ConversationList 的行为）。
+  // 守卫：pointerdown 落在已打开的菜单容器内不关。否则 pointerdown（document
+  // 监听）先于 click 触发，菜单项被卸载成 detached 节点，React 合成事件按
+  // 委派到根容器找 target 的 fiber 时丢弃它，菜单项 onClick 不执行 = 重命名/
+  // 删除点不动。
   useEffect(() => {
     if (!menuId) return;
-    const close = () => setMenuId("");
+    const close = (event: PointerEvent) => {
+      if (menuRef.current?.contains(event.target as Node)) return;
+      setMenuId("");
+    };
     document.addEventListener("pointerdown", close);
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") setMenuId("");
@@ -241,23 +374,34 @@ export function PiChatTab({sessions, currentId, onSelect, onRefreshSessions}: Pr
     failuresRef.current = 0;
     stickToBottom.current = true;
     ensurePolling(id);
-  }, [ensurePolling]);
+    startStream(id);
+  }, [ensurePolling, startStream]);
 
-  const createSession = useCallback(async () => {
+  /** POST 一个新会话；失败返回 null，由调用方决定提示还是抛出。 */
+  const createSessionRow = useCallback(async (): Promise<PiSessionAdmin | null> => {
     try {
       const res = await fetch(ADMIN_URLS.ajaxPi(), {
         method: "POST",
         headers: {"content-type": "application/json"},
         body: JSON.stringify({title: `Pi ${new Date().toLocaleString()}`}),
       });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const session = (await res.json()) as PiSessionAdmin;
-      onSelect(session.id);
-      onRefreshSessions();
+      if (!res.ok) return null;
+      return (await res.json()) as PiSessionAdmin;
     } catch {
-      showToast(t("common.networkError"), "error");
+      return null;
     }
-  }, [onRefreshSessions, onSelect, t]);
+  }, []);
+
+  const createSession = useCallback(async () => {
+    const session = await createSessionRow();
+    if (!session) {
+      showToast(t("common.networkError"), "error");
+      return;
+    }
+    setSelectedModel(null);
+    onSelect(session.id);
+    onRefreshSessions();
+  }, [createSessionRow, onRefreshSessions, onSelect, t]);
 
   const renameSession = useCallback(async () => {
     if (!renaming || !renaming.title.trim()) return;
@@ -298,14 +442,120 @@ export function PiChatTab({sessions, currentId, onSelect, onRefreshSessions}: Pr
     }
   }, [t]);
 
+  /** 切换会话时清掉显式选择，让下拉回落到该会话自己的模型。 */
+  const selectSession = useCallback((id: string) => {
+    setSelectedModel(null);
+    onSelect(id);
+  }, [onSelect]);
+
+  /** 当前会话的模型键（下拉回显）；停在 Workers AI 默认模型时视作「自动」。 */
+  const sessionModelKey = (() => {
+    const modelId = sessions.find((session) => session.id === currentId)?.modelId;
+    if (!modelId) return "";
+    const option = models.find((entry) => entry.id === modelId);
+    // 默认模型 = 提交时 ensurePreferredModel 会优先切第三方的状态，显示「自动」
+    // 才与实际行为一致；显式选过默认模型则由 selectedModel 覆盖显示。
+    return option && !option.isDefault ? modelOptionValue(option) : "";
+  })();
+
+  /** AdminSelect 的选项：第一项「自动」回落到会话默认，其余为全站可用模型。 */
+  const modelSelectOptions: ModelSelectOption[] = [
+    {value: "", label: t("pi.ui.modelAuto"), provider: "", modelId: ""},
+    ...models.map((option) => ({
+      value: modelOptionValue(option),
+      label: `${option.label}${option.isDefault ? ` ${t("pi.ui.modelDefaultSuffix")}` : ""}`,
+      provider: option.provider,
+      modelId: option.id,
+    })),
+  ];
+  const modelSelectValue = modelSelectOptions.find(
+    (option) => option.value === (selectedModel ? modelOptionValue(selectedModel) : sessionModelKey),
+  ) ?? modelSelectOptions[0] ?? null;
+
+  /** 把选定模型应用到会话；失败交给调用方决定是否继续（提交场景会中止）。 */
+  const setSessionModel = useCallback(async (
+    sessionId: string,
+    choice: {provider: string; id: string},
+  ): Promise<boolean> => {
+    try {
+      const res = await fetch(ADMIN_URLS.ajaxPiModel(sessionId), {
+        method: "POST",
+        headers: {"content-type": "application/json"},
+        body: JSON.stringify(choice),
+      });
+      if (!res.ok) {
+        showToast(await readErrorMessage(res, t("common.networkError")), "error");
+        return false;
+      }
+      return true;
+    } catch {
+      showToast(t("common.networkError"), "error");
+      return false;
+    }
+  }, [t]);
+
+  /** 切回「自动」：恢复默认模型并清偏好标记，下一次提交重新选第三方。 */
+  const resetSessionModel = useCallback(async (sessionId: string) => {
+    try {
+      const res = await fetch(ADMIN_URLS.ajaxPiModel(sessionId), {
+        method: "POST",
+        headers: {"content-type": "application/json"},
+        body: JSON.stringify({auto: true}),
+      });
+      if (!res.ok) {
+        showToast(await readErrorMessage(res, t("common.networkError")), "error");
+        return;
+      }
+      showToast(t("pi.ui.modelAutoApplied"), "success");
+      onRefreshSessions();
+    } catch {
+      showToast(t("common.networkError"), "error");
+    }
+  }, [onRefreshSessions, t]);
+
+  /** 下拉切换：有会话时立即应用；新会话先记下，提交前应用。 */
+  const pickModel = useCallback((option: ModelSelectOption) => {
+    if (option.value === "") {
+      setSelectedModel(null);
+      if (!currentId) return;
+      void resetSessionModel(currentId);
+      return;
+    }
+    const choice = {provider: option.provider, id: option.modelId};
+    setSelectedModel(choice);
+    if (!currentId) return;
+    void setSessionModel(currentId, choice).then((ok) => {
+      if (ok) {
+        showToast(t("pi.ui.modelSwitched"), "success");
+        onRefreshSessions();
+      }
+    });
+  }, [currentId, onRefreshSessions, resetSessionModel, setSessionModel, t]);
+
   const submit = useCallback(async () => {
     const value = text.trim();
-    if (!value || !currentId || busy) return;
+    if (!value || busy) return;
     setBusy(true);
     try {
+      // 列表为空或未激活会话时：发送前先自动新建一个会话（需求：无激活列表也
+      // 能直接发送，发送后自动出现在会话列表）。
+      let targetId = currentId;
+      if (!targetId) {
+        const session = await createSessionRow();
+        if (!session) throw new Error("create session failed");
+        targetId = session.id;
+        onSelect(targetId);
+        onRefreshSessions();
+      }
+      // 手动选了模型：提交前先应用到会话（新会话也在此覆盖），失败就中止发送。
+      if (selectedModel) {
+        const ok = await setSessionModel(targetId, selectedModel);
+        if (!ok) return;
+        onRefreshSessions();
+      }
       const operationId = `op-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-      beginAwaitReply(currentId);
-      const res = await fetch(ADMIN_URLS.ajaxPiPrompt(currentId), {
+      beginAwaitReply(targetId);
+      const res = await fetch(ADMIN_URLS.ajaxPiPrompt(targetId), {
         method: "POST",
         headers: {"content-type": "application/json"},
         body: JSON.stringify({text: value, operationId}),
@@ -313,13 +563,13 @@ export function PiChatTab({sessions, currentId, onSelect, onRefreshSessions}: Pr
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       await res.json() as PiSubmitReceipt;
       setText("");
-      void loadState(currentId);
+      void loadState(targetId);
     } catch {
       showToast(t("common.networkError"), "error");
     } finally {
       setBusy(false);
     }
-  }, [beginAwaitReply, busy, currentId, loadState, t, text]);
+  }, [beginAwaitReply, busy, createSessionRow, currentId, loadState, onRefreshSessions, onSelect, selectedModel, setSessionModel, t, text]);
 
   /** turn_limit 后的「继续」：无新输入，重跑现有 transcript（方案 §13）。 */
   const continueRun = useCallback(async () => {
@@ -337,38 +587,33 @@ export function PiChatTab({sessions, currentId, onSelect, onRefreshSessions}: Pr
     }
   }, [beginAwaitReply, busy, currentId, loadState, t]);
 
-  /** 把部署当前的默认模型应用到会话（方案 §17-A1，D1 侧同步在 DO 内完成）。 */
-  const applyModel = useCallback(async () => {
-    if (!currentId || busy) return;
-    setBusy(true);
-    try {
-      const res = await fetch(ADMIN_URLS.ajaxPiModel(currentId), {method: "POST"});
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      showToast(t("pi.ui.modelApplied"), "success");
-      onRefreshSessions();
-    } catch {
-      showToast(t("common.networkError"), "error");
-    } finally {
-      setBusy(false);
-    }
-  }, [busy, currentId, onRefreshSessions, t]);
-
   const turnLimitHit = state?.live?.runFailure?.reason === "turn_limit";
   const displayEntries = entries.map((entry) => ({
     ...entry,
     text: displayText(entry, revealed),
   }));
-  const thinking = state?.busy === true && displayEntries[displayEntries.length - 1]?.role !== "assistant";
+  // done 后门闩置位：此时 transcript 尚未落盘、末尾仍是 user，别再闪「正在思考」三点。
+  const thinking = state?.busy === true && !streamDoneRef.current &&
+    displayEntries[displayEntries.length - 1]?.role !== "assistant";
+  // 生成中的实时快照：优先 SSE（~100ms）；SSE 不可用回落到轮询时，用 state.partial
+  // （busy 时 readState 带回的思考/正文累积）照样能展开思考、实时显示正文，而不是只剩三个点。
+  const livePartial = state && state.busy && !streamDoneRef.current ? state.partial : null;
+  const liveView = stream ?? (livePartial &&
+    (livePartial.thinking.trim() !== "" || livePartial.text.trim() !== "")
+    ? {thinking: livePartial.thinking, text: livePartial.text, failure: ""}
+    : null);
+  const streaming = liveView !== null &&
+    (liveView.thinking.trim() !== "" || liveView.text.trim() !== "" || liveView.failure !== "");
   const filteredSessions = sessions.filter((session) =>
     (session.title || t("pi.ui.sessionUntitled")).toLowerCase().includes(sessionQuery.trim().toLowerCase()),
   );
   const relative = (value: string) => formatPiRelative(value, piRelativeLabels(t));
 
   return (
-    <div className="flex min-h-[32rem] flex-col lg:flex-row lg:items-stretch">
-      {/* 会话列表：唯一一份（PiApp 左栏只放 9 个 tab） */}
+    <div className="flex min-h-[32rem] flex-col lg:h-[calc(100svh-7.5rem)] lg:flex-row lg:items-stretch">
+      {/* 会话列表：唯一一份（对话子页左栏；ADR-0078 拆分后 PiApp 已删） */}
       <aside className="flex w-full shrink-0 flex-col lg:w-64 lg:border-r lg:border-border">
-        <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border px-3">
+        <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border px-3">
           <h2 className="truncate text-sm font-medium">{t("pi.ui.tabChat")}</h2>
           <Button type="button" size="icon-sm" aria-label={t("pi.ui.newSession")} onClick={() => void createSession()}>
             <Plus />
@@ -394,7 +639,7 @@ export function PiChatTab({sessions, currentId, onSelect, onRefreshSessions}: Pr
               <div key={session.id} className="group relative">
                 <button
                   type="button"
-                  onClick={() => onSelect(session.id)}
+                  onClick={() => selectSession(session.id)}
                   className={`flex w-full flex-col rounded-lg px-3 py-2 pr-9 text-left transition-colors ${
                     session.id === currentId
                       ? "bg-muted text-foreground"
@@ -418,6 +663,7 @@ export function PiChatTab({sessions, currentId, onSelect, onRefreshSessions}: Pr
                 </button>
                 {menuId === session.id ? (
                   <div
+                    ref={menuRef}
                     className="absolute right-1 top-9 z-10 w-32 rounded-lg border bg-card py-1 shadow-lg animate-fade-in"
                     onClick={(event) => event.stopPropagation()}
                   >
@@ -451,16 +697,11 @@ export function PiChatTab({sessions, currentId, onSelect, onRefreshSessions}: Pr
 
       {/* 主区：固定头 → 消息滚动区 → 底部 composer（talorys 顺序） */}
       <section className="flex min-w-0 flex-1 flex-col">
-        <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border px-3 md:px-4">
+        <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border px-3 md:px-4">
           <span className="min-w-0 truncate text-sm font-medium">
             {sessions.find((session) => session.id === currentId)?.title || t("pi.ui.sessionUntitled")}
           </span>
           <div className="flex shrink-0 items-center gap-1">
-            {currentId ? (
-              <Button type="button" size="sm" variant="ghost" onClick={() => void applyModel()} disabled={busy}>
-                {t("pi.ui.applyModel")}
-              </Button>
-            ) : null}
             <Button
               type="button"
               size="icon-sm"
@@ -491,7 +732,7 @@ export function PiChatTab({sessions, currentId, onSelect, onRefreshSessions}: Pr
           }}
           className="min-h-0 flex-1 overflow-y-auto"
         >
-          {displayEntries.length === 0 && !thinking ? (
+          {displayEntries.length === 0 && !thinking && !streaming ? (
             <ChatWelcome
               t={t}
               sessions={sessions}
@@ -499,47 +740,82 @@ export function PiChatTab({sessions, currentId, onSelect, onRefreshSessions}: Pr
                 setText(text);
                 composerRef.current?.focus();
               }}
-              onSelect={onSelect}
+              onSelect={selectSession}
             />
           ) : (
-            <div className="mx-auto w-full max-w-3xl space-y-6 px-4 py-6 md:px-6">
-              {displayEntries.map((entry, index) =>
-                entry.role === "user" ? (
-                  <div key={`${entry.id}-${index}`} className="flex justify-end">
-                    <div className="max-w-[85%] whitespace-pre-wrap break-words rounded-2xl rounded-br-md bg-muted px-4 py-2.5 text-[15px] leading-6">
-                      {entry.text}
+            <div className="w-full space-y-6 px-4 py-5 md:px-6">
+              {displayEntries.map((entry, index) => {
+                // 只渲染 user / assistant 两种气泡；system、tool 等内部条目
+                // （工具定义、工具结果）不占气泡，避免出现多余的「空思考」气泡。
+                if (entry.role === "user") {
+                  return (
+                    <div key={`${entry.id}-${index}`} className="flex justify-end gap-3">
+                      <div className="max-w-[85%] whitespace-pre-wrap break-words rounded-2xl rounded-br-md bg-primary/10 px-4 py-2.5 text-[15px] leading-6">
+                        {entry.text}
+                      </div>
+                      {/* 用户头像贴右侧，与左侧 AI 机器人头像对称 */}
+                      <div className="mt-0.5 flex size-12 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground">
+                        <User className="size-7" />
+                      </div>
                     </div>
-                  </div>
-                ) : (
+                  );
+                }
+                if (entry.role !== "assistant") return null;
+                return (
                   <div key={`${entry.id}-${index}`} className="group flex gap-3">
-                    <div className="mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary">
-                      <Bot className="size-3.5" />
+                    <div className="mt-0.5 flex size-12 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary">
+                      <Bot className="size-7" />
                     </div>
                     <div className="min-w-0 flex-1">
-                      {entry.text ? (
+                      {entry.text || entry.thinking.trim() ? (
                         <>
-                          <AdminMarkdownPreview source={entry.text} variant="bare" skipHtml />
-                          <button
-                            type="button"
-                            onClick={() => void copyReply(entry.id, entry.text)}
-                            className="mt-1 inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs text-muted-foreground opacity-100 transition-opacity hover:bg-muted hover:text-foreground md:opacity-0 md:group-hover:opacity-100 md:focus-within:opacity-100"
-                            aria-label={t("pi.ui.copyReply")}
-                          >
-                            {copiedId === entry.id ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-                            {copiedId === entry.id ? t("pi.ui.copied") : t("pi.ui.copyReply")}
-                          </button>
+                          <ThinkingBlock text={entry.thinking} t={t} />
+                          {entry.text ? <AdminMarkdownPreview source={entry.text} variant="bare" skipHtml /> : null}
+                          {entry.text ? (
+                            <button
+                              type="button"
+                              onClick={() => void copyReply(entry.id, entry.text)}
+                              className="mt-1.5 inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs text-muted-foreground opacity-100 transition-opacity hover:bg-muted hover:text-foreground md:opacity-0 md:group-hover:opacity-100 md:focus-within:opacity-100"
+                              aria-label={t("pi.ui.copyReply")}
+                            >
+                              {copiedId === entry.id ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+                              {copiedId === entry.id ? t("pi.ui.copied") : t("pi.ui.copyReply")}
+                            </button>
+                          ) : null}
                         </>
                       ) : (
                         <ThinkingDots />
                       )}
                     </div>
                   </div>
-                ),
-              )}
-              {thinking ? (
+                );
+              })}
+              {streaming ? (
                 <div className="flex gap-3">
-                  <div className="mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary">
-                    <Bot className="size-3.5" />
+                  <div className="mt-0.5 flex size-12 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary">
+                    <Bot className="size-7" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    {liveView!.thinking.trim() ? (
+                      <ThinkingBlock text={liveView!.thinking} streaming t={t} />
+                    ) : null}
+                    {liveView!.text.trim() ? (
+                      <div className="whitespace-pre-wrap break-words text-[15px] leading-6">
+                        {liveView!.text}
+                      </div>
+                    ) : null}
+                    {liveView!.failure ? (
+                      <p className="text-sm text-destructive">{liveView!.failure}</p>
+                    ) : null}
+                    {!liveView!.text.trim() && !liveView!.thinking.trim() && !liveView!.failure ? (
+                      <ThinkingDots label={t("pi.ui.thinking")} />
+                    ) : null}
+                  </div>
+                </div>
+              ) : thinking ? (
+                <div className="flex gap-3">
+                  <div className="mt-0.5 flex size-12 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary">
+                    <Bot className="size-7" />
                   </div>
                   <ThinkingDots label={t("pi.ui.thinking")} />
                 </div>
@@ -548,37 +824,54 @@ export function PiChatTab({sessions, currentId, onSelect, onRefreshSessions}: Pr
           )}
         </div>
 
-        <div className="shrink-0 border-t border-border bg-background px-3 pb-3 pt-3 md:px-6">
-          <div className="mx-auto flex w-full max-w-3xl items-end gap-2 rounded-2xl border bg-card p-2 shadow-xs focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/30">
-            <textarea
-              ref={composerRef}
-              value={text}
-              onChange={(event) => setText(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-                  event.preventDefault();
-                  void submit();
-                }
-              }}
-              rows={1}
-              maxLength={16000}
-              className="max-h-[200px] min-h-10 flex-1 resize-none bg-transparent px-2 py-2 text-[15px] leading-6 focus:outline-none"
-              placeholder={t("pi.ui.promptPlaceholder")}
-              aria-label={t("pi.ui.promptPlaceholder")}
-            />
-            <Button
-              type="button"
-              size="icon"
-              className="rounded-xl"
-              disabled={busy || !currentId || text.trim() === ""}
-              onClick={() => void submit()}
-            >
-              <ArrowUp />
-            </Button>
+        <div className="shrink-0 border-t border-border bg-muted/20 px-3 pb-3 pt-2 md:px-6">
+          <div className="w-full">
+            {/* 输入卡片只装 textarea + 发送键：textarea 撑满整卡（talorys composer 形态）；
+                模型选择与提示行移到卡片外下方，不再占用卡片底部空间。 */}
+            <div className="flex items-end gap-2 rounded-2xl border bg-card p-2 shadow-xs transition-colors focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/30">
+              <Textarea
+                ref={composerRef}
+                value={text}
+                onChange={(event) => setText(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                    event.preventDefault();
+                    void submit();
+                  }
+                }}
+                rows={1}
+                maxLength={16000}
+                className="max-h-[200px] min-h-10 flex-1 resize-none rounded-none border-0 bg-transparent px-2 py-2 text-[15px] leading-6 shadow-none outline-none focus-visible:border-0 focus-visible:ring-0 focus-visible:shadow-none"
+                placeholder={t("pi.ui.promptPlaceholder")}
+                aria-label={t("pi.ui.promptPlaceholder")}
+              />
+              <Button
+                type="button"
+                size="icon"
+                className="rounded-xl"
+                disabled={busy || text.trim() === ""}
+                onClick={() => void submit()}
+              >
+                <ArrowUp />
+              </Button>
+            </div>
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-1">
+              <div className="flex min-w-0 flex-1 items-center gap-1.5 text-xs text-muted-foreground sm:max-w-[18rem]">
+                <Cpu className="size-3.5 shrink-0" />
+                <span className="shrink-0">{t("pi.ui.modelLabel")}</span>
+                <div className="min-w-0 flex-1">
+                  <AdminSelect
+                    ariaLabel={t("pi.ui.modelLabel")}
+                    disabled={busy}
+                    options={modelSelectOptions}
+                    value={modelSelectValue}
+                    onChange={(option) => pickModel(option)}
+                  />
+                </div>
+              </div>
+              <p className="hidden text-[11px] text-muted-foreground md:block">{t("pi.ui.chatHint")}</p>
+            </div>
           </div>
-          <p className="mx-auto mt-2 hidden max-w-3xl text-center text-[11px] text-muted-foreground md:block">
-            {t("pi.ui.chatHint")}
-          </p>
         </div>
       </section>
 

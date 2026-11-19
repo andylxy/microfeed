@@ -1,32 +1,33 @@
 ---
-import PiApp from "@/components/admin/pi/PiApp";
 import AdminPageFallback from "@/components/admin/AdminPageFallback.astro";
 import AdminShell from "@/layouts/AdminShell.astro";
 import {ADMIN_MENU_CODES, PERMISSION_CODES} from "@/shared/Constants";
 import {adminLanguageFromRequest} from "@/shared/AdminLanguage";
 import {translate} from "@/shared/i18n";
 import {requirePagePermission} from "@/server/rbac/page-guard";
+import {PiTaskTab} from "@/components/admin/pi/PiTaskTab";
 
+// Pi 任务子页（ADR-0078）：专属码 content:pi-tasks:read 守卫，activeNavItem=pi_tasks。
 const adminLanguage = adminLanguageFromRequest(Astro.request);
 const {feedContent, onboardingResult} = Astro.locals;
 if (!feedContent || !onboardingResult) {
   throw new Error(translate("errors.general.adminContextUninitialized", adminLanguage));
 }
 
-const denied = requirePagePermission(Astro.locals, PERMISSION_CODES.CONTENT_PI_READ, adminLanguage);
+const denied = requirePagePermission(Astro.locals, PERMISSION_CODES.CONTENT_PI_TASKS_READ, adminLanguage);
 if (denied) {
   return denied;
 }
 ---
 
 <AdminShell
-  activeNavItem={ADMIN_MENU_CODES.PI}
-  documentTitle={translate("pageDocumentTitle.pi", adminLanguage)}
+  activeNavItem={ADMIN_MENU_CODES.PI_TASKS}
+  documentTitle={translate("pageDocumentTitle.piTasks", adminLanguage)}
   {feedContent}
   {onboardingResult}
-  pageTitle={translate("pageTitle.pi", adminLanguage)}
+  pageTitle={translate("pageTitle.piTasks", adminLanguage)}
 >
-  <PiApp client:only="react">
+  <PiTaskTab client:only="react">
     <AdminPageFallback slot="fallback" kind="list" />
-  </PiApp>
+  </PiTaskTab>
 </AdminShell>

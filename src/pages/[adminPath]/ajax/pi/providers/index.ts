@@ -11,20 +11,19 @@ import {requireRbac} from "@/server/rbac/guard";
 import {PERMISSION_CODES} from "@/shared/Constants";
 
 /**
- * AI 提供商列表（GET）/ 新建（POST，D7）。
+ * AI 提供商列表（GET）/ 新建（POST，D7 / ADR-0082）。
  *
- * 写端点只接 `apiKeyRef`（Secret 名）：`apiKey` / `secret` 这类字段会被
- * schema 的 strict 校验直接拒掉，密钥永远不进 D1。
+ * 写端点接 `apiKey` 明文（服务端立即加密入库、只回显 hint）；`secret` /
+ * `key` 这类拼错字段仍被 strict 校验拒掉。本层只做 RBAC + 转调，不含加解密。
  */
 export const GET: APIRoute = async ({locals, request}) => {
   const guard = await requireRbac(
-    locals, PERMISSION_CODES.CONTENT_PI_READ, request, env.FEED_DB,
+    locals, PERMISSION_CODES.CONTENT_PI_PROVIDERS_READ, request, env.FEED_DB,
   );
   if (guard) return guard;
   try {
     const entries = await listPiAiProvidersHandler(
       env.FEED_DB as unknown as PiDb,
-      locals.authUser?.id ?? "",
     );
     return jsonResponse(entries, {headers: {"cache-control": "private, no-store"}});
   } catch (error) {
@@ -36,7 +35,7 @@ export const GET: APIRoute = async ({locals, request}) => {
 
 export const POST: APIRoute = async ({locals, request}) => {
   const guard = await requireRbac(
-    locals, PERMISSION_CODES.CONTENT_PI_MANAGE, request, env.FEED_DB,
+    locals, PERMISSION_CODES.CONTENT_PI_PROVIDERS_MANAGE, request, env.FEED_DB,
   );
   if (guard) return guard;
   const body = await request.json().catch(() => null);

@@ -10,7 +10,7 @@ import {PERMISSION_CODES} from "@/shared/Constants";
 /** 手动触发（POST）：立即执行一次并返回结果，不等 cron。 */
 export const POST: APIRoute = async ({locals, params, request}) => {
   const guard = await requireRbac(
-    locals, PERMISSION_CODES.CONTENT_PI_MANAGE, request, env.FEED_DB,
+    locals, PERMISSION_CODES.CONTENT_PI_RULES_MANAGE, request, env.FEED_DB,
   );
   if (guard) return guard;
   try {

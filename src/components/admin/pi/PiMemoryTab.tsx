@@ -3,7 +3,7 @@
  * 冲突评审双列 + 4 操作（新建 / 纠错 / 删除 / 评审处理）+ FTS 搜索。
  *
  * 纠错走 `ajax/pi/facts/[id]/correct`（新行 active + 旧行 historical 同 batch）；
- * 删除是软删（deleted_at），评审链仍可追溯。
+ * 删除是物理删除（ADR-0080），连同指向该事实的评审行一起删。
  */
 
 import {useCallback, useEffect, useMemo, useState} from "react";

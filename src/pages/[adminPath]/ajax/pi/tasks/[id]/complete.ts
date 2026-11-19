@@ -10,7 +10,7 @@ import {PERMISSION_CODES} from "@/shared/Constants";
 /** 完成任务（POST）：幂等，completed_at 不被覆盖。 */
 export const POST: APIRoute = async ({locals, params, request}) => {
   const guard = await requireRbac(
-    locals, PERMISSION_CODES.CONTENT_PI_MANAGE, request, env.FEED_DB,
+    locals, PERMISSION_CODES.CONTENT_PI_TASKS_MANAGE, request, env.FEED_DB,
   );
   if (guard) return guard;
   try {

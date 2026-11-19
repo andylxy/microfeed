@@ -253,9 +253,9 @@ export const SNAPSHOT_TABLES = {
     // - `pi_pending_action`：待人工确认的规则变更，带 14 天 TTL —— 恢复后早已过期的
     //   提议不该再被确认一次；
     // - `pi_usage_daily`：按 UTC 日累加的计数，与 webhook_daily_usage 同性质；
-    // - `pi_ai_provider`：`api_key_ref` 指向本部署自己的 Worker secret，与
-    //   webhook_endpoints / ext_cloud_usage_token 同理 —— 令牌要运维在新站重新建，
-    //   只带走配置会得到一堆「配了但连不上」的行。
+    // - `pi_ai_provider`（ADR-0082）：key 密文绑定本部署 `UPLOAD_SIGNING_KEY`，
+    //   与 webhook_endpoints / ext_cloud_usage_token 同理 —— 跨部署恢复解不开密文，
+    //   只带走配置会得到一堆「配了但连不上」的行，需在新站重新录入 key。
     "pi_rule_run",
     "pi_pending_action",
     "pi_usage_daily",

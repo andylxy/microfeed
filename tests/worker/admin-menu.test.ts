@@ -316,8 +316,18 @@ describe("readAdminMenu", () => {
       ADMIN_MENU_CODES.BOOK_CHAPTER,
       ADMIN_MENU_CODES.YAO_ALIA,
       ADMIN_MENU_CODES.FANG_YAO,
-      // ADR-0077 Pi 助手页（0203 播种 sort=118，跟在 group_content 末项之后）。
-      ADMIN_MENU_CODES.PI,
+      // ADR-0078 Pi 模块拆为 9 个独立权限页（0206：page_pi 降级为 group_pi 分组，
+      // 9 个 page 节点挂其下 sort 1-9；group_pi 沿用旧 sort=118）。
+      "group_pi",
+      ADMIN_MENU_CODES.PI_CHAT,
+      ADMIN_MENU_CODES.PI_MEMORY,
+      ADMIN_MENU_CODES.PI_NOTES,
+      ADMIN_MENU_CODES.PI_TASKS,
+      ADMIN_MENU_CODES.PI_RULES,
+      ADMIN_MENU_CODES.PI_AUDIT,
+      ADMIN_MENU_CODES.PI_PENDING,
+      ADMIN_MENU_CODES.PI_PROVIDERS,
+      ADMIN_MENU_CODES.PI_USAGE,
       "group_review",
       ADMIN_MENU_CODES.REVIEW,
       ADMIN_MENU_CODES.AUDIT,

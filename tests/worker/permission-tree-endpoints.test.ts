@@ -90,14 +90,27 @@ describe("GET /ajax/rbac/permission-tree", () => {
     // 书籍状态字典的页行与码叶子随 0142 进入 PC 端，关于页的 1 页行 + 2 码行
     // 随 0145 进入 PC 端；0150/0154 加入登录方式与邮件设置；0191 删 22 行建 10 行；
     // 0194（ADR-0072）退役 book-statuses，删 page_book_statuses + content:book-status:manage 2 行；
-    // 0203（ADR-0077）加 Pi 助手 1 页节点 + content:pi:read / content:pi:manage 2 码叶。
-    expect(rows).toHaveLength(87);
+    // 0203（ADR-0077）加 Pi 助手 1 页节点 + content:pi:read / content:pi:manage 2 码叶；
+    // 0206（ADR-0078）Pi 拆分：删 2 旧码叶 + 建 9 page 节点 + 18 码叶 = 净 +25 行。
+    expect(rows).toHaveLength(112);
     // App 端的行不在 PC 端的树里。
     expect(codes.has("group_app")).toBe(false);
     expect(codes.has("app:nav:read")).toBe(false);
     // 0129 删掉的两处兜底行。
     expect(codes.has("page_unmapped")).toBe(false);
     expect(codes.has("group_other")).toBe(false);
+    // 0206（ADR-0078）Pi 拆分后旧码必须彻底消失、9 页与 18 码必须在树里。
+    // 只盯总行数（112）无法发现「旧码没删掉、新码少建一条」同时发生的抵消，
+    // 故对旧码 0 行与 group_pi 下的 9 页 + 18 码做显式断言。
+    expect(codes.has("content:pi:read")).toBe(false);
+    expect(codes.has("content:pi:manage")).toBe(false);
+    expect(codes.has("page_pi")).toBe(false);
+    expect(codes.has("group_pi")).toBe(true);
+    for (const x of ["chat", "memory", "notes", "tasks", "rules", "audit", "pending", "providers", "usage"]) {
+      expect(codes.has(`page_pi_${x}`), `page_pi_${x} 必须在权限树里`).toBe(true);
+      expect(codes.has(`content:pi-${x}:read`), `content:pi-${x}:read 必须在权限树里`).toBe(true);
+      expect(codes.has(`content:pi-${x}:manage`), `content:pi-${x}:manage 必须在权限树里`).toBe(true);
+    }
 
     const group = rows.find((row) => row.code === "group_content");
     expect(group?.kind).toBe("group");

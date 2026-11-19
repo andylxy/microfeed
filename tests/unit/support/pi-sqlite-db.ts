@@ -111,9 +111,13 @@ export class PiSqliteDb implements PiDb {
   }
 }
 
-/** 建好 0204 / 0205 全部 `pi_*` 表与索引的空库。 */
+/** 建好 0204 / 0205 全部 `pi_*` 表与索引，并叠加 ADR-0082（0208）两列的空库。 */
 export function emptyPiDatabase(): PiSqliteDb {
   const db = new PiSqliteDb();
   for (const statement of piDdl()) db.database.exec(statement);
+  // piDdl() 只抽 CREATE TABLE，不含 ALTER；0208 的两列在这里补上，
+  // 与真实迁移后的表结构一致（api_key_cipher / api_key_hint）。
+  db.database.exec("ALTER TABLE pi_ai_provider ADD COLUMN api_key_cipher TEXT");
+  db.database.exec("ALTER TABLE pi_ai_provider ADD COLUMN api_key_hint TEXT");
   return db;
 }

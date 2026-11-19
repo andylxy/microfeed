@@ -32,7 +32,7 @@ import {
 } from "@/shared/Pi";
 import type {PiDb, PiDbPreparedStatement} from "./types";
 import {asText, nullableText, nowIso, prepareUsage, toIso} from "./store";
-import {PI_RULE_SNAPSHOT_COLUMNS, prepareActionLog, snapshotRow} from "./action-log";
+import {PI_RULE_SNAPSHOT_COLUMNS, prepareActionLog, snapshotFullRow, snapshotRow} from "./action-log";
 import {computeNextRun} from "./scheduling";
 import {PI_ERRORS} from "./errors";
 
@@ -323,16 +323,27 @@ export async function confirmPendingAction(
   const beforeRow = current ? snapshotRow("pi_rule", current) : null;
 
   if (proposal.op === "delete") {
+    // ADR-0080：确认删除 = 物理删除规则；执行记录一并清掉。`before_json` 存整行
+    // （readRuleRow 只有快照列子集，这里单独取 SELECT *），供回滚按整行 INSERT 重建。
+    const fullRow = await db.prepare(
+      "SELECT * FROM pi_rule WHERE owner_user_id = ? AND id = ?",
+    ).bind(ownerUserId, ruleId).first();
     statements.push(db.prepare(
-      `UPDATE pi_rule SET deleted_at = ?, enabled = 0, updated_at = ? WHERE owner_user_id = ? AND id = ? AND deleted_at IS NULL AND ${claimGuard}`,
-    ).bind(now, now, ownerUserId, ruleId, id, ownerUserId, resultJson));
+      `DELETE FROM pi_rule_run WHERE rule_id = ? AND ${claimGuard}`,
+    ).bind(ruleId, id, ownerUserId, resultJson));
+    statements.push(db.prepare(
+      `DELETE FROM pi_pending_action WHERE owner_user_id = ? AND target_id = ? AND id <> ? AND ${claimGuard}`,
+    ).bind(ownerUserId, ruleId, id, id, ownerUserId, resultJson));
+    statements.push(db.prepare(
+      `DELETE FROM pi_rule WHERE owner_user_id = ? AND id = ? AND ${claimGuard}`,
+    ).bind(ownerUserId, ruleId, id, ownerUserId, resultJson));
     statements.push(prepareActionLog(db, {
       ownerUserId,
       tool: PI_RULE_ACTION_TOOL,
       targetTable: "pi_rule",
       targetId: ruleId,
-      beforeJson: beforeRow,
-      afterJson: snapshotRow("pi_rule", {...(current ?? {}), enabled: 0, deleted_at: now}),
+      beforeJson: snapshotFullRow(fullRow),
+      afterJson: null,
       source: "user",
       flag: "delete",
     }, now, randomShortUUID(), guard));
@@ -354,7 +365,7 @@ export async function confirmPendingAction(
     } else {
       statements.push(db.prepare(
         "UPDATE pi_rule SET name = ?, kind = ?, message = ?, schedule_spec = ?, timezone = ?, enabled = ?, next_run_at = ?, updated_at = ? " +
-          `WHERE owner_user_id = ? AND id = ? AND deleted_at IS NULL AND ${claimGuard}`,
+          `WHERE owner_user_id = ? AND id = ? AND ${claimGuard}`,
       ).bind(
         fields.name, fields.kind, fields.message, fields.scheduleSpec,
         fields.timezone, enabled, nextRunText, now,

@@ -139,6 +139,7 @@ call :is_running && (
   exit /b 0
 )
 echo [*] 正在前台启动服务...
+echo [*] DEBUG 打印已启用: 服务端 [pi-debug ...] 会输出到本窗口
 call .\node_modules\.bin\yarn.cmd manage dev --local --instance %INSTANCE%
 exit /b 0
 
@@ -172,6 +173,7 @@ if not "%WRC%"=="0" (
 )
 echo [*] 已发起启动，等待服务就绪（最多约 120 秒）...
 call :wait_ready
+if "%READY%"=="1" (call :open_live_log)
 if "%READY%"=="1" (
   echo.
   echo [OK] 服务已启动！
@@ -361,3 +363,10 @@ echo.
 echo 按任意键返回...
 pause >nul
 exit /b !WRC!
+
+:open_live_log
+REM 打开实时日志窗口, 让 [pi-debug ...] 打印可见; 服务本身仍在后台隐藏运行
+if not exist "%LOG_FILE%" exit /b 0
+echo [*] 正在打开实时日志窗口 (可看到 [pi-debug ...] 打印)...
+start "microfeed-dev-log" "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoExit -Command "Get-Content -Path '%LOG_FILE%' -Wait -Tail 50 -Encoding UTF8"
+exit /b 0

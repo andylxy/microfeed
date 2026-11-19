@@ -3,7 +3,7 @@
  *
  * 纯 SQL 层，所以只钉「跑起来才看得见」的语义：
  * - 每条查询都带 `owner_user_id`，跨账号必须看不见（越权比报错更难发现）；
- * - 会话删除是两步（软删 → 物删），物删只对已软删行生效；
+ * - 会话删除是物理删除（ADR-0080）；
  * - keyset 分页用 `(updated_at, id) < (?, ?)`，不是 OFFSET；
  * - `correctFact` / `resolveFactReview` 的「新建 + 退役」必须同 batch，
  *   且重复调用靠 `status='active'` / `resolved_at IS NULL` 条件返回 false/null。
@@ -12,7 +12,6 @@
 import {describe, expect, it} from "vitest";
 
 import {
-  clearDeleting,
   correctFact,
   createFact,
   createFactReview,
@@ -20,6 +19,11 @@ import {
   createPiSession,
   createRule,
   createTask,
+  deleteFact,
+  deleteNote,
+  deletePiSession,
+  deleteRule,
+  deleteTask,
   getFact,
   getNote,
   getPiSession,
@@ -28,12 +32,7 @@ import {
   listFacts,
   listNotes,
   loadPiSessions,
-  markDeleting,
-  purgePiSession,
   resolveFactReview,
-  softDeleteFact,
-  softDeletePiSession,
-  softDeleteTask,
   supersedeFact,
   updatePiSession,
   updateTask,
@@ -71,8 +70,8 @@ describe("owner 隔离", () => {
 
     expect(await getFact(db, OTHER, fact.id)).toBeNull();
     expect(await listFacts(db, OTHER)).toEqual([]);
-    // 跨账号软删返回 false：不是「删了别人的行但没报错」。
-    expect(await softDeleteFact(db, OTHER, fact.id)).toBe(false);
+    // 跨账号删除返回 false：不是「删了别人的行但没报错」。
+    expect(await deleteFact(db, OTHER, fact.id)).toBe(false);
     expect(await getFact(db, OWNER, fact.id)).not.toBeNull();
   });
 
@@ -88,44 +87,63 @@ describe("owner 隔离", () => {
   });
 });
 
-describe("会话两步删除", () => {
-  it("未软删时物删不生效（purge 只对 deleted_at 非空的行）", async () => {
+describe("物理删除（ADR-0080）", () => {
+  it("会话一步物理删：行消失，再删返回 false", async () => {
     const db = emptyPiDatabase();
     const session = await seedSession(db, "会话");
 
-    // 物删返回 `success` 恒 true，所以判据是「行还在不在」。
-    await purgePiSession(db, OWNER, session.id);
-    expect(await getPiSession(db, OWNER, session.id)).not.toBeNull();
-  });
-
-  it("软删后列表消失、单读仍在（元数据保留供审计），再物删才真删", async () => {
-    const db = emptyPiDatabase();
-    const session = await seedSession(db, "会话");
-
-    expect(await softDeletePiSession(db, OWNER, session.id)).toBe(true);
-    expect(await loadPiSessions(db, OWNER)).toEqual([]);
-    expect(await getPiSession(db, OWNER, session.id)).not.toBeNull();
-
-    await purgePiSession(db, OWNER, session.id);
+    expect(await deletePiSession(db, OWNER, session.id)).toBe(true);
     expect(await getPiSession(db, OWNER, session.id)).toBeNull();
+    expect(await deletePiSession(db, OWNER, session.id)).toBe(false);
   });
 
-  it("重复软删第二次返回 false（`deleted_at IS NULL` 条件挡住）", async () => {
-    const db = emptyPiDatabase();
-    const session = await seedSession(db, "会话");
-    expect(await softDeletePiSession(db, OWNER, session.id)).toBe(true);
-    expect(await softDeletePiSession(db, OWNER, session.id)).toBe(false);
-  });
-
-  it("deleting 栅栏可置可清（在途请求期间挡住重复物删）", async () => {
+  it("会话跨账号返回 false（owner 条件挡住，不删别人的行）", async () => {
     const db = emptyPiDatabase();
     const session = await seedSession(db, "会话");
 
-    await markDeleting(db, OWNER, session.id);
-    expect((await getPiSession(db, OWNER, session.id))?.deleting).toBe(true);
+    expect(await deletePiSession(db, OTHER, session.id)).toBe(false);
+    expect(await getPiSession(db, OWNER, session.id)).not.toBeNull();
+  });
 
-    await clearDeleting(db, OWNER, session.id);
-    expect((await getPiSession(db, OWNER, session.id))?.deleting).toBe(false);
+  it("删事实时连同指向它的评审行一起删（不留孤儿）", async () => {
+    const db = emptyPiDatabase();
+    const a = await createFact(db, OWNER, nextId("f"), {content: "A"});
+    const b = await createFact(db, OWNER, nextId("f"), {content: "B"});
+    await createFactReview(db, OWNER, nextId("r"), {
+      factId: a.id, otherId: b.id, relationship: "contradiction",
+    });
+
+    expect(await deleteFact(db, OWNER, b.id)).toBe(true);
+    expect(await getFact(db, OWNER, b.id)).toBeNull();
+    const left = db.database.prepare(
+      "SELECT count(*) AS c FROM pi_fact_review WHERE owner_user_id = ?",
+    ).get(OWNER) as {c: number};
+    expect(left.c).toBe(0);
+  });
+
+  it("删规则时连同执行记录一起删", async () => {
+    const db = emptyPiDatabase();
+    const rule = await createRule(db, OWNER, nextId("r"), {name: "规则", scheduleSpec: "daily:09:00"});
+    db.database.prepare(
+      "INSERT INTO pi_rule_run (id, rule_id, started_at, status, created_at) VALUES (?, ?, ?, 'done', ?)",
+    ).run(nextId("x"), rule.id, "2026-11-17 00:00:00", "2026-11-17 00:00:00");
+
+    expect(await deleteRule(db, OWNER, rule.id)).toBe(true);
+    const left = db.database.prepare(
+      "SELECT count(*) AS c FROM pi_rule_run WHERE rule_id = ?",
+    ).get(rule.id) as {c: number};
+    expect(left.c).toBe(0);
+  });
+
+  it("笔记 / 任务物理删后读不到", async () => {
+    const db = emptyPiDatabase();
+    const note = await createNote(db, OWNER, nextId("n"), {title: "笔记", content: "正文"});
+    const task = await createTask(db, OWNER, nextId("t"), {title: "任务"});
+
+    expect(await deleteNote(db, OWNER, note.id)).toBe(true);
+    expect(await deleteTask(db, OWNER, task.id)).toBe(true);
+    expect(await getNote(db, OWNER, note.id)).toBeNull();
+    expect(await getTask(db, OWNER, task.id)).toBeNull();
   });
 });
 
@@ -226,7 +244,7 @@ describe("resolveFactReview：exactly-once + 四动作", () => {
     expect((await getFact(db, OWNER, a.id))?.supersededBy).toBe(b.id);
   });
 
-  it("discard 软删 other，fact 保持 active", async () => {
+  it("discard 物理删 other，fact 保持 active", async () => {
     const db = emptyPiDatabase();
     const a = await createFact(db, OWNER, nextId("f"), {content: "A"});
     const b = await createFact(db, OWNER, nextId("f"), {content: "B"});
@@ -323,15 +341,14 @@ describe("10 张业务表的读写", () => {
     expect(updated?.modelId).toBe("m1");
   });
 
-  it("任务完成后 completed_at 有值、status=done，重复完成仍返回行", async () => {
+  it("updateTask 不改 status（完成走 completeTask）；物理删后读不到", async () => {
     const db = emptyPiDatabase();
     const task = await createTask(db, OWNER, nextId("t"), {title: "任务"});
 
     const done = await updateTask(db, OWNER, task.id, {});
     expect(done?.status).toBe("open");
 
-    const completed = await softDeleteTask(db, OWNER, task.id);
-    expect(completed).toBe(true);
+    expect(await deleteTask(db, OWNER, task.id)).toBe(true);
     expect(await getTask(db, OWNER, task.id)).toBeNull();
   });
 });

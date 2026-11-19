@@ -62,7 +62,7 @@ export async function predecessors(
   let cursor = factId;
   for (let hop = 0; hop < PREDECESSOR_MAX_HOPS; hop += 1) {
     const row = await db.prepare(
-      "SELECT * FROM pi_fact WHERE owner_user_id = ? AND superseded_by = ? AND deleted_at IS NULL LIMIT 1",
+      "SELECT * FROM pi_fact WHERE owner_user_id = ? AND superseded_by = ? LIMIT 1",
     ).bind(ownerUserId, cursor).first();
     if (!row) break;
     const fact = rowToFact(row);

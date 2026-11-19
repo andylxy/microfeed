@@ -2,13 +2,9 @@ import {env} from "cloudflare:workers";
 import type {APIContext} from "astro";
 import {afterEach, describe, expect, it} from "vitest";
 
+import {GET as modelsGet} from "@/pages/[adminPath]/ajax/pi/models";
 import {POST as continuePost} from "@/pages/[adminPath]/ajax/pi/[sessionId]/continue";
 import {POST as modelPost} from "@/pages/[adminPath]/ajax/pi/[sessionId]/model";
-import {
-  createPiSessionHandler,
-  deletePiSessionHandler,
-  markPiSessionDeletingHandler,
-} from "@/server/pi/handlers";
 import type {PiDb} from "@/server/pi/types";
 
 /**
@@ -49,6 +45,16 @@ function post(
   } as unknown as APIContext) as Promise<Response>;
 }
 
+function getModels(locals: Record<string, unknown>): Promise<Response> {
+  const request = new Request(`${ORIGIN}/admin/ajax/pi/models`, {method: "GET"});
+  return modelsGet({
+    locals,
+    params: {adminPath: "admin"},
+    request,
+    url: new URL(request.url),
+  } as unknown as APIContext) as Promise<Response>;
+}
+
 afterEach(async () => {
   await db.prepare("DELETE FROM pi_session WHERE owner_user_id = ?").bind(OWNER).run();
 });
@@ -70,16 +76,13 @@ describe("pi session route guards over the real D1", () => {
     expect(b.status).toBe(404);
   });
 
-  it("在途物删（deleting=1）→ 409，不触达 DO", async () => {
-    const session = await createPiSessionHandler(db, OWNER, {title: "待删"}, null);
-    await deletePiSessionHandler(db, OWNER, session.id);
-    await markPiSessionDeletingHandler(db, OWNER, session.id);
-
-    const a = await post(continuePost, ALLOWED_LOCALS, session.id);
-    expect(a.status).toBe(409);
-    expect(await a.json()).toHaveProperty("error");
-
-    const b = await post(modelPost, ALLOWED_LOCALS, session.id);
-    expect(b.status).toBe(409);
+  it("模型下拉端点：无权限 403；有权限 200 且含默认模型", async () => {
+    expect((await getModels(DENIED_LOCALS)).status).toBe(403);
+    const ok = await getModels(ALLOWED_LOCALS);
+    expect(ok.status).toBe(200);
+    const data = (await ok.json()) as {
+      entries: {provider: string; id: string; isDefault: boolean}[];
+    };
+    expect(data.entries.some((entry) => entry.isDefault)).toBe(true);
   });
 });

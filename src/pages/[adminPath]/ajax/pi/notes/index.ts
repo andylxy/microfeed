@@ -13,7 +13,7 @@ import {PERMISSION_CODES} from "@/shared/Constants";
 /** 笔记列表（GET，可按 projectKey 过滤 + keyset 分页）/ 新建（POST）。 */
 export const GET: APIRoute = async ({locals, request}) => {
   const guard = await requireRbac(
-    locals, PERMISSION_CODES.CONTENT_PI_READ, request, env.FEED_DB,
+    locals, PERMISSION_CODES.CONTENT_PI_NOTES_READ, request, env.FEED_DB,
   );
   if (guard) return guard;
   const url = new URL(request.url);
@@ -38,7 +38,7 @@ export const GET: APIRoute = async ({locals, request}) => {
 
 export const POST: APIRoute = async ({locals, request}) => {
   const guard = await requireRbac(
-    locals, PERMISSION_CODES.CONTENT_PI_MANAGE, request, env.FEED_DB,
+    locals, PERMISSION_CODES.CONTENT_PI_NOTES_MANAGE, request, env.FEED_DB,
   );
   if (guard) return guard;
   const body = await request.json().catch(() => null);

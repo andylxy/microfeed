@@ -259,9 +259,18 @@ export const ADMIN_MENU_CODES = {
   LOGIN_LOGS: 'login_logs',
   ANNOUNCEMENTS: 'announcements',
   CLOUD_USAGE: 'cloud_usage',
-  // 独立「Pi 助手」页（ADR-0077）：后台信息管理助手，侧栏行由 page 节点
-  // `pn_content_pi` 驱动，此键只用于 `activeNavItem` 高亮，非权限。
-  PI: 'pi',
+  // Pi 模块拆为 9 个独立权限页（ADR-0078）：旧单页码 PI 退役（page_pi 已降级为
+  // 嵌套分组 group_pi，分组不参与 ADMIN_MENU_CODES 不变量），改设 9 子码各对应
+  // 一个子页节点 page_pi_<x>，仅用于 `activeNavItem` 高亮，非权限。
+  PI_CHAT: 'pi_chat',
+  PI_MEMORY: 'pi_memory',
+  PI_NOTES: 'pi_notes',
+  PI_TASKS: 'pi_tasks',
+  PI_RULES: 'pi_rules',
+  PI_AUDIT: 'pi_audit',
+  PI_PENDING: 'pi_pending',
+  PI_PROVIDERS: 'pi_providers',
+  PI_USAGE: 'pi_usage',
 } as const;
 
 /**
@@ -335,10 +344,27 @@ export const PERMISSION_CODES = {
   // `content:yao:*`（中药）；`content:fang-yao:*` 与路由 `fang-yao` 同源、授权边界独立。
   CONTENT_FANG_YAO_READ: 'content:fang-yao:read',
   CONTENT_FANG_YAO_MANAGE: 'content:fang-yao:manage',
-  // 独立「Pi 助手」模块（ADR-0077）：:read 打开对话/记忆/笔记/任务/提醒/审计
-  // 各 tab，:manage 解锁写操作（5 自动写工具 + provider 配置 + 规则特例确认）。
-  CONTENT_PI_READ: 'content:pi:read',
-  CONTENT_PI_MANAGE: 'content:pi:manage',
+  // Pi 模块 9 个独立权限页（ADR-0078）：旧 content:pi:read|manage 两码退役，
+  // 按功能拆为 9 组 :read/:manage（共 18 条）。命名 `content:pi-<x>:<act>` 与
+  // 子页路由 pi/<x> 同源、授权边界独立。:read 打开子页，:manage 解锁该页写操作。
+  CONTENT_PI_CHAT_READ: 'content:pi-chat:read',
+  CONTENT_PI_CHAT_MANAGE: 'content:pi-chat:manage',
+  CONTENT_PI_MEMORY_READ: 'content:pi-memory:read',
+  CONTENT_PI_MEMORY_MANAGE: 'content:pi-memory:manage',
+  CONTENT_PI_NOTES_READ: 'content:pi-notes:read',
+  CONTENT_PI_NOTES_MANAGE: 'content:pi-notes:manage',
+  CONTENT_PI_TASKS_READ: 'content:pi-tasks:read',
+  CONTENT_PI_TASKS_MANAGE: 'content:pi-tasks:manage',
+  CONTENT_PI_RULES_READ: 'content:pi-rules:read',
+  CONTENT_PI_RULES_MANAGE: 'content:pi-rules:manage',
+  CONTENT_PI_AUDIT_READ: 'content:pi-audit:read',
+  CONTENT_PI_AUDIT_MANAGE: 'content:pi-audit:manage',
+  CONTENT_PI_PENDING_READ: 'content:pi-pending:read',
+  CONTENT_PI_PENDING_MANAGE: 'content:pi-pending:manage',
+  CONTENT_PI_PROVIDERS_READ: 'content:pi-providers:read',
+  CONTENT_PI_PROVIDERS_MANAGE: 'content:pi-providers:manage',
+  CONTENT_PI_USAGE_READ: 'content:pi-usage:read',
+  CONTENT_PI_USAGE_MANAGE: 'content:pi-usage:manage',
   // Device management + app version/rollout administration. Both boards live
   // under the operations group (`group_operations`, migration 0089) and are
   // admin-only: `:read` opens the board, `:manage` unlocks revoke/restore and

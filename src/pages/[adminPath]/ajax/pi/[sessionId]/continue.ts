@@ -13,7 +13,7 @@ import {PERMISSION_CODES} from "@/shared/Constants";
  */
 export const POST: APIRoute = async ({locals, params, request}) => {
   const guard = await requireRbac(
-    locals, PERMISSION_CODES.CONTENT_PI_MANAGE, request, env.FEED_DB,
+    locals, PERMISSION_CODES.CONTENT_PI_CHAT_MANAGE, request, env.FEED_DB,
   );
   if (guard) return guard;
   const owner = locals.authUser?.id ?? "";

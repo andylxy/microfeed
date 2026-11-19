@@ -1,0 +1,33 @@
+---
+import AdminPageFallback from "@/components/admin/AdminPageFallback.astro";
+import AdminShell from "@/layouts/AdminShell.astro";
+import {ADMIN_MENU_CODES, PERMISSION_CODES} from "@/shared/Constants";
+import {adminLanguageFromRequest} from "@/shared/AdminLanguage";
+import {translate} from "@/shared/i18n";
+import {requirePagePermission} from "@/server/rbac/page-guard";
+import {PiAuditTab} from "@/components/admin/pi/PiAuditTab";
+
+// Pi 审计子页（ADR-0078）：专属码 content:pi-audit:read 守卫，activeNavItem=pi_audit。
+const adminLanguage = adminLanguageFromRequest(Astro.request);
+const {feedContent, onboardingResult} = Astro.locals;
+if (!feedContent || !onboardingResult) {
+  throw new Error(translate("errors.general.adminContextUninitialized", adminLanguage));
+}
+
+const denied = requirePagePermission(Astro.locals, PERMISSION_CODES.CONTENT_PI_AUDIT_READ, adminLanguage);
+if (denied) {
+  return denied;
+}
+---
+
+<AdminShell
+  activeNavItem={ADMIN_MENU_CODES.PI_AUDIT}
+  documentTitle={translate("pageDocumentTitle.piAudit", adminLanguage)}
+  {feedContent}
+  {onboardingResult}
+  pageTitle={translate("pageTitle.piAudit", adminLanguage)}
+>
+  <PiAuditTab client:only="react">
+    <AdminPageFallback slot="fallback" kind="list" />
+  </PiAuditTab>
+</AdminShell>

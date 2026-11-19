@@ -11,10 +11,10 @@ import {resolvePiModelId} from "@/server/pi/model";
 import {requireRbac} from "@/server/rbac/guard";
 import {PERMISSION_CODES} from "@/shared/Constants";
 
-/** Pi 会话列表（GET）/ 新建（POST）。ADR-0077：读走 content:pi:read、写走 manage。 */
+/** Pi 会话列表（GET）/ 新建（POST）。ADR-0078：读走 content:pi-chat:read、写走 manage。 */
 export const GET: APIRoute = async ({locals, request}) => {
   const guard = await requireRbac(
-    locals, PERMISSION_CODES.CONTENT_PI_READ, request, env.FEED_DB,
+    locals, PERMISSION_CODES.CONTENT_PI_CHAT_READ, request, env.FEED_DB,
   );
   if (guard) return guard;
   try {
@@ -32,7 +32,7 @@ export const GET: APIRoute = async ({locals, request}) => {
 
 export const POST: APIRoute = async ({locals, request}) => {
   const guard = await requireRbac(
-    locals, PERMISSION_CODES.CONTENT_PI_MANAGE, request, env.FEED_DB,
+    locals, PERMISSION_CODES.CONTENT_PI_CHAT_MANAGE, request, env.FEED_DB,
   );
   if (guard) return guard;
   const body = await request.json().catch(() => null);

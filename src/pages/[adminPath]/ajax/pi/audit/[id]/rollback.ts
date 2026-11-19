@@ -10,7 +10,7 @@ import {PERMISSION_CODES} from "@/shared/Constants";
 /** 按审计日志 id 回滚一次自动写（POST）：目标行已被改过 → 409，不覆盖后续修改。 */
 export const POST: APIRoute = async ({locals, params, request}) => {
   const guard = await requireRbac(
-    locals, PERMISSION_CODES.CONTENT_PI_MANAGE, request, env.FEED_DB,
+    locals, PERMISSION_CODES.CONTENT_PI_AUDIT_MANAGE, request, env.FEED_DB,
   );
   if (guard) return guard;
   try {

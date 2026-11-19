@@ -24,7 +24,6 @@ export interface PiSessionAdmin {
   title: string;
   modelId: string | null;
   lastOperationId: string | null;
-  deleting: boolean;
   transcriptEpoch: number;
   createdAt: string;
   updatedAt: string;
@@ -48,6 +47,12 @@ export interface PiAgentState {
   busy: boolean;
   /** pi.live 的 AgentState（含 runFailure?），无 run 时为 undefined。 */
   live: PiLiveState | null;
+  /**
+   * 生成中的 partial 快照（思考/正文累积全文），仅在 busy 时非空。
+   * SSE 正常时前端走 SSE（~100ms）；SSE 不可用回落到轮询时，靠它照样能展开思考、
+   * 实时显示正文，避免「生成中只有三个点、思考标签看不到」。
+   */
+  partial: {thinking: string; text: string} | null;
   pending: PiPendingOperation[];
   /** DO storage 内的 transcript_epoch；null = DO 从未收到过提交（与 D1 比对判快照丢失）。 */
   transcriptEpoch: number | null;
@@ -58,6 +63,23 @@ export interface PiLiveState {
   runFailure: {reason?: string; message?: string} | null;
 }
 
+/**
+ * SSE 流式事件（ADR-0083）：`GET ajax/pi/[id]/stream` 每个 revision 推一条。
+ * 载荷是 partial 全量快照（非 delta），前端直接渲染、不做增量合并；
+ * `done=true` 表示本次 run 已结束、partial 已转正为 transcript 的 assistant entry，
+ * 前端收到后拉一次全量 entries 并关流。
+ */
+export interface PiStreamEvent {
+  busy: boolean;
+  /** 生成中的思考累积全文；无则空串。 */
+  thinking: string;
+  /** 生成中的正文累积全文；无则空串。 */
+  text: string;
+  /** 本轮回复失败原因（取自 pi.live.runFailure），无则 null。 */
+  runFailure: {reason?: string; message?: string} | null;
+  done: boolean;
+}
+
 export interface PiPendingOperation {
   id: string;
   status: "queued" | "running";
@@ -66,7 +88,10 @@ export interface PiPendingOperation {
 export interface PiEntry {
   id: string;
   role: "user" | "assistant" | "tool" | "system";
+  /** 回复正文：只含 `type: "text"` 块，thinking / toolCall 不混入（避免乱码碎片）。 */
   text: string;
+  /** 思考过程：只含 `type: "thinking"` 块；非 assistant 恒为空串。前端折叠显示。 */
+  thinking: string;
   createdAt: string | null;
 }
 
@@ -235,7 +260,7 @@ export const piFactReviewCreateSchema = z.object({
 /**
  * 评审处理四动作（方案 §6 / §11）：
  * - `replace`：fact 转 historical 并指向 other（other 取代 fact）；
- * - `discard`：other 软删，fact 保持 active；
+ * - `discard`：物理删掉 other，fact 保持 active；
  * - `merge`：other 正文并入 fact，other 转 historical 指回 fact；
  * - `keep_both`：只关闭评审，两侧都保持 active。
  */
@@ -304,7 +329,7 @@ export const piRuleUpdateSchema = z.object({
 
 // ── 审计（pi_action_log）──────────────────────────────────────
 /**
- * flag 五值：normal 正常写；supersede 退役旧行；delete 软删；cross_project 跨项目写；
+ * flag 五值：normal 正常写；supersede 退役旧行；delete 物理删除；cross_project 跨项目写；
  * rollback 由回滚动作自身产生的新行。`PI_ACTION_FLAG_RULES` 是判定的三档，另两档是基线。
  */
 export type PiActionFlag = "normal" | "supersede" | "delete" | "cross_project" | "rollback";
@@ -404,9 +429,10 @@ export const PI_USAGE_WINDOW_DAYS = 7;
 
 // ── AI 提供商（pi_ai_provider，D7）────────────────────────────
 /**
- * 名录外第三方 provider。Workers AI 固定第 1 顺位，不进这张表；
- * 表里只存 Cloudflare Secret **名**（`api_key_ref`），密钥值由
- * `wrangler secret put` 独立管理，任何一层都不落明文。
+ * 名录外第三方 provider。Workers AI 固定第 1 顺位，不进这张表（ADR-0082）。
+ * 密钥值加密存本表 `api_key_cipher`、只回显 `api_key_hint`（末四位），
+ * 明文只经写请求体进入服务端、立即加密，任何一层都不落明文。
+ * `apiKeyRef` 保留作兼容字段，新逻辑不依赖它对应一个 Worker Secret。
  */
 export type PiAiApiType = "openai-completions" | "anthropic-messages";
 
@@ -419,6 +445,8 @@ export interface PiAiProvider {
   modelId: string;
   apiType: PiAiApiType;
   apiKeyRef: string;
+  /** 末四位提示（形如 `…abcd`），明文与密文都不出现在实体里。 */
+  apiKeyHint: string;
   priority: number;
   enabled: boolean;
   lastError: string | null;
@@ -427,9 +455,23 @@ export interface PiAiProvider {
   updatedAt: string;
 }
 
+/**
+ * 对话页「模型选择」下拉的一项：Workers AI 默认模型（`isDefault`）+ 启用的
+ * 第三方 provider 各一行（provider 全站共享，ADR-0079）。`provider` 与 `id`
+ * 原样回传给 setModel 端点。
+ */
+export interface PiModelOption {
+  provider: string;
+  id: string;
+  label: string;
+  isDefault: boolean;
+}
+
 export const PI_AI_PROVIDER_NAME_MAX = 100;
 export const PI_AI_PROVIDER_URL_MAX = 500;
 export const PI_AI_PROVIDER_MODEL_MAX = 200;
+/** API key 明文上限，与 modelId 一致：够放主流厂商 key，挡住整段复制粘贴。 */
+export const PI_AI_PROVIDER_KEY_MAX = 200;
 export const PI_AI_PROVIDER_PRIORITY_MIN = 1;
 export const PI_AI_PROVIDER_PRIORITY_MAX = 999;
 
@@ -503,18 +545,28 @@ const piAiProviderBaseFields = {
     .refine(isSafePiProviderUrl, {message: "base_url must be a public https endpoint"}),
   modelId: z.string().trim().min(1).max(PI_AI_PROVIDER_MODEL_MAX),
   apiType: z.enum(PI_AI_API_TYPES).optional(),
-  apiKeyRef: z.string().trim().regex(PI_AI_PROVIDER_SECRET_PATTERN),
+  // ADR-0082：key 加密存本库，Secret 名降级为兼容字段，二者都不强制。
+  // 启用态「至少有一个可用 key 来源」由写入 handler 校验（schema 不表达跨字段约束）。
+  apiKeyRef: z.string().trim().regex(PI_AI_PROVIDER_SECRET_PATTERN).optional(),
+  apiKey: z.string().trim().min(1).max(PI_AI_PROVIDER_KEY_MAX).optional(),
   priority: z.number().int().min(PI_AI_PROVIDER_PRIORITY_MIN)
     .max(PI_AI_PROVIDER_PRIORITY_MAX).optional(),
   enabled: z.boolean().optional(),
 };
 
 /**
- * `strict()` 是「拒绝密钥明文字段」的落点：多传 `apiKey` / `secret` / `key`
- * 这类字段直接校验失败，不会静默丢弃后继续写库。
+ * `strict()` 挡住密钥明文字段以外的拼错字段：多传 `secret` / `key` / `token`
+ * 直接校验失败，不会静默丢弃后继续写库。唯一放开的明文字段是 `apiKey`，
+ * 服务端收到后立即加密，任何响应都不回显它。
  */
 export const piAiProviderCreateSchema = z.object(piAiProviderBaseFields).strict();
 
 export const piAiProviderUpdateSchema = z.object(piAiProviderBaseFields).partial().strict();
 
 export const piAiProviderToggleSchema = z.object({enabled: z.boolean()}).strict();
+
+/** 对话页手动选模型：provider 与 id 必须同时给（缺一即 400，避免半截选择）。 */
+export const piModelSelectSchema = z.object({
+  provider: z.string().trim().min(1).max(64),
+  id: z.string().trim().min(1).max(PI_AI_PROVIDER_MODEL_MAX),
+}).strict();

@@ -2,11 +2,10 @@
  * Pi 助手 · AI 提供商 tab（ADR-0077 D7）。
  *
  * Workers AI 固定第 1 顺位、不进这张表；这里配的是「名录外第三方」：base URL、
- * model id、API 类型、Secret **名**、优先级。密钥值由 `wrangler secret put` 单独
- * 管理，页面只填名称——表单里没有任何存密钥的字段，服务端 schema 也会拒掉
- * `apiKey` / `secret` 这类额外字段。
+ * model id、API 类型、API 密钥、优先级（ADR-0082）。密钥明文只在表单里短暂出现，
+ * 提交后服务端立即加密入库，列表只回显末四位 hint；编辑留空表示不换 key。
  *
- * 校验口径全部由服务端给（https + 内网 hostname 拒绝 + 启用态要求 Secret 已配），
+ * 校验口径全部由服务端给（https + 内网 hostname 拒绝 + 启用态要求 key 可用），
  * 前端只显示后端返回的文案，不复制一份规则。
  */
 
@@ -37,7 +36,10 @@ interface FormState {
   baseUrl: string;
   modelId: string;
   apiType: PiAiApiType;
-  apiKeyRef: string;
+  /** 明文输入：新建必填、编辑留空=不改 key。绝不回填 hint/密文。 */
+  apiKey: string;
+  /** 编辑态从实体带入的末四位提示，只读展示。 */
+  apiKeyHint: string;
   priority: string;
 }
 
@@ -47,7 +49,8 @@ const EMPTY_FORM: FormState = {
   baseUrl: "https://",
   modelId: "",
   apiType: "openai-completions",
-  apiKeyRef: "",
+  apiKey: "",
+  apiKeyHint: "",
   priority: "100",
 };
 
@@ -88,7 +91,9 @@ export function PiProviderTab() {
       baseUrl: provider.baseUrl,
       modelId: provider.modelId,
       apiType: provider.apiType,
-      apiKeyRef: provider.apiKeyRef,
+      // 绝不把 hint/密文塞进输入框：编辑换 key 才有值，留空=不改。
+      apiKey: "",
+      apiKeyHint: provider.apiKeyHint,
       priority: String(provider.priority),
     });
     setDialogOpen(true);
@@ -103,7 +108,8 @@ export function PiProviderTab() {
       baseUrl: form.baseUrl.trim(),
       modelId: form.modelId.trim(),
       apiType: form.apiType,
-      apiKeyRef: form.apiKeyRef.trim(),
+      // 留空不传：编辑不改 key 时不覆盖库里的密文。
+      ...(form.apiKey.trim() === "" ? {} : {apiKey: form.apiKey.trim()}),
       ...(priority === "" ? {} : {priority: Number(priority)}),
     };
     try {
@@ -211,7 +217,7 @@ export function PiProviderTab() {
                   </Badge>
                 </div>
                 <p className="mt-1.5 break-all font-mono text-xs text-muted-foreground">
-                  {provider.baseUrl} · {provider.modelId} · {provider.apiKeyRef}
+                  {provider.baseUrl} · {provider.modelId} · {provider.apiKeyHint || "—"}
                 </p>
                 <p className="mt-1 text-xs text-muted-foreground">
                   {t("pi.providers.lastError")}: {provider.lastError ?? t("pi.providers.lastErrorNone")}
@@ -278,8 +284,19 @@ export function PiProviderTab() {
               </select>
             </label>
             <label className="grid gap-1.5">
-              <span className="text-xs font-medium text-muted-foreground">{t("pi.providers.apiKeyRef")}</span>
-              <Input value={form.apiKeyRef} onChange={(e) => update({apiKeyRef: e.target.value})} placeholder={t("pi.providers.apiKeyRef")} />
+              <span className="text-xs font-medium text-muted-foreground">{t("pi.providers.apiKey")}</span>
+              <Input
+                type="password"
+                autoComplete="off"
+                value={form.apiKey}
+                onChange={(e) => update({apiKey: e.target.value})}
+                placeholder={t("pi.providers.apiKey")}
+              />
+              <span className="text-xs text-muted-foreground">
+                {form.apiKeyHint
+                  ? `${t("pi.providers.apiKeyKeepHint")} (${form.apiKeyHint})`
+                  : t("pi.providers.apiKeyKeepHint")}
+              </span>
             </label>
             <label className="grid gap-1.5">
               <span className="text-xs font-medium text-muted-foreground">{t("pi.providers.priority")}</span>
@@ -287,6 +304,7 @@ export function PiProviderTab() {
             </label>
           </div>
           <p className="text-xs text-muted-foreground">{t("pi.providers.secretHint")}</p>
+          <p className="text-xs text-muted-foreground">{t("pi.providers.nameVsModelHint")}</p>
           <div className="flex justify-end gap-2">
             <Button type="button" variant="outline" onClick={() => setDialogOpen(false)}>
               {t("pi.providers.cancel")}

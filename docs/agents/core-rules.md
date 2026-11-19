@@ -61,7 +61,7 @@
 - **不程序化改代码**：禁止用程序化方式修改任何代码（heredocs、python 脚本、sed、perl 等），用户要求也不允许。
 - **一次写完整**：功能实现要一次写完整，不允许在初步实现后就停下要求用户测试。
 - **不评判工作量**：禁止对工作量作出评判（「That's a lot」「This is a substantial rewrite」等）。
-- **临时文件与工具环境**：agent 执行中产生的临时文件/脚本/一次性内容统一放项目根 `.agent-tmp/`（已在 `.gitignore`），**执行完成后删除**，仓库内不残留一次性文件与空目录；需要 agent-browser / CDP 等工具时安装到项目根 `.agent-tools/`（已在 `.gitignore`，**持久**目录，区别于临时 `.agent-tmp/`），**一次安装后复用、不每次重装**，需要时直接使用。
+- **临时文件与工具环境**：agent 执行中产生的临时文件/脚本/一次性内容统一放项目根 `.agent-tmp/`（已在 `.gitignore`），**执行完成后删除**，仓库内不残留一次性文件与空目录；需要浏览器工具时安装到项目根 `.agent-tools/`（已在 `.gitignore`，**持久**目录，区别于临时 `.agent-tmp/`），**一次安装后复用、不每次重装**，需要时直接使用。UI 调试的现成工具是 Playwright MCP（Chromium），装在 `.agent-tools/playwright-mcp/`，配置与 CDP 附着步骤见 `docs/agents/local-env.md` §浏览器 UI 调试环境；造数据与状态断言优先走测试接口，浏览器只做渲染与交互验证。
 
 ## 新增功能 / 模块：先查重，再扩展，最后才新建
 

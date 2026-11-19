@@ -132,7 +132,8 @@ describe("权限快照的写入收口", () => {
     // 开关，必须显式删一次。handler 侧只剩按清单展开的循环，没有字面量。
     const owned = await readSource("src", "server", "admin", "user-owned-tables.ts");
     expect(owned).toContain('{column: "user_id", table: "ext_user_permissions"}');
-    expect(owned).toContain('["ext_api_access_log"]');
+    // 豁免清单整体锁住：审计流水 + 全站 AI 配置（ADR-0079）都不随创建者删号移除。
+    expect(owned).toContain('["ext_api_access_log", "pi_ai_provider"]');
 
     const handlers = await readSource("src", "server", "admin", "rbac-handlers.ts");
     expect(handlers).not.toContain("ext_user_permissions");

@@ -10,7 +10,7 @@ import {PERMISSION_CODES} from "@/shared/Constants";
 /** 事实检索（GET q=）：FTS5 命中 → 3 段渲染（current / uncertain / historical）。 */
 export const GET: APIRoute = async ({locals, request}) => {
   const guard = await requireRbac(
-    locals, PERMISSION_CODES.CONTENT_PI_READ, request, env.FEED_DB,
+    locals, PERMISSION_CODES.CONTENT_PI_MEMORY_READ, request, env.FEED_DB,
   );
   if (guard) return guard;
   const url = new URL(request.url);

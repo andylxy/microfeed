@@ -306,7 +306,7 @@ function businessReadTools(context: PiToolContext) {
       const rows = await all(db,
         "SELECT f.id, f.content, f.category, f.status, f.valid_from FROM pi_fact_fts s " +
           "JOIN pi_fact f ON f.id = s.fact_id " +
-          "WHERE pi_fact_fts MATCH ? AND f.owner_user_id = ? AND f.status = 'active' AND f.deleted_at IS NULL " +
+          "WHERE pi_fact_fts MATCH ? AND f.owner_user_id = ? AND f.status = 'active' " +
           "ORDER BY rank LIMIT 8",
         [phrase, ownerUserId]);
       return {output: text(JSON.stringify(rows)), details: {count: rows.length}};
@@ -321,7 +321,7 @@ function businessReadTools(context: PiToolContext) {
     execute: async (args) => {
       // d1scan:ignore 主键 (owner_user_id, id) 点查，单行。
       const row = await db.prepare(
-        "SELECT * FROM pi_fact WHERE owner_user_id = ? AND id = ? AND deleted_at IS NULL",
+        "SELECT * FROM pi_fact WHERE owner_user_id = ? AND id = ?",
       ).bind(ownerUserId, args.id).first();
       return {
         output: text(row ? JSON.stringify(row) : "未找到该事实。"),
@@ -343,7 +343,7 @@ function businessReadTools(context: PiToolContext) {
       const rows = await all(db,
         "SELECT n.id, n.title, n.project_key, n.updated_at FROM pi_note_fts s " +
           "JOIN pi_note n ON n.id = s.note_id " +
-          "WHERE pi_note_fts MATCH ? AND n.owner_user_id = ? AND n.deleted_at IS NULL " +
+          "WHERE pi_note_fts MATCH ? AND n.owner_user_id = ? " +
           "ORDER BY rank LIMIT 8",
         [phrase, ownerUserId]);
       return {output: text(JSON.stringify(rows)), details: {count: rows.length}};
@@ -359,7 +359,7 @@ function businessReadTools(context: PiToolContext) {
       // d1scan:ignore 主键 (owner_user_id, id) 点查，单行。
       const row = await db.prepare(
         "SELECT id, title, content, project_key, updated_at FROM pi_note " +
-          "WHERE owner_user_id = ? AND id = ? AND deleted_at IS NULL",
+          "WHERE owner_user_id = ? AND id = ?",
       ).bind(ownerUserId, args.id).first();
       return {
         output: text(row ? JSON.stringify({...row, content: clampText(row.content as string)}) : "未找到该笔记。"),
@@ -380,7 +380,7 @@ function businessReadTools(context: PiToolContext) {
       // d1scan:ignore 走 pi_task_owner (owner_user_id, status, due_at)，左前缀 + 有序输出。
       const rows = await all(db,
         "SELECT id, title, status, priority, due_at, project_key FROM pi_task " +
-          "WHERE owner_user_id = ? AND status = ? AND deleted_at IS NULL " +
+          "WHERE owner_user_id = ? AND status = ? " +
           "ORDER BY due_at, priority DESC LIMIT ?",
         [ownerUserId, status, LIST_LIMIT]);
       return {output: text(JSON.stringify(rows)), details: {count: rows.length}};
@@ -400,13 +400,13 @@ function businessReadTools(context: PiToolContext) {
       const rows = enabledOnly
         ? await all(db,
           "SELECT id, name, kind, schedule_spec, timezone, next_run_at, run_count FROM pi_rule " +
-            "WHERE owner_user_id = ? AND enabled = 1 AND deleted_at IS NULL " +
+            "WHERE owner_user_id = ? AND enabled = 1 " +
             "ORDER BY next_run_at LIMIT ?",
           [ownerUserId, LIST_LIMIT])
         : await all(db,
           // d1scan:ignore 走 pi_rule_owner (owner_user_id, enabled, next_run_at) 左前缀，LIMIT 收口。
           "SELECT id, name, kind, schedule_spec, timezone, enabled, next_run_at, run_count FROM pi_rule " +
-            "WHERE owner_user_id = ? AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT ?",
+            "WHERE owner_user_id = ? ORDER BY updated_at DESC LIMIT ?",
           [ownerUserId, LIST_LIMIT]);
       return {output: text(JSON.stringify(rows)), details: {count: rows.length}};
     },
@@ -464,7 +464,7 @@ function writeTools(context: PiToolContext) {
     execute: async (args) => {
       const old = await db.prepare(
         "SELECT content, category, source, status, superseded_by, valid_from, valid_until FROM pi_fact " +
-          "WHERE owner_user_id = ? AND id = ? AND status = 'active' AND deleted_at IS NULL",
+          "WHERE owner_user_id = ? AND id = ? AND status = 'active'",
       ).bind(ownerUserId, args.factId).first();
       if (!old) throw new AppError(PI_ERRORS.notFound, 404);
 
@@ -491,7 +491,7 @@ function writeTools(context: PiToolContext) {
         // 先认领旧行；新行与审计只在认领成立时才写，避免并发第二次留下孤立 active 行。
         db.prepare(
           "UPDATE pi_fact SET status = 'historical', superseded_by = ?, valid_until = ?, updated_at = ? " +
-            "WHERE owner_user_id = ? AND id = ? AND status = 'active' AND deleted_at IS NULL",
+            "WHERE owner_user_id = ? AND id = ? AND status = 'active'",
         ).bind(id, now, now, ownerUserId, args.factId),
         db.prepare(
           "INSERT INTO pi_fact (id, owner_user_id, content, category, source, status, valid_from, created_at, updated_at) " +
@@ -592,7 +592,7 @@ function writeTools(context: PiToolContext) {
     execute: async (args) => {
       const before = await db.prepare(
         "SELECT title, description, status, priority, due_at, project_key, completed_at FROM pi_task " +
-          "WHERE owner_user_id = ? AND id = ? AND deleted_at IS NULL",
+          "WHERE owner_user_id = ? AND id = ?",
       ).bind(ownerUserId, args.id).first();
       if (!before) throw new AppError(PI_ERRORS.notFound, 404);
       if (String(before.status) === "done") {
@@ -603,7 +603,7 @@ function writeTools(context: PiToolContext) {
       const results = await db.batch([
         db.prepare(
           "UPDATE pi_task SET status = 'done', completed_at = ?, updated_at = ? " +
-            "WHERE owner_user_id = ? AND id = ? AND completed_at IS NULL AND deleted_at IS NULL",
+            "WHERE owner_user_id = ? AND id = ? AND completed_at IS NULL",
         ).bind(now, now, ownerUserId, args.id),
         // 审计与用量只在这次 UPDATE 真的改了行时才写：并发第二次调用不能留假记录。
         ...auditAndUsage(context, now, {
@@ -655,7 +655,7 @@ function ruleProposalTool(context: PiToolContext) {
         ? null
         : await db.prepare(
           "SELECT name, kind, message, schedule_spec, timezone, enabled, next_run_at, updated_at FROM pi_rule " +
-            "WHERE owner_user_id = ? AND id = ? AND deleted_at IS NULL",
+            "WHERE owner_user_id = ? AND id = ?",
         ).bind(ownerUserId, args.targetId).first();
       if (op !== "create" && !current) throw new AppError(PI_ERRORS.notFound, 404);
 

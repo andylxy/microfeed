@@ -471,12 +471,12 @@ export const ADMIN_URLS = {
   ajaxPi: () => adminUrl("ajax/pi", browserAdminPath()),
   ajaxPiSession: (id: string) =>
     adminUrl(`ajax/pi/${id}`, browserAdminPath()),
-  ajaxPiPurge: (id: string) =>
-    adminUrl(`ajax/pi/${id}/purge`, browserAdminPath()),
   ajaxPiPrompt: (id: string) =>
     adminUrl(`ajax/pi/${id}/prompt`, browserAdminPath()),
   ajaxPiState: (id: string) =>
     adminUrl(`ajax/pi/${id}/state`, browserAdminPath()),
+  ajaxPiStream: (id: string) =>
+    adminUrl(`ajax/pi/${id}/stream`, browserAdminPath()),
   // 继续空闲会话（turn_limit 后的「继续」）与「应用当前默认模型」。
   ajaxPiContinue: (id: string) =>
     adminUrl(`ajax/pi/${id}/continue`, browserAdminPath()),
@@ -493,8 +493,6 @@ export const ADMIN_URLS = {
   ajaxPiNotes: () => adminUrl("ajax/pi/notes", browserAdminPath()),
   ajaxPiNote: (id: string) =>
     adminUrl(`ajax/pi/notes/${id}`, browserAdminPath()),
-  ajaxPiNotePurge: (id: string) =>
-    adminUrl(`ajax/pi/notes/${id}/purge`, browserAdminPath()),
   ajaxPiNoteSearch: (query: string) =>
     adminUrl(`ajax/pi/notes/search?q=${encodeURIComponent(query)}`, browserAdminPath()),
   ajaxPiTasks: () => adminUrl("ajax/pi/tasks", browserAdminPath()),
@@ -526,6 +524,8 @@ export const ADMIN_URLS = {
     adminUrl(`ajax/pi/providers/${id}`, browserAdminPath()),
   ajaxPiProviderToggle: (id: string) =>
     adminUrl(`ajax/pi/providers/${id}/toggle`, browserAdminPath()),
+  // 对话页模型下拉数据源（Workers AI 默认 + 启用的第三方，全站共享）。
+  ajaxPiModels: () => adminUrl("ajax/pi/models", browserAdminPath()),
   // 独立「药材别名」模块（ADR-0064）：分组纯 UI 派生，无 groups/reassign 端点。
   ajaxYaoAlia: () => adminUrl("ajax/yao-alia", browserAdminPath()),
   ajaxYaoAliaItem: (id: string) =>

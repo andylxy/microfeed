@@ -18,6 +18,10 @@
 
 本地 D1/R2/DO 操作前**必须先完整读 `docs/agents/local-env.md` 的「本地 D1/R2/DO 操作的真库与参数」节**：真库在 instance 专属 `local-state/`；裸 `wrangler d1 --local` 会建平行陈旧库；一切本地 D1 操作必须同时带 `--persist-to` 与 instance 的 `--config`。
 
+### 浏览器 UI 调试（Playwright MCP）
+
+工具装在 `.agent-tools/playwright-mcp/`（持久，一次安装复用）；WorkBuddy MCP 入口 `playwright`（独立 Chromium）与 `playwright-cdp`（附着系统 Chrome，默认关闭）。配置、CDP 启动命令与「测试接口优先、浏览器只验渲染交互」的分工见 `docs/agents/local-env.md` §浏览器 UI 调试环境。
+
 ### Issue tracker
 
 票据与 spec 以 markdown 存在 `.scratch/<feature-slug>/`（一票一文件，blockers-first），功能清单在 `docs/agents/feature-registry.md`。See `docs/agents/issue-tracker.md`.

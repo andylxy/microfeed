@@ -10,7 +10,8 @@
 import {describe, expect, it} from "vitest";
 
 import {PI_ERRORS} from "@/server/pi/errors";
-import {createFact, createNote, createPiSession, getFact} from "@/server/pi/store";
+import type {ProviderKeyEnv} from "@/server/pi/key-crypto";
+import {createFact, createPiSession, getFact} from "@/server/pi/store";
 import {
   correctPiFactHandler,
   createPiAiProviderHandler,
@@ -20,8 +21,6 @@ import {
   getPiSessionHandler,
   getPiUsageHandler,
   listPiActionLogsHandler,
-  purgePiNoteHandler,
-  purgePiSessionHandler,
   searchPiFactsHandler,
   submitPiFactReviewHandler,
   togglePiAiProviderHandler,
@@ -32,6 +31,11 @@ import {emptyPiDatabase, type PiSqliteDb} from "./support/pi-sqlite-db";
 
 const OWNER = "u1";
 const OTHER = "u2";
+
+/** ADR-0082：写路径只认 KEK 绑定，不再读 Secret 名。返回窄类型 ProviderKeyEnv，匹配 handler 的 env 参。 */
+function envWithKek(): ProviderKeyEnv {
+  return {UPLOAD_SIGNING_KEY: "test-upload-signing-key"};
+}
 
 let sequence = 0;
 function nextId(prefix = "x"): string {
@@ -56,7 +60,6 @@ describe("invalidInput（400）", () => {
     const db = emptyPiDatabase();
     await expectPiError(() => getPiSessionHandler(db, OWNER, ""), PI_ERRORS.invalidInput, 400);
     await expectPiError(() => deletePiSessionHandler(db, OWNER, ""), PI_ERRORS.invalidInput, 400);
-    await expectPiError(() => purgePiSessionHandler(db, OWNER, ""), PI_ERRORS.invalidInput, 400);
   });
 
   it("会话 update 传空对象 → 400（没有要改的字段）", async () => {
@@ -133,26 +136,6 @@ describe("notFound（404）", () => {
   });
 });
 
-describe("purgeNeedsDelete（409）", () => {
-  it("会话未软删就物删 → 409", async () => {
-    const db = emptyPiDatabase();
-    const session = await seedSession(db);
-    await expectPiError(
-      () => purgePiSessionHandler(db, OWNER, session.id),
-      PI_ERRORS.purgeNeedsDelete, 409,
-    );
-  });
-
-  it("笔记未软删就物删 → 409", async () => {
-    const db = emptyPiDatabase();
-    const note = await createNote(db, OWNER, nextId("n"), {title: "笔记"});
-    await expectPiError(
-      () => purgePiNoteHandler(db, OWNER, note.id),
-      PI_ERRORS.purgeNeedsDelete, 409,
-    );
-  });
-});
-
 describe("ruleConflict（409）", () => {
   it("对已退役的事实再纠错 → 409", async () => {
     const db = emptyPiDatabase();
@@ -202,7 +185,7 @@ describe("providerConfigInvalid", () => {
   it("base_url 是 http（非 https）→ 400", async () => {
     const db = emptyPiDatabase();
     await expectPiError(
-      () => createPiAiProviderHandler(db, OWNER, {...valid, baseUrl: "http://api.example.com"}, {}),
+      () => createPiAiProviderHandler(db, OWNER, {...valid, baseUrl: "http://api.example.com"}, envWithKek()),
       PI_ERRORS.providerConfigInvalid, 400,
     );
   });
@@ -211,47 +194,52 @@ describe("providerConfigInvalid", () => {
     const db = emptyPiDatabase();
     for (const baseUrl of ["https://localhost/v1", "https://192.168.1.1/v1", "https://169.254.169.254/latest"]) {
       await expectPiError(
-        () => createPiAiProviderHandler(db, OWNER, {...valid, baseUrl}, {}),
+        () => createPiAiProviderHandler(db, OWNER, {...valid, baseUrl}, envWithKek()),
         PI_ERRORS.providerConfigInvalid, 400,
       );
     }
   });
 
-  it("启用态但 Secret 未配置 → 500（请求合法，缺的是部署配置）", async () => {
+  it("启用态但未带 apiKey → 500（请求合法，缺的是密钥）", async () => {
     const db = emptyPiDatabase();
     await expectPiError(
-      () => createPiAiProviderHandler(db, OWNER, {...valid, enabled: true}, {}),
+      () => createPiAiProviderHandler(db, OWNER, {...valid, enabled: true}, envWithKek()),
       PI_ERRORS.providerConfigInvalid, 500,
     );
   });
 
-  it("停用态且 Secret 未配置 → 允许建（先存配置，稍后配 Secret）", async () => {
+  it("停用态且未带 apiKey → 允许建（先存配置，稍后再补 key）", async () => {
     const db = emptyPiDatabase();
-    const created = await createPiAiProviderHandler(db, OWNER, {...valid, enabled: false}, {});
+    const created = await createPiAiProviderHandler(db, OWNER, {...valid, enabled: false}, envWithKek());
     expect(created.enabled).toBe(false);
   });
 
-  it("Secret 已配置 → 建成功；切到启用态需要 Secret 存在", async () => {
+  it("带 apiKey → 建成功；切到启用态需要库里有可解密文", async () => {
     const db = emptyPiDatabase();
-    const env = {PI_KEY_EXAMPLE: "sk-test"};
-    const created = await createPiAiProviderHandler(db, OWNER, {...valid, enabled: true}, env);
+    const env = envWithKek();
+    const created = await createPiAiProviderHandler(db, OWNER, {
+      ...valid, enabled: true, apiKey: "sk-test-1234",
+    }, env);
     expect(created.enabled).toBe(true);
+    expect(created.apiKeyHint).toBe("…1234");
 
-    // 换成没配 Secret 的引用后启用 → 500
+    // 清掉密文后重新启用 → 500
+    db.database.prepare("UPDATE pi_ai_provider SET api_key_cipher = NULL WHERE id = ?")
+      .run(created.id);
     await expectPiError(
-      () => togglePiAiProviderHandler(db, OWNER, created.id, {enabled: true}, {}),
+      () => togglePiAiProviderHandler(db, created.id, {enabled: true}, env),
       PI_ERRORS.providerConfigInvalid, 500,
     );
   });
 
-  it("多传明文密钥字段 → 400（strict schema 直接拒，不静默丢弃）", async () => {
+  it("多传未知明文字段 secret → 400（strict schema 拒，apiKey 是唯一放开的字段）", async () => {
     const db = emptyPiDatabase();
     await expectPiError(
-      () => createPiAiProviderHandler(db, OWNER, {...valid, apiKey: "sk-leak"}, {PI_KEY_EXAMPLE: "x"}),
+      () => createPiAiProviderHandler(db, OWNER, {...valid, secret: "sk-leak"}, envWithKek()),
       PI_ERRORS.providerConfigInvalid, 400,
     );
     await expectPiError(
-      () => createPiAiProviderHandler(db, OWNER, {...valid, secret: "sk-leak"}, {PI_KEY_EXAMPLE: "x"}),
+      () => createPiAiProviderHandler(db, OWNER, {...valid, secret: "sk-leak"}, envWithKek()),
       PI_ERRORS.providerConfigInvalid, 400,
     );
   });

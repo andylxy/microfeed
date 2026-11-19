@@ -157,7 +157,8 @@ describe("删号清单覆盖所有按 userId 引用的表", () => {
       !ownedTables.has(table) && !exemptTables.has(table)
     );
     expect(uncovered).toEqual([]);
-    // 27 张：26 张随账号删（含 10 张 pi_*，ADR-0077），`ext_api_access_log` 豁免。
+    // 27 张：25 张随账号删（含 9 张 pi_* 个人数据，ADR-0077）+ 2 张豁免
+    // （`ext_api_access_log` 审计流水、`pi_ai_provider` 全站配置，ADR-0079）。
     // `ext_user_oauth` 已随 ADR-0055 并入 `auth_account`（0165 删表），不再占位。
     // 新增从属表时这个数字会变，逼人回头确认清单，而不是默默漏掉。
     expect(userScoped).toHaveLength(27);

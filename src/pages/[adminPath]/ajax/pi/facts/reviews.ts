@@ -13,7 +13,7 @@ import {PERMISSION_CODES} from "@/shared/Constants";
 /** 冲突评审列表（GET，默认只取未处理）/ 创建或处理（POST，两种 body 形状）。 */
 export const GET: APIRoute = async ({locals, request}) => {
   const guard = await requireRbac(
-    locals, PERMISSION_CODES.CONTENT_PI_READ, request, env.FEED_DB,
+    locals, PERMISSION_CODES.CONTENT_PI_MEMORY_READ, request, env.FEED_DB,
   );
   if (guard) return guard;
   const url = new URL(request.url);
@@ -36,7 +36,7 @@ export const GET: APIRoute = async ({locals, request}) => {
 
 export const POST: APIRoute = async ({locals, request}) => {
   const guard = await requireRbac(
-    locals, PERMISSION_CODES.CONTENT_PI_MANAGE, request, env.FEED_DB,
+    locals, PERMISSION_CODES.CONTENT_PI_MEMORY_MANAGE, request, env.FEED_DB,
   );
   if (guard) return guard;
   const body = await request.json().catch(() => null);

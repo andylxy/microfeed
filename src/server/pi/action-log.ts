@@ -38,14 +38,13 @@ import {PI_ERRORS} from "./errors";
  * `pi_rule` 参与快照比对与守卫查询的列清单（pending-actions 的 `readRuleRow` 复用同一份）。
  */
 export const PI_RULE_SNAPSHOT_COLUMNS = [
-  "name", "kind", "message", "schedule_spec", "timezone", "enabled", "next_run_at", "deleted_at",
+  "name", "kind", "message", "schedule_spec", "timezone", "enabled", "next_run_at",
 ] as const;
 
 const TARGET_SNAPSHOT_COLUMNS: Record<string, readonly string[]> = {
   pi_fact: ["content", "category", "source", "status", "superseded_by", "valid_from", "valid_until"],
   pi_note: ["title", "content", "project_key", "update_note"],
   pi_task: ["title", "description", "status", "priority", "due_at", "project_key", "completed_at"],
-  // pi_rule 含 `deleted_at`：软删也要能回滚（少了它，回滚只会还原字段、规则仍是删除态）。
   pi_rule: PI_RULE_SNAPSHOT_COLUMNS,
 };
 
@@ -95,7 +94,7 @@ function rowToActionLog(row: Record<string, unknown>): PiActionLog {
  *
  * 现在只可能产出 `normal` 与 `supersede`（同一条 `pi_fact` 由 active 转 historical）。
  *
- * 另两档不在这里：`delete` 由规则软删显式传入（见 `confirmPendingAction`）；
+ * 另两档不在这里：`delete` 由规则删除确认显式传入（见 `confirmPendingAction`）；
  * `cross_project` 需要「调用方当前项目」的上下文，而 `pi_session` 没有项目列、
  * 工具层拿不到，本票不产出（方案 §22 偏差记录），值留在枚举里供历史数据读。
  */
@@ -117,6 +116,14 @@ export function snapshotRow(
     snapshot[column] = value == null ? null : value;
   }
   return JSON.stringify(snapshot);
+}
+
+/**
+ * 整行快照（ADR-0080）：删除动作的 `before_json` 用它，保留建表所需全部列，
+ * 回滚时按整行 INSERT 重建。普通写仍用 `snapshotRow` 的列白名单（便于等值比对）。
+ */
+export function snapshotFullRow(row: Record<string, unknown> | null): string | null {
+  return row === null ? null : JSON.stringify(row);
 }
 
 /**
@@ -250,6 +257,12 @@ export async function rollbackAction(
   const now = nowIso();
   const claimId = randomShortUUID();
   const claimedBy = "EXISTS (SELECT 1 FROM pi_action_log WHERE id = ? AND owner_user_id = ?)";
+
+  // 删除动作（ADR-0080）：行已被物理删除，回滚 = 按整行快照 INSERT 重建。
+  if (log.flag === "delete" && log.beforeJson !== null) {
+    return rollbackDeletedRow(db, log, ownerUserId, now, claimId, claimedBy);
+  }
+
   const current = afterSnapshotGuard(columns, log.afterJson);
 
   const statements: PiDbPreparedStatement[] = [
@@ -281,7 +294,7 @@ export async function rollbackAction(
   ];
 
   if (log.beforeJson === null) {
-    // before 为 null = 当初是新增，回滚 = 撤销新增（硬删；软删留着会挡唯一性回填）。
+    // before 为 null = 当初是新增，回滚 = 撤销新增（硬删；留着会挡唯一性回填）。
     statements.push(db.prepare(
       `DELETE FROM ${log.targetTable} WHERE owner_user_id = ? AND id = ? AND ${claimedBy}`,
     ).bind(ownerUserId, log.targetId, claimId, ownerUserId));
@@ -306,6 +319,61 @@ export async function rollbackAction(
       return {id: fresh.id, rolledBackAt: fresh.rolledBackAt, replayed: true};
     }
     // 目标行在提议之后被改过 / 已不存在 → 拒绝覆盖。
+    throw new AppError(PI_ERRORS.actionRollbackFailed, 409);
+  }
+  return {id: log.id, rolledBackAt: now, replayed: false};
+}
+
+/**
+ * 回滚一次物理删除：目标行已不存在，按 `before_json` 的整行快照 INSERT 重建。
+ *
+ * 守卫要求「目标行不存在」——若已有人重建了同 id 行，认领 0 行、返回 409，
+ * 不覆盖现有数据。INSERT 走 `SELECT ... WHERE <claim>`，与认领同一事务求值。
+ */
+async function rollbackDeletedRow(
+  db: PiDb,
+  log: PiActionLog,
+  ownerUserId: string,
+  now: string,
+  claimId: string,
+  claimedBy: string,
+): Promise<PiRollbackResult> {
+  const before = JSON.parse(log.beforeJson as string) as Record<string, unknown>;
+  const columns = Object.keys(before);
+  // 旧数据里的删除快照是列白名单子集（不含 owner_user_id/created_at），无法重建整行。
+  if (columns.length === 0 || !("owner_user_id" in before) || !("created_at" in before)) {
+    throw new AppError(PI_ERRORS.actionRollbackFailed, 409);
+  }
+  const results = await db.batch([
+    prepareActionLog(db, {
+      ownerUserId,
+      tool: log.tool,
+      targetTable: log.targetTable,
+      targetId: log.targetId,
+      beforeJson: log.afterJson,
+      afterJson: log.beforeJson,
+      source: "user",
+      flag: "rollback",
+    }, now, claimId, {
+      sql:
+        "EXISTS (SELECT 1 FROM pi_action_log WHERE id = ? AND owner_user_id = ? AND rolled_back_at IS NULL) " +
+        `AND NOT EXISTS (SELECT 1 FROM ${log.targetTable} WHERE owner_user_id = ? AND id = ?)`,
+      binds: [log.id, ownerUserId, ownerUserId, log.targetId],
+    }),
+    db.prepare(
+      "UPDATE pi_action_log SET rolled_back_at = ? WHERE owner_user_id = ? AND id = ? AND rolled_back_at IS NULL " +
+        `AND ${claimedBy}`,
+    ).bind(now, ownerUserId, log.id, claimId, ownerUserId),
+    db.prepare(
+      `INSERT INTO ${log.targetTable} (${columns.join(", ")}) ` +
+        `SELECT ${columns.map(() => "?").join(", ")} WHERE ${claimedBy}`,
+    ).bind(...columns.map((column) => before[column] ?? null), claimId, ownerUserId),
+  ]);
+  if ((results[0]?.meta?.changes ?? 0) === 0) {
+    const fresh = await getActionLog(db, ownerUserId, log.id);
+    if (fresh?.rolledBackAt) {
+      return {id: fresh.id, rolledBackAt: fresh.rolledBackAt, replayed: true};
+    }
     throw new AppError(PI_ERRORS.actionRollbackFailed, 409);
   }
   return {id: log.id, rolledBackAt: now, replayed: false};

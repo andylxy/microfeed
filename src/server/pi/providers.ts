@@ -9,7 +9,8 @@
  * 3. `callWithFallback` 按 priority 顺序遍历，可切错误继续、不可切立即抛、
  *    全失败抛聚合 502。
  *
- * 密钥只按 Secret **名**读 `env[api_key_ref]`，本文件与 store 都不落明文。
+ * 密钥加密存 D1（ADR-0082）：buildModels 注入 D1 CredentialStore，SDK 按 provider
+ * 行 id 取密文解密，靠 credential.key 优先于 env。本文件与 store 都不落明文。
  */
 
 import {
@@ -21,17 +22,26 @@ import {
 } from "@earendil-works/pi-ai";
 import {anthropicMessagesApi} from "@earendil-works/pi-ai/api/anthropic-messages.lazy";
 import {openAICompletionsApi} from "@earendil-works/pi-ai/api/openai-completions.lazy";
-import {createAI} from "agents/models/pi-ai";
+import {CLOUDFLARE_PROVIDER_ID} from "agents/models/pi-ai";
 
 import {AppError} from "@/shared/errors";
+import {createPiAI} from "./ai-transport";
 import {
   PI_PROVIDER_FATAL_STATUS,
   PI_PROVIDER_RETRYABLE_STATUS,
   isSafePiProviderUrl,
 } from "@/shared/Pi";
-import type {PiAiApiType} from "@/shared/Pi";
+import type {PiAiApiType, PiAiProvider, PiModelOption} from "@/shared/Pi";
+import {piDebug} from "../debug";
+import {createDbCredentialStore} from "./db-credential-store";
 import {PI_ERRORS} from "./errors";
-import {listAiProviders, recordAiProviderError} from "./store";
+import {decryptProviderKey, type ProviderKeyEnv} from "./key-crypto";
+import {
+  getAiProvider,
+  listAiProviders,
+  readProviderKeyCipher,
+  recordAiProviderError,
+} from "./store";
 import type {PiDb} from "./types";
 import type {PiAgentPromptRunner} from "./scheduling";
 
@@ -63,7 +73,6 @@ export interface PiModelRef {
 
 export interface PiFallbackOptions<T> {
   db: PiDb;
-  ownerUserId: string;
   models: PiModelLookup;
   targets: readonly PiModelTarget[];
   invoke: (model: PiModelRef) => Promise<T>;
@@ -74,28 +83,35 @@ export interface PiFallbackAttempt {
   error: string;
 }
 
-/**
- * 从 env 读 Secret 值（Secrets 是动态名字，`Env` 没有 index signature）。
- * 空串与未定义一律视为「没配」，不把空钥匙发给上游。
- */
-export function readProviderSecret(env: unknown, ref: string): string | null {
-  const value = (env as Record<string, unknown>)[ref];
-  return typeof value === "string" && value.length > 0 ? value : null;
-}
-
 /** 一行 provider 的可用性缺陷；null = 可用。写入路径与装配路径共用同一判据。 */
-export type PiProviderDefect = "base_url_not_https" | "secret_missing";
+export type PiProviderDefect =
+  | "base_url_not_https"
+  | "key_cipher_missing"
+  | "key_cipher_unreadable";
 
 /**
- * 判一行为什么不可用。两条检查同时用于写入校验与装配复查：
+ * 判一行为什么不可用（ADR-0082 D4）。两条检查同时用于写入校验与装配复查：
  * 写入拦新错，装配容旧错（行可能是迁移或人工 SQL 写进来的）。
+ *
+ * key 来源有两种，用 `cipherOverride` 统一：
+ * - 装配/下拉：不传，按行 id 点查 `api_key_cipher`；
+ * - 写入：传请求体明文加密后的密文（新建/换 key），或库里现存密文（未换 key 的更新）。
  */
-export function providerDefect(
-  env: unknown,
-  row: {baseUrl: string; apiKeyRef: string},
-): PiProviderDefect | null {
+export async function providerDefect(
+  db: PiDb,
+  env: ProviderKeyEnv,
+  row: {id: string; baseUrl: string; cipherOverride?: string | null},
+): Promise<PiProviderDefect | null> {
   if (!isSafePiProviderUrl(row.baseUrl)) return "base_url_not_https";
-  if (readProviderSecret(env, row.apiKeyRef) === null) return "secret_missing";
+  const cipher = row.cipherOverride !== undefined
+    ? row.cipherOverride
+    : await readProviderKeyCipher(db, row.id);
+  if (cipher === null || cipher === "") return "key_cipher_missing";
+  try {
+    await decryptProviderKey(env, cipher);
+  } catch {
+    return "key_cipher_unreadable";
+  }
   return null;
 }
 
@@ -104,30 +120,52 @@ function providerApi(apiType: PiAiApiType) {
 }
 
 /**
- * 统一 registry：Workers AI 第 1 顺位 + 库里启用的第三方（priority 升序）。
+ * 同一家 provider 可能被多个账号各配过一份（历史遗留的按账号配置）。读路径统一
+ * 去重，避免 registry / 下拉出现重复项：同 (base_url, model_id) 只留 priority、id
+ * 最小的那条（`listAiProviders` 已按此排序）。
+ */
+function dedupeProviders(rows: readonly PiAiProvider[]): PiAiProvider[] {
+  const seen = new Set<string>();
+  const unique: PiAiProvider[] = [];
+  for (const row of rows) {
+    const key = `${row.baseUrl}\u0000${row.modelId}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(row);
+  }
+  return unique;
+}
+
+/**
+ * 统一 registry：Workers AI 第 1 顺位 + 启用的第三方（priority 升序）。
  *
- * 单行配置坏掉直接抛 `providerConfigInvalid` 500（fast-fail，方案 §6 / §10）：
- * 静默跳过等于降级运行，而缺失的 Secret 是部署侧漏配，必须让管理员看到。
- * 写入与启用路径已先拦一遍，能走到这里的坏行只有「配好之后 Secret 被删」。
+ * provider 是全站共享配置（`owner_user_id` 仅作创建者审计）：任何账号都装配同一份，
+ * 不按 owner 过滤。
+ *
+ * 单行配置坏（迁移后未重录 key 的旧行、base_url 非 https 等）只跳过该行、不抛错，
+ * 与 `listModelChoices` 的过滤口径一致。fail-closed 的边界是「不把空/坏 key 发给
+ * 上游」——坏行不进 registry，自然不会被路由去请求；若整 registry 抛 500，会把
+ * Workers AI 默认与其余正常行一并打挂，超出单行问题的影响面。管理员看到的方式：
+ * 该行从下拉消失（listModelChoices 过滤）+ 下面的 `buildModels` 诊断日志记 `skipped`。
+ * 写入与启用路径已先拦一遍，走到这里的坏行只剩「迁移期旧行」「配好后 KEK 轮换」。
  */
 export async function buildModels(
   db: PiDb,
   env: Env,
-  ownerUserId: string,
 ): Promise<MutableModels> {
-  const models = createModels();
-  models.setProvider(createAI({binding: env.AI}).provider);
-  // DO 首次打开时 owner 尚未固化（空串）：只用 Workers AI，不查库。
-  if (ownerUserId === "") return models;
-
-  const rows = await listAiProviders(db, ownerUserId, {enabledOnly: true});
+  const models = createModels({credentials: createDbCredentialStore(db, env)});
+  const aiHandle = createPiAI(env);
+  models.setProvider(aiHandle.ai.provider);
+  const rows = dedupeProviders(await listAiProviders(db, {enabledOnly: true}));
+  const skipped: Array<{id: string; defect: string}> = [];
+  const assembled: Array<{id: string; modelId: string; name: string}> = [];
   for (const row of rows) {
-    const defect = providerDefect(env, row);
+    const defect = await providerDefect(db, env, row);
     if (defect !== null) {
-      throw new AppError(PI_ERRORS.providerConfigInvalid, 500, {
-        reason: `provider ${row.id}: ${defect}`,
-      });
+      skipped.push({id: row.id, defect});
+      continue;
     }
+    assembled.push({id: row.id, modelId: row.modelId, name: row.name});
     models.setProvider(createProvider({
       id: row.id,
       name: row.name,
@@ -148,24 +186,122 @@ export async function buildModels(
       }],
     }));
   }
+  // 诊断：装配结果。PI_DEBUG=1 才打印。
+  // registryCount 是 createPiAI 返回的 AI 实例自带的 Cloudflare 目录规模（Workers AI +
+  // AI Gateway），绝大多数只是注册进 registry、不会被路由到；真正可路由的只有
+  // modelTargets：Workers AI 默认 1 个 + 库里启用的第三方。两者分开打印，避免把
+  // 目录规模误读成「配了 60 个模型」。
+  piDebug(env, "buildModels", {
+    registryCount: models.getModels().length,
+    routable: [
+      ...(env.PI_MODEL_ID
+        ? [{modelId: env.PI_MODEL_ID, providerRowId: null, label: "workers-ai"}]
+        : []),
+      ...assembled.map((row) => ({
+        modelId: row.modelId,
+        providerRowId: row.id,
+        label: row.name || row.id,
+      })),
+    ],
+    skipped,
+    transport: aiHandle.transport,
+  });
   return models;
 }
 
-/** 切换顺序：Workers AI 第 1，其余按 priority、id 升序（store 已排序，这里只追加）。 */
+/** 切换顺序：Workers AI 第 1，其余按 priority、id 升序（store 已排序，这里只追加）。全局配置，不按 owner 过滤。 */
 export async function modelTargets(
   db: PiDb,
   env: {PI_MODEL_ID?: string},
-  ownerUserId: string,
 ): Promise<PiModelTarget[]> {
   const targets: PiModelTarget[] = [];
   const primary = env.PI_MODEL_ID;
   if (primary) targets.push({modelId: primary, providerRowId: null, label: "workers-ai"});
-  if (ownerUserId === "") return targets;
-  const rows = await listAiProviders(db, ownerUserId, {enabledOnly: true});
+  const rows = dedupeProviders(await listAiProviders(db, {enabledOnly: true}));
   for (const row of rows) {
     targets.push({modelId: row.modelId, providerRowId: row.id, label: row.name || row.id});
   }
   return targets;
+}
+
+/**
+ * 从 modelTargets 里挑第一个「可用」的第三方，跳过坏行（与 buildModels 同口径）。
+ *
+ * `modelTargets` 只查 enabled 不查 cipher，会把 key 缺失/不可解、base_url 非 https
+ * 的坏行列进来；选中坏行必然 no_model 失败（它不进 buildModels 的 registry）。
+ * 这里逐个用 `providerDefect` 校验、跳过坏行；全坏返回 null（调用方回落 Workers AI）。
+ *
+ * 依赖注入（`fetchRow` / `defectOf`）让本函数可纯测——测试传假实现，不碰 D1/DO。
+ */
+export async function pickPreferredThirdParty(
+  targets: readonly PiModelTarget[],
+  fetchRow: (providerRowId: string) => Promise<{id: string; baseUrl: string} | null>,
+  defectOf: (row: {id: string; baseUrl: string}) => Promise<PiProviderDefect | null>,
+): Promise<PiModelTarget | null> {
+  for (const target of targets) {
+    if (target.providerRowId === null) continue;
+    const row = await fetchRow(target.providerRowId);
+    if (!row) continue;
+    if (await defectOf(row) !== null) continue;
+    return target;
+  }
+  return null;
+}
+
+/**
+ * 对话页模型下拉的可选项：Workers AI 默认模型 + 启用的第三方（全站共享）。
+ *
+ * 缺 Secret / 非 https 的 provider 行不列出——选了也会在装配期抛
+ * `providerConfigInvalid`，不给用户摆一个必然失败的选项。
+ */
+export async function listModelChoices(
+  db: PiDb,
+  env: Env,
+): Promise<PiModelOption[]> {
+  const choices: PiModelOption[] = [];
+  const primary = env.PI_MODEL_ID;
+  if (primary) {
+    choices.push({
+      provider: CLOUDFLARE_PROVIDER_ID,
+      id: primary,
+      label: "Workers AI",
+      isDefault: true,
+    });
+  }
+  const rows = dedupeProviders(await listAiProviders(db, {enabledOnly: true}));
+  for (const row of rows) {
+    if (await providerDefect(db, env, row) !== null) continue;
+    choices.push({
+      provider: row.id,
+      id: row.modelId,
+      label: row.name || row.id,
+      isDefault: false,
+    });
+  }
+  return choices;
+}
+
+/**
+ * 校验手动选择的 (provider, id) 是否属于全站可用的模型。
+ *
+ * Workers AI 只接受部署默认模型（buildModels 只注册了这一个）；第三方必须
+ * 命中一条启用且模型 id 一致的 provider 行。
+ */
+export async function resolveModelChoice(
+  db: PiDb,
+  env: {PI_MODEL_ID?: string},
+  provider: string,
+  id: string,
+): Promise<{provider: string; id: string}> {
+  if (provider === CLOUDFLARE_PROVIDER_ID) {
+    if (env.PI_MODEL_ID && id === env.PI_MODEL_ID) return {provider, id};
+    throw new AppError(PI_ERRORS.invalidInput, 400);
+  }
+  const row = await getAiProvider(db, provider);
+  if (!row || !row.enabled || row.modelId !== id) {
+    throw new AppError(PI_ERRORS.invalidInput, 400);
+  }
+  return {provider, id};
 }
 
 /** HTTP 状态码：错误对象上可能挂 status / statusCode / response.status。 */
@@ -232,7 +368,7 @@ export async function callWithFallback<T>(options: PiFallbackOptions<T>): Promis
       attempts.push({label: target.label, error: text});
       if (target.providerRowId !== null) {
         try {
-          await recordAiProviderError(options.db, options.ownerUserId, target.providerRowId, text);
+          await recordAiProviderError(options.db, target.providerRowId, text);
         } catch (writeError) {
           console.error(`pi provider ${target.providerRowId} last_error write failed`, writeError);
         }
@@ -250,12 +386,11 @@ export async function callWithFallback<T>(options: PiFallbackOptions<T>): Promis
  * 不挂工具、不写业务表；跑在 cron 里，所以每次现建 registry（provider 配置随时可变）。
  */
 export function createAgentPromptRunner(db: PiDb, env: Env): PiAgentPromptRunner {
-  return async (rule, ownerUserId) => {
-    const models = await buildModels(db, env, ownerUserId);
-    const targets = await modelTargets(db, env, ownerUserId);
+  return async (rule, _ownerUserId) => {
+    const models = await buildModels(db, env);
+    const targets = await modelTargets(db, env);
     return callWithFallback({
       db,
-      ownerUserId,
       models,
       targets,
       invoke: async (model) => {

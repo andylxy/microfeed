@@ -54,6 +54,12 @@ declare global {
      */
     MAIL_DEV_ECHO?: string;
     /**
+     * 诊断日志开关（`src/server/debug.ts` 的 `piDebug`）：`"1"` 才打印 `[pi-debug ...]`。
+     * `wrangler.jsonc` 的 `vars` 登记空串默认值（生产=关闭）；本地实例由 `manage`
+     * 的 `ensureLocalDevVars` 在 `.dev.vars` 写入 `DEBUG=1`。
+     */
+    DEBUG?: string;
+    /**
      * QQ 开放平台登录（ADR-0013，见 AndroidProject-old 仓
      * `docs/adr/0013-qq-third-party-login.md`）。Workers 变量：本地经 `.dev.vars`
      * 注入、生产经 Cloudflare 远程变量。`wrangler.jsonc` 的 `vars` 里必须登空默认
@@ -66,6 +72,11 @@ declare global {
     QQ_APP_ID?: string;
     QQ_APP_SECRET?: string;
     QQ_OAUTH_DEV_MOCK?: string;
+    /**
+     * 本地专用：Cloudflare API Token，非空时 Pi 的 Workers AI 走 REST（`httpTransport`）；
+     * 生产读到空串 → binding。`wrangler.jsonc` vars 登空默认，不进生产 secret。
+     */
+    PI_CLOUDFLARE_API_TOKEN?: string;
   }
 
   namespace Cloudflare {
@@ -105,6 +116,8 @@ declare global {
      * `"1"`；生产保持空串，因此旁路在线上开不出来。
      */
       MAIL_DEV_ECHO?: string;
+      /** 诊断日志开关（`src/server/debug.ts`）：`"1"` 才打印；见全局 `Env` 同名键。 */
+      DEBUG?: string;
       /**
        * QQ 开放平台登录（ADR-0013）。见全局 `Env` 同名键注释；`wrangler.jsonc` 的
        * `vars` 必须登空默认值，`env` 才暴露本绑定。
@@ -113,6 +126,11 @@ declare global {
       QQ_APP_ID?: string;
       QQ_APP_SECRET?: string;
       QQ_OAUTH_DEV_MOCK?: string;
+      /**
+       * 本地专用：Cloudflare API Token，非空时 Pi 的 Workers AI 走 REST（`httpTransport`）；
+       * 生产读到空串 → binding。`wrangler.jsonc` vars 登空默认，不进生产 secret。
+       */
+      PI_CLOUDFLARE_API_TOKEN?: string;
     }
   }
 

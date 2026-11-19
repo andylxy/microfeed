@@ -5,7 +5,7 @@
  * 同一批次、重复确认只回放。另外钉住两条只有跑起来才看得见的性质：
  *
  * - 并发确认同一条待确认动作时，用量只加一次（守卫让第二条 `prepareUsage` 落空）；
- * - 回滚一条 `flag=delete` 的审计能把规则**取消删除**（快照含 `deleted_at`）。
+ * - 回滚一条 `flag=delete` 的审计能按整行快照把规则**重建**（ADR-0080 物理删除）。
  */
 
 import {describe, expect, it} from "vitest";
@@ -28,20 +28,24 @@ const NOW = "2026-11-17 01:00:00";
 
 const RULE_COLUMNS =
   "id, owner_user_id, name, kind, message, schedule_spec, timezone, enabled, next_run_at, " +
-  "run_count, created_at, updated_at, deleted_at";
+  "run_count, created_at, updated_at";
 
 function seedRule(db: PiSqliteDb): void {
   db.database.prepare(
     `INSERT INTO pi_rule (${RULE_COLUMNS}) VALUES ('r1', ?, '每日复核', 'reminder', '看草稿', ` +
-      "'daily:09:00', 'Asia/Shanghai', 1, NULL, 0, ?, ?, NULL)",
+      "'daily:09:00', 'Asia/Shanghai', 1, NULL, 0, ?, ?)",
   ).run(OWNER, NOW, NOW);
 }
 
 function ruleRow(db: PiSqliteDb): Record<string, unknown> {
   return db.database.prepare(
-    "SELECT name, kind, message, schedule_spec, timezone, enabled, next_run_at, created_at, updated_at, deleted_at " +
+    "SELECT name, kind, message, schedule_spec, timezone, enabled, next_run_at, created_at, updated_at " +
       "FROM pi_rule WHERE id = 'r1'",
   ).get()!;
+}
+
+function hasRuleRow(db: PiSqliteDb): boolean {
+  return db.database.prepare("SELECT 1 FROM pi_rule WHERE id = 'r1'").get() !== undefined;
 }
 
 /** 提议一条 update，`expected` 默认取当前行。 */
@@ -191,7 +195,7 @@ describe("confirmPendingAction", () => {
     ).get()).toEqual({status: "failed"});
   });
 
-  it("确认删除后，回滚那条 delete 审计能把规则恢复", async () => {
+  it("确认删除后行消失；回滚那条 delete 审计能把规则整行重建", async () => {
     const db = emptyPiDatabase();
     seedRule(db);
     await proposeRuleChange(db, OWNER, "p1", {
@@ -200,15 +204,16 @@ describe("confirmPendingAction", () => {
       proposal: {op: "delete", fields: null, expected: fieldsFromRuleRow(ruleRow(db))},
     });
     await confirmPendingAction(db, OWNER, "p1");
-    expect(ruleRow(db).deleted_at).not.toBeNull();
+    expect(hasRuleRow(db)).toBe(false);
 
     const log = db.database.prepare(
       "SELECT id FROM pi_action_log WHERE flag = 'delete'",
     ).get() as {id: string};
     await rollbackAction(db, OWNER, log.id);
 
-    expect(ruleRow(db).deleted_at).toBeNull();
+    expect(hasRuleRow(db)).toBe(true);
     expect(ruleRow(db).enabled).toBe(1);
+    expect(ruleRow(db).name).toBe("每日复核");
   });
 });
 

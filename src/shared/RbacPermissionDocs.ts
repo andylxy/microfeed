@@ -578,24 +578,108 @@ export const RBAC_PERMISSION_DOCS: Readonly<Record<string, RbacPermissionDoc>> =
     ],
   },
 
-  // ── Pi 助手（ADR-0077） ──────────────────────────────────────
-  "content:pi:read": {
+  // ── Pi 助手（ADR-0078：拆为 9 个独立权限页，旧 content:pi:read|manage 退役）──
+  "content:pi-chat:read": {
     summary:
-      "打开后台 Pi 助手页并读取对话 / 记忆 / 笔记 / 任务 / 提醒 / 审计 / AI 提供商各 tab 的数据。没有这个码，侧栏 Pi 入口不显示、直接访问页面被拒（403）。",
-    gates: ["页面 /pi（AdminPageGuards 守卫）", "各读类 ajax（对话 state / 列表 / 搜索 / 审计查询 / 用量）"],
+      "打开 Pi 对话子页并读取会话列表 / 会话详情 / 会话 state（transcript、inbox、任务、运行态）。没有这个码，侧栏 Pi 分组下的「对话」不显示、直接访问 pi/chat 被拒（403）。",
+    gates: ["页面 pi/chat（AdminPageGuards 守卫）", "读类 ajax（会话列表 / 会话详情 / 会话 state）"],
     caveats: [
       "只授 super_admin（走通配 *），editor / readonly 默认 0 个。",
-      "与 content:pi:manage 分开授权：能看不等于能写。",
+      "与 content:pi-chat:manage 分开授权：能看不等于能写。",
     ],
   },
-  "content:pi:manage": {
+  "content:pi-chat:manage": {
     summary:
-      "在 Pi 助手页执行写操作：提交指令、5 个自动写工具（事实 / 笔记 / 任务）、规则特例确认 / 取消、审计回滚、AI 提供商配置。没有这个码时读可用、写被拒（403）。",
-    gates: ["各写类 ajax（对话 prompt / CRUD 写 / 回滚 / 规则确认 / provider 增删改 toggle）"],
+      "在 Pi 对话子页执行写操作：提交指令、新建 / 删除会话、继续运行、切模型。没有这个码时读可用、写被拒（403）。",
+    gates: ["写类 ajax（prompt / 新建 / 删除 / purge / continue / model 应用）"],
     caveats: [
       "只授 super_admin（走通配 *）。",
-      "自动写工具在后端静默执行、留 pi_action_log 可事后回滚，本码管的是「谁能发起与审阅」。",
+      "自动写工具留 pi_action_log 可事后回滚，本码管的是「谁能发起对话与写操作」。",
     ],
+  },
+  "content:pi-memory:read": {
+    summary:
+      "打开 Pi 记忆子页并读取事实列表 / 语义搜索 / 待复核队列。没有这个码，pi/memory 被拒（403）。",
+    gates: ["页面 pi/memory", "读类 ajax（facts 列表 / 搜索 / reviews）"],
+    caveats: ["只授 super_admin（走通配 *）。", "与 content:pi-memory:manage 分开授权。"],
+  },
+  "content:pi-memory:manage": {
+    summary: "在 Pi 记忆子页执行写操作：新建 / 编辑 / 删除事实、复核纠正。没有这个码时读可用、写被拒（403）。",
+    gates: ["写类 ajax（facts CRUD / correct / reviews 处理）"],
+    caveats: ["只授 super_admin（走通配 *）。", "写留 pi_action_log 可回滚。"],
+  },
+  "content:pi-notes:read": {
+    summary: "打开 Pi 笔记子页并读取笔记列表 / 搜索。没有这个码，pi/notes 被拒（403）。",
+    gates: ["页面 pi/notes", "读类 ajax（notes 列表 / 搜索）"],
+    caveats: ["只授 super_admin（走通配 *）。", "与 content:pi-notes:manage 分开授权。"],
+  },
+  "content:pi-notes:manage": {
+    summary: "在 Pi 笔记子页执行写操作：新建 / 编辑 / 删除 / 清除笔记。没有这个码时读可用、写被拒（403）。",
+    gates: ["写类 ajax（notes CRUD / purge）"],
+    caveats: ["只授 super_admin（走通配 *）。", "写留 pi_action_log 可回滚。"],
+  },
+  "content:pi-tasks:read": {
+    summary: "打开 Pi 任务子页并读取任务列表。没有这个码，pi/tasks 被拒（403）。",
+    gates: ["页面 pi/tasks", "读类 ajax（tasks 列表）"],
+    caveats: ["只授 super_admin（走通配 *）。", "与 content:pi-tasks:manage 分开授权。"],
+  },
+  "content:pi-tasks:manage": {
+    summary: "在 Pi 任务子页执行写操作：新建 / 编辑 / 删除 / 完成任务。没有这个码时读可用、写被拒（403）。",
+    gates: ["写类 ajax（tasks CRUD / complete）"],
+    caveats: ["只授 super_admin（走通配 *）。", "写留 pi_action_log 可回滚。"],
+  },
+  "content:pi-rules:read": {
+    summary: "打开 Pi 提醒规则子页并读取规则列表 / 运行历史。没有这个码，pi/rules 被拒（403）。",
+    gates: ["页面 pi/rules", "读类 ajax（rules 列表 / runs）"],
+    caveats: ["只授 super_admin（走通配 *）。", "与 content:pi-rules:manage 分开授权。"],
+  },
+  "content:pi-rules:manage": {
+    summary: "在 Pi 提醒规则子页执行写操作：新建 / 编辑 / 删除规则、手动触发运行。没有这个码时读可用、写被拒（403）。",
+    gates: ["写类 ajax（rules CRUD / run）"],
+    caveats: [
+      "只授 super_admin（走通配 *）。",
+      "规则变更走 pi_pending_action 人工确认（见 ADR-0077 D3 特例），本码管规则本体的直接写。",
+    ],
+  },
+  "content:pi-audit:read": {
+    summary: "打开 Pi 审计子页并查询 pi_action_log。没有这个码，pi/audit 被拒（403）。",
+    gates: ["页面 pi/audit", "读类 ajax（audit 查询）"],
+    caveats: ["只授 super_admin（走通配 *）。", "与 content:pi-audit:manage 分开授权。"],
+  },
+  "content:pi-audit:manage": {
+    summary: "在 Pi 审计子页按 log id 回滚（先比对 after_json 防覆盖后续修改）。没有这个码时读可用、回滚被拒（403）。",
+    gates: ["写类 ajax（audit rollback）"],
+    caveats: ["只授 super_admin（走通配 *）。", "回滚是不可逆写操作，授予需谨慎。"],
+  },
+  "content:pi-pending:read": {
+    summary: "打开 Pi 规则待确认子页并读取 pi_pending_action 队列。没有这个码，pi/pending 被拒（403）。",
+    gates: ["页面 pi/pending", "读类 ajax（actions 列表）"],
+    caveats: ["只授 super_admin（走通配 *）。", "与 content:pi-pending:manage 分开授权。"],
+  },
+  "content:pi-pending:manage": {
+    summary: "在 Pi 规则待确认子页确认 / 取消 pending action（exactly-once、14 天 TTL、条件认领）。没有这个码时读可用、确认被拒（403）。",
+    gates: ["写类 ajax（actions confirm / cancel）"],
+    caveats: ["只授 super_admin（走通配 *）。", "确认即应用规则变更，授予需谨慎。"],
+  },
+  "content:pi-providers:read": {
+    summary: "打开 Pi AI 提供商子页并读取名录外 provider 配置（URL / 启用态，明文 key 不回显）。没有这个码，pi/providers 被拒（403）。",
+    gates: ["页面 pi/providers", "读类 ajax（providers 列表）"],
+    caveats: ["只授 super_admin（走通配 *）。", "与 content:pi-providers:manage 分开授权。"],
+  },
+  "content:pi-providers:manage": {
+    summary: "在 Pi AI 提供商子页新增 / 编辑 / 删除 / 启停名录外 provider。没有这个码时读可用、写被拒（403）。",
+    gates: ["写类 ajax（providers 增删改 / toggle）"],
+    caveats: ["只授 super_admin（走通配 *）。", "key 存 Cloudflare Secrets，D1 只存 api_key_ref。"],
+  },
+  "content:pi-usage:read": {
+    summary: "打开 Pi 用量子页并读取 pi_usage_daily 统计。没有这个码，pi/usage 被拒（403）。",
+    gates: ["页面 pi/usage", "读类 ajax（usage）"],
+    caveats: ["只授 super_admin（走通配 *）。", "用量子页只读，无对应 manage 写操作（此 manage 码预留、当前 0 端点）。"],
+  },
+  "content:pi-usage:manage": {
+    summary: "Pi 用量子页的写操作预留码（ADR-0078 九页各设 :read/:manage 两码的对称性要求）。当前用量只读、0 写端点，本码无实际闸门；若未来给用量页加写操作，用它守卫。",
+    gates: ["（预留）当前无写端点"],
+    caveats: ["只授 super_admin（走通配 *）。", "与其他 8 页的 :manage 码对称保留，避免角色编辑器里用量页只有读没有写。"],
   },
 
   // ── 通配 ────────────────────────────────────────────────────

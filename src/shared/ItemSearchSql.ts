@@ -109,7 +109,8 @@ DROP TABLE IF EXISTS ext_admin_typeahead;
 // `ext_admin_typeahead` 的 haystack 方案——正文逐字切成空格分隔 token 存索引，
 // 查询侧用短语 `MATCH '"黄 芪"'` 表达子串语义（跨字也能命中，无关词 0 命中）。
 // 代价：索引体积约为正文的 2 倍（每字一个 token + 空格），可随时 DROP 重建。
-// 软删行仍留在索引里，查询侧强制 `deleted_at IS NULL AND status='active'`（方案 §17-B5）。
+// 删除行由 AFTER DELETE 触发器同步清出索引（ADR-0080 物理删除）；查询侧只按
+// `status='active'` 过滤退役行（方案 §17-B5）。
 // d1scan:ignore 重建时清表并从主表兜底回填本就是整表操作，索引无解
 export const CREATE_PI_FTS_INDEX_SQL = `
 CREATE VIRTUAL TABLE IF NOT EXISTS pi_fact_fts USING fts5(

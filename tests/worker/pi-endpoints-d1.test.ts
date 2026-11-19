@@ -23,9 +23,6 @@ import {
   listPiFactsHandler,
   listPiPendingActionsHandler,
   listPiSessionsHandler,
-  markPiSessionDeletingHandler,
-  purgePiNoteHandler,
-  purgePiSessionHandler,
   searchPiFactsHandler,
   searchPiNotesHandler,
   submitPiFactReviewHandler,
@@ -84,7 +81,7 @@ beforeAll(cleanOwnerRows);
 afterEach(cleanOwnerRows);
 
 describe("pi sessions over the real D1", () => {
-  it("建 → 列表 → 取 → 删 → 栅栏 → 物删，全链路状态机", async () => {
+  it("建 → 列表 → 取 → 物理删（行消失）", async () => {
     const created = await createPiSessionHandler(db, OWNER, {title: "测试会话"}, null);
     expect(created.title).toBe("测试会话");
     expect((await listPiSessionsHandler(db, OWNER)).entries).toHaveLength(1);
@@ -93,15 +90,7 @@ describe("pi sessions over the real D1", () => {
     expect(got.id).toBe(created.id);
 
     expect(await deletePiSessionHandler(db, OWNER, created.id)).toEqual({deleted: true});
-    // `getPiSession` 设计上不过滤 deleted_at（软删会话仍可读）；列表与物删才是删除语义的出口。
     expect((await listPiSessionsHandler(db, OWNER)).entries).toHaveLength(0);
-    const softRow = await db.prepare(
-      "SELECT deleted_at FROM pi_session WHERE owner_user_id = ? AND id = ?",
-    ).bind(OWNER, created.id).first() as {deleted_at: string | null} | null;
-    expect(softRow?.deleted_at).not.toBeNull();
-
-    expect(await markPiSessionDeletingHandler(db, OWNER, created.id)).toEqual({deleting: true});
-    expect(await purgePiSessionHandler(db, OWNER, created.id)).toEqual({purged: true});
     const row = await db.prepare("SELECT id FROM pi_session WHERE id = ?").bind(created.id).first();
     expect(row).toBeNull();
   });
@@ -157,7 +146,7 @@ describe("pi facts over the real D1", () => {
 });
 
 describe("pi notes over the real D1", () => {
-  it("建 → 追加正文 → FTS 检索 → 软删 → 物删", async () => {
+  it("建 → 追加正文 → FTS 检索 → 物理删（行消失）", async () => {
     const note = await createPiNoteHandler(db, OWNER, {title: "药性笔记", content: "黄芪"});
     expect(note.content).toBe("黄芪");
 
@@ -169,8 +158,6 @@ describe("pi notes over the real D1", () => {
 
     expect(await deletePiNoteHandler(db, OWNER, note.id)).toEqual({deleted: true});
     await expectPiError(() => getPiNoteHandler(db, OWNER, note.id), PI_ERRORS.notFound, 404);
-    // 笔记物删没有会话那道 deleting 栅栏：软删后可直接物删，行消失。
-    expect(await purgePiNoteHandler(db, OWNER, note.id)).toEqual({purged: true});
     const row = await db.prepare("SELECT id FROM pi_note WHERE id = ?").bind(note.id).first();
     expect(row).toBeNull();
   });

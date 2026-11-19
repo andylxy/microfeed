@@ -7,10 +7,10 @@ import {searchPiNotesHandler} from "@/server/pi/handlers";
 import {requireRbac} from "@/server/rbac/guard";
 import {PERMISSION_CODES} from "@/shared/Constants";
 
-/** 笔记检索（GET q=）：FTS5 命中标题与正文，排除软删行。 */
+/** 笔记检索（GET q=）：FTS5 命中标题与正文。 */
 export const GET: APIRoute = async ({locals, request}) => {
   const guard = await requireRbac(
-    locals, PERMISSION_CODES.CONTENT_PI_READ, request, env.FEED_DB,
+    locals, PERMISSION_CODES.CONTENT_PI_NOTES_READ, request, env.FEED_DB,
   );
   if (guard) return guard;
   const url = new URL(request.url);

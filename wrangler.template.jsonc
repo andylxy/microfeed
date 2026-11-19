@@ -71,7 +71,12 @@
     // **不再**以 var 占位——否则 `--strict` 部署会因「var 声明 vs 远程 secret」
     // 同名冲突而中止（生产真实值只来自 Workers 远程 secret）。
     "RESEND_FROM": "",
-    "MAIL_DEV_ECHO": ""
+    "MAIL_DEV_ECHO": "",
+    // 诊断日志开关（src/server/debug.ts 的 piDebug）：空串=关闭，生产保持关闭；
+    // 本地实例 `.dev.vars` 由 manage 的 ensureLocalDevVars 默认写 DEBUG=1。
+    "DEBUG": "",
+    // Pi 本地 REST 通道 token（ADR-0081）：空串→binding（生产）；本地实例 .dev.vars 覆盖。
+    "PI_CLOUDFLARE_API_TOKEN": ""
   },
   "routes": __ROUTES__
 }

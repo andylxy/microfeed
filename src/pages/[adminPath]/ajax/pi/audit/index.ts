@@ -10,7 +10,7 @@ import {PERMISSION_CODES} from "@/shared/Constants";
 /** 自动写流水（GET）：keyset 分页 + flag/source 筛选，默认按 written_at DESC。 */
 export const GET: APIRoute = async ({locals, request}) => {
   const guard = await requireRbac(
-    locals, PERMISSION_CODES.CONTENT_PI_READ, request, env.FEED_DB,
+    locals, PERMISSION_CODES.CONTENT_PI_AUDIT_READ, request, env.FEED_DB,
   );
   if (guard) return guard;
   const url = new URL(request.url);

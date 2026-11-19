@@ -1,0 +1,33 @@
+---
+import AdminPageFallback from "@/components/admin/AdminPageFallback.astro";
+import AdminShell from "@/layouts/AdminShell.astro";
+import {ADMIN_MENU_CODES, PERMISSION_CODES} from "@/shared/Constants";
+import {adminLanguageFromRequest} from "@/shared/AdminLanguage";
+import {translate} from "@/shared/i18n";
+import {requirePagePermission} from "@/server/rbac/page-guard";
+import {PiUsageTab} from "@/components/admin/pi/PiUsageTab";
+
+// Pi 用量子页（ADR-0078）：专属码 content:pi-usage:read 守卫，activeNavItem=pi_usage。
+const adminLanguage = adminLanguageFromRequest(Astro.request);
+const {feedContent, onboardingResult} = Astro.locals;
+if (!feedContent || !onboardingResult) {
+  throw new Error(translate("errors.general.adminContextUninitialized", adminLanguage));
+}
+
+const denied = requirePagePermission(Astro.locals, PERMISSION_CODES.CONTENT_PI_USAGE_READ, adminLanguage);
+if (denied) {
+  return denied;
+}
+---
+
+<AdminShell
+  activeNavItem={ADMIN_MENU_CODES.PI_USAGE}
+  documentTitle={translate("pageDocumentTitle.piUsage", adminLanguage)}
+  {feedContent}
+  {onboardingResult}
+  pageTitle={translate("pageTitle.piUsage", adminLanguage)}
+>
+  <PiUsageTab client:only="react">
+    <AdminPageFallback slot="fallback" kind="list" />
+  </PiUsageTab>
+</AdminShell>

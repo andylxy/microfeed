@@ -10,7 +10,7 @@ import {PERMISSION_CODES} from "@/shared/Constants";
 /** 确认一条规则变更（POST）：同 batch 写 pi_rule + 审计 + 用量，exactly-once。 */
 export const POST: APIRoute = async ({locals, params, request}) => {
   const guard = await requireRbac(
-    locals, PERMISSION_CODES.CONTENT_PI_MANAGE, request, env.FEED_DB,
+    locals, PERMISSION_CODES.CONTENT_PI_PENDING_MANAGE, request, env.FEED_DB,
   );
   if (guard) return guard;
   try {

@@ -57,7 +57,12 @@
     "MAIL_DEV_ECHO": "",
     "QQ_APP_ID": "",
     "QQ_APP_SECRET": "",
-    "QQ_OAUTH_DEV_MOCK": ""
+    "QQ_OAUTH_DEV_MOCK": "",
+    // 诊断日志开关（src/server/debug.ts 的 piDebug）：空串=关闭，生产保持关闭；
+    // 本地实例 `.dev.vars` 由 manage 的 ensureLocalDevVars 默认写 DEBUG=1。
+    "DEBUG": "",
+    // Pi 本地 REST 通道 token（ADR-0081）：空串→binding（生产）；本地实例 .dev.vars 覆盖。
+    "PI_CLOUDFLARE_API_TOKEN": ""
   },
   "d1_databases": [
     {

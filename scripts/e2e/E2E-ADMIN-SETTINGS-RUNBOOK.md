@@ -26,8 +26,30 @@
 
 - **Node ≥ 22**（`node -v` 确认；全局 `WebSocket` 是 22 才有的）。
 - **Chrome / Chromium** 已安装（脚本会自动探测常见路径；否则用 `--chrome "绝对路径"` 指定）。
-- 一个**可用的管理后台账号** + 密码。
+- 一个**可用的管理后台账号** + 密码。本地开发推荐用**固定验证账号**（见下节「本地固定验证账号」）。
 - 一个**正在运行**的 microfeed 管理后台（dev 实例或生产均可）。
+
+---
+
+---
+
+## 本地固定验证账号（推荐，免去每次建账号）
+
+本机唯一的 dev 实例是 `ctwh-881019-xyz`，其 `.dev.vars` **没有** bootstrap 凭据键（`MICROFEED_SETUP_ADMIN_*`），所以脚本的 `--instance <name>` 自动读凭据路径在此实例**不可用**。因此约定一个**常驻固定账号**，口令已写入实例库，无需每次重建：
+
+| 项 | 值 |
+|---|---|
+| 实例 | `ctwh-881019-xyz` |
+| 账号 | `probe-admin@local.test`（管理员，口令已固定写入 `auth_account.password`） |
+| 口令 | **不在本仓库明文写**——存于用户级记忆 `~/.workbuddy/user-*/MEMORY.md`「microfeed 本地 E2E 验证账号」节；取用前先 `grep -A6 "microfeed 本地 E2E" ~/.workbuddy/user-*/MEMORY.md` |
+| dev server | 推荐 `dev-local.bat`（菜单 1/2，**自动带 `DEBUG=1`**）；等价 `DEBUG=1 yarn manage dev --local --instance ctwh-881019-xyz`（**必须 `--local`**，否则默认走远程生产库） |
+| 跑脚本 | `node scripts/e2e/e2e-admin-settings.mjs --base http://127.0.0.1:4321 --email probe-admin@local.test --password '<口令>'` |
+
+> `DEBUG=1` 启用 `src/server/debug.ts` 的 `piDebug` 打印（Pi 执行过程节点：`PiAssistant.construct` / `submitPrompt` / `readState` / `buildModels`），在本机 dev 控制台可见；生产未设 `DEBUG` 则完全静默（零日志、零影响）。
+
+> ⚠️ `.dev.vars`、用户级记忆里可以存口令（二者都不进 git）；**但本 runbook 在仓库内会被 git 跟踪，禁止写明文口令**。命令里 `<口令>` 处用记忆里那个值替换，不要提交带明文的命令。
+>
+> 旧流程（`practice` 实例 + 临时 bootstrap 凭据）仍可用作备选，但需按用法 A.2 临时写 `.dev.vars` 并重启，用完即删。
 
 ---
 
@@ -37,7 +59,7 @@
 
 ```bash
 cd /path/to/microfeed
-yarn manage dev --instance practice --disable-webhooks
+DEBUG=1 yarn manage dev --instance practice --disable-webhooks
 ```
 
 记下它打印的端口（默认约 `http://127.0.0.1:4321`；若被占用会自动 +1，看 `➜ Local:` 那行）。

@@ -740,6 +740,8 @@ async function ensureLocalDevVars(config: MicrofeedConfig): Promise<void> {
     currentDevVars.includes("WEBHOOK_SECRET_KEY=")
       ? ""
       : `WEBHOOK_SECRET_KEY=${randomBytes(32).toString("base64url")}`,
+    // 本地默认开启诊断打印（DEBUG=1）；生产 vars 里是空串=关闭。
+    currentDevVars.includes("DEBUG=") ? "" : "DEBUG=1",
   ].filter(Boolean);
   if (additions.length > 0) {
     const prefix = currentDevVars && !currentDevVars.endsWith("\n")

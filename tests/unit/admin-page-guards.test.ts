@@ -437,6 +437,7 @@ describe("menu page guards", () => {
       "group_content",
       "group_integration",
       "group_operations",
+      "group_pi",
       "group_review",
       "group_site",
     ]);

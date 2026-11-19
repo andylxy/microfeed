@@ -10,7 +10,7 @@ import {PERMISSION_CODES} from "@/shared/Constants";
 /** 用量（GET）：今日 + 近 7 天（UTC 日界）。当日无记录 → 404 usageMissing，前端按 0 展示。 */
 export const GET: APIRoute = async ({locals, request}) => {
   const guard = await requireRbac(
-    locals, PERMISSION_CODES.CONTENT_PI_READ, request, env.FEED_DB,
+    locals, PERMISSION_CODES.CONTENT_PI_USAGE_READ, request, env.FEED_DB,
   );
   if (guard) return guard;
   try {

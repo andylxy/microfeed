@@ -127,7 +127,7 @@ export function computeNextRun(
   return null;
 }
 
-/** agent_prompt 规则的 AI 调用入口：runner 必须知道账号，才能取该账号启用的 provider。 */
+/** agent_prompt 规则的 AI 调用入口：规则按 owner 执行；provider 是全站共享配置（ADR-0079）。 */
 export type PiAgentPromptRunner = (rule: PiRule, ownerUserId: string) => Promise<string>;
 
 export interface PiFireResult {

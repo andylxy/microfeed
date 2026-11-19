@@ -17,6 +17,7 @@ import {
   prepareActionLog,
   pruneActionLogs,
   resolveFlag,
+  snapshotFullRow,
   snapshotRow,
 } from "@/server/pi/action-log";
 import {emptyPiDatabase, type PiSqliteDb} from "./support/pi-sqlite-db";
@@ -80,12 +81,22 @@ describe("snapshotRow", () => {
     expect(() => snapshotRow("items", {id: "1"})).toThrow(/unsupported target table/u);
   });
 
-  it("pi_rule 的快照含 deleted_at（软删也要能回滚）", () => {
-    const json = snapshotRow("pi_rule", {
+  it("pi_rule 的比对快照不含 deleted_at（ADR-0080 删列）；整行快照保留重建所需列", () => {
+    const row = {
+      id: "r1", owner_user_id: "u1",
       name: "n", kind: "reminder", message: "", schedule_spec: "daily:09:00",
-      timezone: "UTC", enabled: 1, next_run_at: null, deleted_at: "2026-11-17 00:00:00",
-    });
-    expect(JSON.parse(json as string).deleted_at).toBe("2026-11-17 00:00:00");
+      timezone: "UTC", enabled: 1, next_run_at: null, run_count: 0,
+      created_at: "2026-11-17 00:00:00", updated_at: "2026-11-17 00:00:00",
+    };
+    expect(snapshotRow("pi_rule", row)).not.toContain("deleted_at");
+    const full = JSON.parse(snapshotFullRow(row) as string) as Record<string, unknown>;
+    expect(full.id).toBe("r1");
+    expect(full.owner_user_id).toBe("u1");
+    expect(full.created_at).toBe("2026-11-17 00:00:00");
+  });
+
+  it("snapshotFullRow 对缺失行返回 null", () => {
+    expect(snapshotFullRow(null)).toBeNull();
   });
 });
 

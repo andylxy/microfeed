@@ -1,0 +1,34 @@
+---
+import PiChatApp from "@/components/admin/pi/PiChatApp";
+import AdminPageFallback from "@/components/admin/AdminPageFallback.astro";
+import AdminShell from "@/layouts/AdminShell.astro";
+import {ADMIN_MENU_CODES, PERMISSION_CODES} from "@/shared/Constants";
+import {adminLanguageFromRequest} from "@/shared/AdminLanguage";
+import {translate} from "@/shared/i18n";
+import {requirePagePermission} from "@/server/rbac/page-guard";
+
+// Pi 对话子页（ADR-0078）：Pi 模块拆为 9 个独立权限页，本页守卫用专属码
+// content:pi-chat:read，activeNavItem 用 pi_chat 让侧栏反哺 group_pi 展开。
+const adminLanguage = adminLanguageFromRequest(Astro.request);
+const {feedContent, onboardingResult} = Astro.locals;
+if (!feedContent || !onboardingResult) {
+  throw new Error(translate("errors.general.adminContextUninitialized", adminLanguage));
+}
+
+const denied = requirePagePermission(Astro.locals, PERMISSION_CODES.CONTENT_PI_CHAT_READ, adminLanguage);
+if (denied) {
+  return denied;
+}
+---
+
+<AdminShell
+  activeNavItem={ADMIN_MENU_CODES.PI_CHAT}
+  documentTitle={translate("pageDocumentTitle.piChat", adminLanguage)}
+  {feedContent}
+  {onboardingResult}
+  pageTitle={translate("pageTitle.piChat", adminLanguage)}
+>
+  <PiChatApp client:only="react">
+    <AdminPageFallback slot="fallback" kind="list" />
+  </PiChatApp>
+</AdminShell>

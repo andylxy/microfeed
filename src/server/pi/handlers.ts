@@ -37,6 +37,7 @@ import type {
   PiDb,
   PiFact,
   PiFactReview,
+  PiModelOption,
   PiNote,
   PiPendingAction,
   PiRule,
@@ -56,6 +57,11 @@ import {
   createRule,
   createTask,
   deleteAiProvider,
+  deleteFact,
+  deleteNote,
+  deletePiSession,
+  deleteRule,
+  deleteTask,
   getAiProvider,
   getFact,
   getNote,
@@ -70,16 +76,8 @@ import {
   listRules,
   listTasks,
   loadPiSessions,
-  markDeleting,
-  purgeNote,
-  purgePiSession,
   resolveFactReview,
   searchNotes,
-  softDeleteFact,
-  softDeleteNote,
-  softDeletePiSession,
-  softDeleteRule,
-  softDeleteTask,
   toggleAiProvider,
   touchPiSessionOperation,
   updateAiProvider,
@@ -92,7 +90,8 @@ import {
   toIso,
   utcDay,
 } from "./store";
-import {providerDefect} from "./providers";
+import {listModelChoices, providerDefect} from "./providers";
+import {encryptProviderKey, type ProviderKeyEnv} from "./key-crypto";
 import {listActionLogs, rollbackAction, type PiRollbackResult} from "./action-log";
 import {
   cancelPendingAction,
@@ -151,10 +150,9 @@ export async function getPiSessionHandler(
 }
 
 /**
- * 端点层的会话守卫：不存在 404、在途物删 409。
+ * 端点层的会话守卫：不存在 404。
  *
- * prompt / state / continue / model 四个 POST/GET 端点共用同一前置；
- * 物删路径（purge）要走「已删行」本身，自己调 getPiSession，不经这里。
+ * prompt / state / continue / model 四个端点共用同一前置。
  */
 export async function requireActivePiSession(
   db: PiDb,
@@ -164,7 +162,6 @@ export async function requireActivePiSession(
   if (!id) throw new AppError(PI_ERRORS.invalidInput, 400);
   const session = await getPiSession(db, ownerUserId, id);
   if (!session) throw new AppError(PI_ERRORS.notFound, 404);
-  if (session.deleting) throw new AppError(PI_ERRORS.purgeNeedsDelete, 409);
   return session;
 }
 
@@ -184,39 +181,16 @@ export async function updatePiSessionHandler(
   return updated;
 }
 
-/** 软删（写 deleted_at）。 */
+/** 物理删除会话行（ADR-0080）。调用方须先 destroyStorage 清 DO 存储，再删 D1 行。 */
 export async function deletePiSessionHandler(
   db: PiDb,
   ownerUserId: string,
   id: string,
 ): Promise<{deleted: true}> {
   if (!id) throw new AppError(PI_ERRORS.invalidInput, 400);
-  const ok = await softDeletePiSession(db, ownerUserId, id);
+  const ok = await deletePiSession(db, ownerUserId, id);
   if (!ok) throw new AppError(PI_ERRORS.notFound, 404);
   return {deleted: true};
-}
-
-/** 物删：只对已软删行；先 markDeleting 栅栏（在途 409），由调用方先 destroyStorage。 */
-export async function markPiSessionDeletingHandler(
-  db: PiDb,
-  ownerUserId: string,
-  id: string,
-): Promise<{deleting: true}> {
-  if (!id) throw new AppError(PI_ERRORS.invalidInput, 400);
-  const ok = await markDeleting(db, ownerUserId, id);
-  if (!ok) throw new AppError(PI_ERRORS.notFound, 404);
-  return {deleting: true};
-}
-
-export async function purgePiSessionHandler(
-  db: PiDb,
-  ownerUserId: string,
-  id: string,
-): Promise<{purged: true}> {
-  if (!id) throw new AppError(PI_ERRORS.invalidInput, 400);
-  const ok = await purgePiSession(db, ownerUserId, id);
-  if (!ok) throw new AppError(PI_ERRORS.purgeNeedsDelete, 409);
-  return {purged: true};
 }
 
 /** prompt 入参校验；返回 text + operationId 供端点调 DO。 */
@@ -292,14 +266,14 @@ export async function updatePiFactHandler(
   return updated;
 }
 
-/** 软删：事实保留在 historical 语义之外，只标 deleted_at（评审链仍可追溯）。 */
+/** 物理删除事实（连同其评审行，见 store.deleteFact；ADR-0080）。 */
 export async function deletePiFactHandler(
   db: PiDb,
   ownerUserId: string,
   id: string,
 ): Promise<{deleted: true}> {
   if (!id) throw new AppError(PI_ERRORS.invalidInput, 400);
-  const ok = await softDeleteFact(db, ownerUserId, id);
+  const ok = await deleteFact(db, ownerUserId, id);
   if (!ok) throw new AppError(PI_ERRORS.notFound, 404);
   return {deleted: true};
 }
@@ -445,20 +419,9 @@ export async function deletePiNoteHandler(
   id: string,
 ): Promise<{deleted: true}> {
   if (!id) throw new AppError(PI_ERRORS.invalidInput, 400);
-  const ok = await softDeleteNote(db, ownerUserId, id);
+  const ok = await deleteNote(db, ownerUserId, id);
   if (!ok) throw new AppError(PI_ERRORS.notFound, 404);
   return {deleted: true};
-}
-
-export async function purgePiNoteHandler(
-  db: PiDb,
-  ownerUserId: string,
-  id: string,
-): Promise<{purged: true}> {
-  if (!id) throw new AppError(PI_ERRORS.invalidInput, 400);
-  const ok = await purgeNote(db, ownerUserId, id);
-  if (!ok) throw new AppError(PI_ERRORS.purgeNeedsDelete, 409);
-  return {purged: true};
 }
 
 export async function searchPiNotesHandler(
@@ -556,7 +519,7 @@ export async function deletePiTaskHandler(
   id: string,
 ): Promise<{deleted: true}> {
   if (!id) throw new AppError(PI_ERRORS.invalidInput, 400);
-  const ok = await softDeleteTask(db, ownerUserId, id);
+  const ok = await deleteTask(db, ownerUserId, id);
   if (!ok) throw new AppError(PI_ERRORS.notFound, 404);
   return {deleted: true};
 }
@@ -636,7 +599,7 @@ export async function deletePiRuleHandler(
   id: string,
 ): Promise<{deleted: true}> {
   if (!id) throw new AppError(PI_ERRORS.invalidInput, 400);
-  const ok = await softDeleteRule(db, ownerUserId, id);
+  const ok = await deleteRule(db, ownerUserId, id);
   if (!ok) throw new AppError(PI_ERRORS.notFound, 404);
   return {deleted: true};
 }
@@ -789,99 +752,144 @@ function usageWindow(): string[] {
 // ── AI 提供商（pi_ai_provider，D7）────────────────────────────
 
 /**
- * 写入前置校验：`base_url` 非安全 https → 400；启用态缺 Secret → 500。
+ * 写入前置校验（ADR-0082）：`base_url` 非安全 https → 400；启用态缺/坏 key → 500。
  *
- * 两档的成因不同：URL 是用户填错（请求本身不合法），缺 Secret 是部署侧没配
- * （请求合法、运维问题），故状态码分开。停用路径不调本函数——见
+ * 两档的成因不同：URL 是用户填错（请求本身不合法），缺 key 是配置侧没填
+ * （请求合法、配置问题），故状态码分开。停用路径不调本函数——见
  * `togglePiAiProviderHandler` 的注释。
+ *
+ * `cipherOverride` = 本次请求新加密的密文；未换 key 的更新传 `undefined`，
+ * 由判据按行 id 查库里现存密文。
  */
-function assertProviderUsable(
-  env: unknown,
-  provider: {baseUrl: string; apiKeyRef: string},
+async function assertProviderUsable(
+  db: PiDb,
+  env: ProviderKeyEnv,
+  provider: {id: string; baseUrl: string; cipherOverride?: string | null},
   enabled: boolean,
-): void {
-  const defect = providerDefect(env, provider);
+): Promise<void> {
+  const defect = await providerDefect(db, env, provider);
   if (defect === "base_url_not_https") {
     throw new AppError(PI_ERRORS.providerConfigInvalid, 400);
   }
-  if (defect === "secret_missing" && enabled) {
+  if ((defect === "key_cipher_missing" || defect === "key_cipher_unreadable") && enabled) {
     throw new AppError(PI_ERRORS.providerConfigInvalid, 500);
   }
 }
 
+/** 全站 provider 列表（配置类实体，不按账号隔离）。 */
 export async function listPiAiProvidersHandler(
   db: PiDb,
-  ownerUserId: string,
 ): Promise<{entries: PiAiProvider[]}> {
-  return {entries: await listAiProviders(db, ownerUserId)};
+  return {entries: await listAiProviders(db)};
 }
 
+/** 对话页模型下拉：Workers AI 默认 + 启用的第三方（全站共享，坏行已过滤）。 */
+export async function listPiModelOptionsHandler(
+  db: PiDb,
+  env: Env,
+): Promise<{entries: PiModelOption[]}> {
+  return {entries: await listModelChoices(db, env)};
+}
+
+/** `createdBy` 只作创建者审计写进 `owner_user_id`，不参与读取过滤。 */
 export async function createPiAiProviderHandler(
   db: PiDb,
-  ownerUserId: string,
+  createdBy: string,
   body: unknown,
-  env: unknown,
+  env: ProviderKeyEnv,
 ): Promise<PiAiProvider> {
   const parsed = piAiProviderCreateSchema.safeParse(body);
   if (!parsed.success) throw new AppError(PI_ERRORS.providerConfigInvalid, 400);
   const enabled = parsed.data.enabled ?? true;
-  assertProviderUsable(env, parsed.data, enabled);
-  return createAiProvider(db, ownerUserId, randomShortUUID(), {
-    ...parsed.data, enabled,
+  // 明文只在写请求体里出现：立即加密，cipher 入库、hint 回显，明文不落任何位置。
+  const key = parsed.data.apiKey
+    ? await encryptProviderKey(env, parsed.data.apiKey)
+    : null;
+  const id = randomShortUUID();
+  await assertProviderUsable(db, env, {
+    id,
+    baseUrl: parsed.data.baseUrl,
+    cipherOverride: key?.cipher ?? null,
+  }, enabled);
+  return createAiProvider(db, createdBy, id, {
+    name: parsed.data.name,
+    baseUrl: parsed.data.baseUrl,
+    modelId: parsed.data.modelId,
+    apiType: parsed.data.apiType,
+    apiKeyRef: parsed.data.apiKeyRef ?? "",
+    priority: parsed.data.priority,
+    enabled,
+    cipher: key?.cipher ?? null,
+    apiKeyHint: key?.hint ?? "",
   });
 }
 
 export async function updatePiAiProviderHandler(
   db: PiDb,
-  ownerUserId: string,
   id: string,
   body: unknown,
-  env: unknown,
+  env: ProviderKeyEnv,
 ): Promise<PiAiProvider> {
   if (!id) throw new AppError(PI_ERRORS.invalidInput, 400);
   const parsed = piAiProviderUpdateSchema.safeParse(body);
   if (!parsed.success || Object.keys(parsed.data).length === 0) {
     throw new AppError(PI_ERRORS.providerConfigInvalid, 400);
   }
-  const current = await getAiProvider(db, ownerUserId, id);
+  const current = await getAiProvider(db, id);
   if (!current) throw new AppError(PI_ERRORS.notFound, 404);
-  const next = {
+  // 换 key 才重算密文；未传 apiKey 时 cipherOverride=undefined，判据查库里现存密文。
+  const key = parsed.data.apiKey
+    ? await encryptProviderKey(env, parsed.data.apiKey)
+    : null;
+  const nextEnabled = parsed.data.enabled ?? current.enabled;
+  await assertProviderUsable(db, env, {
+    id,
     baseUrl: parsed.data.baseUrl ?? current.baseUrl,
-    apiKeyRef: parsed.data.apiKeyRef ?? current.apiKeyRef,
-  };
-  assertProviderUsable(env, next, parsed.data.enabled ?? current.enabled);
-  const updated = await updateAiProvider(db, ownerUserId, id, parsed.data);
+    cipherOverride: key === null ? undefined : key.cipher,
+  }, nextEnabled);
+  const updated = await updateAiProvider(db, id, {
+    name: parsed.data.name,
+    baseUrl: parsed.data.baseUrl,
+    modelId: parsed.data.modelId,
+    apiType: parsed.data.apiType,
+    apiKeyRef: parsed.data.apiKeyRef,
+    priority: parsed.data.priority,
+    enabled: parsed.data.enabled,
+    cipher: key?.cipher,
+    apiKeyHint: key?.hint,
+  });
   if (!updated) throw new AppError(PI_ERRORS.notFound, 404);
   return updated;
 }
 
 export async function togglePiAiProviderHandler(
   db: PiDb,
-  ownerUserId: string,
   id: string,
   body: unknown,
-  env: unknown,
+  env: ProviderKeyEnv,
 ): Promise<PiAiProvider> {
   if (!id) throw new AppError(PI_ERRORS.invalidInput, 400);
   const parsed = piAiProviderToggleSchema.safeParse(body);
   if (!parsed.success) throw new AppError(PI_ERRORS.invalidInput, 400);
-  const current = await getAiProvider(db, ownerUserId, id);
+  const current = await getAiProvider(db, id);
   if (!current) throw new AppError(PI_ERRORS.notFound, 404);
-  // 停用不校验任何一项：Secret 被删、URL 被改坏的行也必须停得掉。
-  if (parsed.data.enabled) assertProviderUsable(env, current, true);
-  await toggleAiProvider(db, ownerUserId, id, parsed.data.enabled);
-  const updated = await getAiProvider(db, ownerUserId, id);
+  // 停用不校验任何一项：key 被删、URL 被改坏的行也必须停得掉。
+  // 启用时按行 id 查库里现存密文校验（cipherOverride 不传）。
+  if (parsed.data.enabled) {
+    await assertProviderUsable(db, env, {id, baseUrl: current.baseUrl}, true);
+  }
+  await toggleAiProvider(db, id, parsed.data.enabled);
+  const updated = await getAiProvider(db, id);
   if (!updated) throw new AppError(PI_ERRORS.notFound, 404);
   return updated;
 }
 
 export async function deletePiAiProviderHandler(
   db: PiDb,
-  ownerUserId: string,
   id: string,
 ): Promise<{deleted: true}> {
   if (!id) throw new AppError(PI_ERRORS.invalidInput, 400);
-  const ok = await deleteAiProvider(db, ownerUserId, id);
+  const ok = await deleteAiProvider(db, id);
   if (!ok) throw new AppError(PI_ERRORS.notFound, 404);
   return {deleted: true};
 }
