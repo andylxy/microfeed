@@ -28,6 +28,7 @@ describe("withSecurityHeaders", () => {
     const headers = apply("/admin/items");
     expect(headers.get("content-security-policy")).toBe(
       "default-src 'self'; script-src 'self' 'unsafe-inline'; " +
+        "worker-src 'self' blob:; " +
         "style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; " +
         "connect-src 'self'; object-src 'none'; base-uri 'self'; " +
         "form-action 'self'; frame-ancestors 'self'",

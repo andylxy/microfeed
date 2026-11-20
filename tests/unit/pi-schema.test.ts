@@ -146,11 +146,12 @@ describe("piTaskCreateSchema", () => {
     expect(piTaskCreateSchema.safeParse({title: fill(201)}).success).toBe(false);
   });
 
-  it("priority 是 0–9 的整数：-1 / 10 / 1.5 全部失败", () => {
-    for (const priority of [-1, 10, 1.5]) {
+  it("priority 是四档枚举：数字与未知串全部失败，四档通过", () => {
+    // priority 已从 0–9 整数改为四档枚举（ADR-0084），旧数字/未知串都要拒。
+    for (const priority of [-1, 10, 1.5, 0, 9, "unknown"]) {
       expect(piTaskCreateSchema.safeParse({title: "t", priority}).success).toBe(false);
     }
-    for (const priority of [0, 9]) {
+    for (const priority of ["low", "medium", "high", "urgent"]) {
       expect(piTaskCreateSchema.safeParse({title: "t", priority}).success).toBe(true);
     }
   });
