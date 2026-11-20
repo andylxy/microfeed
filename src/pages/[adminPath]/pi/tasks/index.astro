@@ -4,6 +4,7 @@ import AdminShell from "@/layouts/AdminShell.astro";
 import {ADMIN_MENU_CODES, PERMISSION_CODES} from "@/shared/Constants";
 import {adminLanguageFromRequest} from "@/shared/AdminLanguage";
 import {translate} from "@/shared/i18n";
+import {hasPermission} from "@/server/rbac/guard";
 import {requirePagePermission} from "@/server/rbac/page-guard";
 import {PiTaskTab} from "@/components/admin/pi/PiTaskTab";
 
@@ -18,6 +19,11 @@ const denied = requirePagePermission(Astro.locals, PERMISSION_CODES.CONTENT_PI_T
 if (denied) {
   return denied;
 }
+
+// 任务行的删除按钮只对超管可见：判据是通配 `*`（super_admin 默认唯一持有，
+// editor / readonly 不授予）。DELETE 端点本身仍由 content:pi-tasks:manage 守卫，
+// 这里只决定要不要渲染入口，真正的授权在端点。
+const canDeleteTask = hasPermission(Astro.locals, PERMISSION_CODES.WILDCARD);
 ---
 
 <AdminShell
@@ -27,7 +33,7 @@ if (denied) {
   {onboardingResult}
   pageTitle={translate("pageTitle.piTasks", adminLanguage)}
 >
-  <PiTaskTab client:only="react">
+  <PiTaskTab canDeleteTask={canDeleteTask} client:only="react">
     <AdminPageFallback slot="fallback" kind="list" />
   </PiTaskTab>
 </AdminShell>

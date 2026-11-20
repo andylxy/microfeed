@@ -22,13 +22,22 @@ import type {
   PiTask,
   PiUsageDay,
 } from "./types";
-import type {PiAiApiType, PiFactReviewAction, PiFactStatus, PiRuleKind} from "@/shared/Pi";
+import type {
+  PiAiApiType,
+  PiFactReviewAction,
+  PiFactStatus,
+  PiRuleKind,
+  PiTaskPriority,
+  PiTaskStatus,
+} from "@/shared/Pi";
 import {
   PI_DO_NAME_PREFIX,
   PI_FACT_CONTENT_MAX,
   PI_MEMORY_MAX_FACTS,
   PI_NOTE_CONTENT_MAX,
   PI_RULE_RUN_KEEP,
+  PI_TASK_PRIORITY_VALUE,
+  piTaskPriorityFromDb,
 } from "@/shared/Pi";
 import {PI_FACT_FTS_TABLE, PI_NOTE_FTS_TABLE, toFtsPhrase} from "@/shared/ItemSearchSql";
 
@@ -639,12 +648,13 @@ export async function searchNotes(
 // ── 任务（pi_task）───────────────────────────────────────────
 
 function rowToTask(row: Record<string, unknown>): PiTask {
+  const status = asText(row.status);
   return {
     id: asText(row.id),
     title: asText(row.title),
     description: asText(row.description),
-    status: asText(row.status) === "done" ? "done" : "open",
-    priority: Number(row.priority ?? 0),
+    status: status === "done" || status === "in_progress" ? status : "todo",
+    priority: piTaskPriorityFromDb(Number(row.priority ?? 0)),
     dueAt: nullableText(row.due_at),
     projectKey: asText(row.project_key),
     completedAt: nullableText(row.completed_at),
@@ -661,10 +671,15 @@ export async function listTasks(
   options: {status?: string; limit?: number; cursor?: {updatedAt: string; id: string}} = {},
 ): Promise<PiTask[]> {
   const limit = options.limit ?? 50;
-  const byStatus = options.status === "open" || options.status === "done";
+  // open 是查询过滤值（迁移前等同于 status='open'），表示所有未完成，不作为写入状态。
+  const isOpen = options.status === "open";
+  const byStatus = options.status === "todo" ||
+    options.status === "in_progress" || options.status === "done";
   const clauses = ["owner_user_id = ?"];
   const binds: unknown[] = [ownerUserId];
-  if (byStatus) {
+  if (isOpen) {
+    clauses.push("status IN ('todo', 'in_progress')");
+  } else if (byStatus) {
     clauses.push("status = ?");
     binds.push(options.status);
   }
@@ -693,15 +708,15 @@ export async function createTask(
   db: PiDb,
   ownerUserId: string,
   id: string,
-  input: {title: string; description?: string; priority?: number; dueAt?: string; projectKey?: string},
+  input: {title: string; description?: string; priority?: PiTaskPriority; dueAt?: string; projectKey?: string},
 ): Promise<PiTask> {
   const now = nowIso();
   const task: PiTask = {
     id,
     title: input.title,
     description: input.description ?? "",
-    status: "open",
-    priority: input.priority ?? 0,
+    status: "todo",
+    priority: input.priority ?? "low",
     dueAt: input.dueAt ?? null,
     projectKey: input.projectKey ?? "",
     completedAt: null,
@@ -709,9 +724,9 @@ export async function createTask(
     updatedAt: now,
   };
   await db.prepare(
-    "INSERT INTO pi_task (id, owner_user_id, title, description, status, priority, due_at, project_key, created_at, updated_at) VALUES (?, ?, ?, ?, 'open', ?, ?, ?, ?, ?)",
+    "INSERT INTO pi_task (id, owner_user_id, title, description, status, priority, due_at, project_key, created_at, updated_at) VALUES (?, ?, ?, ?, 'todo', ?, ?, ?, ?, ?)",
   ).bind(
-    id, ownerUserId, task.title, task.description, task.priority,
+    id, ownerUserId, task.title, task.description, PI_TASK_PRIORITY_VALUE[task.priority],
     task.dueAt, task.projectKey, now, now,
   ).run();
   return task;
@@ -721,20 +736,33 @@ export async function updateTask(
   db: PiDb,
   ownerUserId: string,
   id: string,
-  patch: {title?: string; description?: string; priority?: number; dueAt?: string | null; projectKey?: string},
+  patch: {
+    description?: string;
+    dueAt?: string | null;
+    priority?: PiTaskPriority;
+    projectKey?: string;
+    status?: PiTaskStatus;
+    title?: string;
+  },
 ): Promise<PiTask | null> {
   const current = await getTask(db, ownerUserId, id);
   if (!current) return null;
+  const now = nowIso();
   const title = patch.title === undefined ? current.title : patch.title;
   const description = patch.description === undefined ? current.description : patch.description;
+  const status = patch.status === undefined ? current.status : patch.status;
   const priority = patch.priority === undefined ? current.priority : patch.priority;
   const dueAt = patch.dueAt === undefined ? current.dueAt : patch.dueAt;
   const projectKey = patch.projectKey === undefined ? current.projectKey : patch.projectKey;
-  const now = nowIso();
+  // 状态切到 done 时记完成时间；切离 done 清空，避免已完成标记残留在待办行上。
+  const completedAt = status === "done" ? (current.completedAt ?? now) : null;
   await db.prepare(
-    "UPDATE pi_task SET title = ?, description = ?, priority = ?, due_at = ?, project_key = ?, updated_at = ? WHERE owner_user_id = ? AND id = ?",
-  ).bind(title, description, priority, dueAt, projectKey, now, ownerUserId, id).run();
-  return {...current, title, description, priority, dueAt, projectKey, updatedAt: now};
+    "UPDATE pi_task SET title = ?, description = ?, status = ?, completed_at = ?, priority = ?, due_at = ?, project_key = ?, updated_at = ? WHERE owner_user_id = ? AND id = ?",
+  ).bind(
+    title, description, status, completedAt, PI_TASK_PRIORITY_VALUE[priority],
+    dueAt, projectKey, now, ownerUserId, id,
+  ).run();
+  return {...current, title, description, status, completedAt, priority, dueAt, projectKey, updatedAt: now};
 }
 
 /**

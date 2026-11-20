@@ -139,14 +139,18 @@ export interface PiNote {
 }
 
 // ── 任务（pi_task）────────────────────────────────────────────
-export type PiTaskStatus = "open" | "done";
+/** 任务状态（ADR-0084）：todo / in_progress / done 三态，DB 直接存文本。 */
+export type PiTaskStatus = "todo" | "in_progress" | "done";
+
+/** 任务优先级四档（ADR-0084）：DB 存 0/3/6/9，API 层收发枚举。 */
+export type PiTaskPriority = "low" | "medium" | "high" | "urgent";
 
 export interface PiTask {
   id: string;
   title: string;
   description: string;
   status: PiTaskStatus;
-  priority: number;
+  priority: PiTaskPriority;
   dueAt: string | null;
   projectKey: string;
   completedAt: string | null;
@@ -287,12 +291,29 @@ export const piNoteUpdateSchema = z.object({
 });
 
 // ── 任务 schema ───────────────────────────────────────────────
-export const PI_TASK_STATUSES = ["open", "done"] as const;
+export const PI_TASK_STATUSES = ["todo", "in_progress", "done"] as const;
+export const PI_TASK_PRIORITIES = ["low", "medium", "high", "urgent"] as const;
+
+/** 四档优先级对应的 DB 数值；保留 `ORDER BY priority DESC` 的排序语义。 */
+export const PI_TASK_PRIORITY_VALUE: Record<PiTaskPriority, number> = {
+  low: 0,
+  medium: 3,
+  high: 6,
+  urgent: 9,
+};
+
+/** DB 数字转四档：1-3 归 medium、4-6 归 high、7 及以上归 urgent。 */
+export function piTaskPriorityFromDb(value: number): PiTaskPriority {
+  if (value >= 7) return "urgent";
+  if (value >= 4) return "high";
+  if (value >= 1) return "medium";
+  return "low";
+}
 
 export const piTaskCreateSchema = z.object({
   title: z.string().trim().min(1).max(200),
   description: z.string().max(5000).optional(),
-  priority: z.number().int().min(0).max(9).optional(),
+  priority: z.enum(PI_TASK_PRIORITIES).optional(),
   dueAt: z.string().trim().max(40).optional(),
   projectKey: z.string().trim().max(64).optional(),
 });
@@ -300,7 +321,8 @@ export const piTaskCreateSchema = z.object({
 export const piTaskUpdateSchema = z.object({
   title: z.string().trim().min(1).max(200).optional(),
   description: z.string().max(5000).optional(),
-  priority: z.number().int().min(0).max(9).optional(),
+  status: z.enum(PI_TASK_STATUSES).optional(),
+  priority: z.enum(PI_TASK_PRIORITIES).optional(),
   dueAt: z.string().trim().max(40).nullable().optional(),
   projectKey: z.string().trim().max(64).optional(),
 });

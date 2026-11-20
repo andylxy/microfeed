@@ -165,8 +165,8 @@ describe("pi notes over the real D1", () => {
 
 describe("pi tasks over the real D1", () => {
   it("建 → 完成 → 重复完成不覆盖 completed_at", async () => {
-    const task = await createPiTaskHandler(db, OWNER, {title: "整理药方", priority: 3});
-    expect(task.status).toBe("open");
+    const task = await createPiTaskHandler(db, OWNER, {title: "整理药方", priority: "medium"});
+    expect(task.status).toBe("todo");
 
     const done = await completePiTaskHandler(db, OWNER, task.id);
     expect(done.status).toBe("done");

@@ -21,13 +21,18 @@
 
 import {defineExtension, defineTool, section} from "@earendil-works/pi-durable";
 import type {Registry} from "@earendil-works/pi-durable";
-import {bool, int, obj, opt, str} from "@earendil-works/pi-schema";
+import {bool, int, obj, oneOf, opt, str} from "@earendil-works/pi-schema";
 import {randomShortUUID} from "@/shared/StringUtils";
 import {toFtsPhrase} from "@/shared/ItemSearchSql";
 import {
   PI_RULE_KINDS,
+  PI_TASK_PRIORITIES,
+  PI_TASK_PRIORITY_VALUE,
+  PI_TASK_STATUSES,
   type PiRuleKind,
   type PiRuleProposal,
+  type PiTaskPriority,
+  piTaskPriorityFromDb,
 } from "@/shared/Pi";
 import type {PiDb, PiDbPreparedStatement} from "./types";
 import {nowIso, prepareUsage} from "./store";
@@ -370,20 +375,32 @@ function businessReadTools(context: PiToolContext) {
 
   const taskList = defineTool({
     name: "taskList",
-    description: "列出自己的任务（默认只列进行中，按到期时间升序）。",
+    description: "列出自己的任务（默认只列未完成，按到期时间升序）。",
     parameters: obj({
-      status: opt(str({description: "open 或 done，默认 open", minLength: 2, maxLength: 4})),
+      status: opt(oneOf([...PI_TASK_STATUSES, "open"] as const, {
+        description: "todo / in_progress / done；open 表示所有未完成，默认 open",
+      })),
     }),
     replay: "safe",
     execute: async (args) => {
-      const status = args.status === "done" ? "done" : "open";
-      // d1scan:ignore 走 pi_task_owner (owner_user_id, status, due_at)，左前缀 + 有序输出。
+      const status = args.status ?? "open";
+      // d1scan:ignore 走 pi_task_owner (owner_user_id, status, due_at)，等值前缀 + 有序输出。
+      // open = 所有未完成（todo+in_progress）；否则按单状态精确过滤。两分支列与排序一致，只 WHERE 与绑定不同。
+      const bind = status === "open"
+        ? [ownerUserId, LIST_LIMIT]
+        : [ownerUserId, status, LIST_LIMIT];
       const rows = await all(db,
         "SELECT id, title, status, priority, due_at, project_key FROM pi_task " +
-          "WHERE owner_user_id = ? AND status = ? " +
+          (status === "open"
+            ? "WHERE owner_user_id = ? AND status IN ('todo', 'in_progress') "
+            : "WHERE owner_user_id = ? AND status = ? ") +
           "ORDER BY due_at, priority DESC LIMIT ?",
-        [ownerUserId, status, LIST_LIMIT]);
-      return {output: text(JSON.stringify(rows)), details: {count: rows.length}};
+        bind);
+      const entries = rows.map((row) => ({
+        ...row,
+        priority: piTaskPriorityFromDb(Number(row.priority ?? 0)),
+      }));
+      return {output: text(JSON.stringify(entries)), details: {count: entries.length}};
     },
   });
 
@@ -553,17 +570,20 @@ function writeTools(context: PiToolContext) {
       title: str({description: "任务标题", minLength: 1, maxLength: 200}),
       description: opt(str({description: "补充说明", maxLength: 5000})),
       dueAt: opt(str({description: "截止时间，形如 2026-12-01 09:00:00（UTC）", maxLength: 40})),
-      priority: opt(int({description: "优先级 0-9，越大越先", minimum: 0, maximum: 9})),
+      priority: opt(oneOf(PI_TASK_PRIORITIES, {
+        description: "优先级：low / medium / high / urgent，默认 low",
+      })),
       projectKey: opt(str({description: "所属项目键", maxLength: 64})),
     }),
     execute: async (args) => {
       const id = randomShortUUID();
       const now = nowIso();
+      const priority: PiTaskPriority = args.priority ?? "low";
       const row = {
         title: args.title,
         description: args.description ?? "",
-        status: "open",
-        priority: args.priority ?? 0,
+        status: "todo",
+        priority: PI_TASK_PRIORITY_VALUE[priority],
         due_at: args.dueAt ?? null,
         project_key: args.projectKey ?? "",
         completed_at: null,
@@ -572,7 +592,7 @@ function writeTools(context: PiToolContext) {
       await db.batch([
         db.prepare(
           "INSERT INTO pi_task (id, owner_user_id, title, description, status, priority, due_at, project_key, created_at, updated_at) " +
-            "VALUES (?, ?, ?, ?, 'open', ?, ?, ?, ?, ?)",
+            "VALUES (?, ?, ?, ?, 'todo', ?, ?, ?, ?, ?)",
         ).bind(
           id, ownerUserId, row.title, row.description, row.priority,
           row.due_at, row.project_key, now, now,

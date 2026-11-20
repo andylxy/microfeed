@@ -31,12 +31,18 @@ import {
   getTask,
   listFacts,
   listNotes,
+  listTasks,
   loadPiSessions,
   resolveFactReview,
   supersedeFact,
   updatePiSession,
   updateTask,
 } from "@/server/pi/store";
+import {
+  PI_TASK_PRIORITY_VALUE,
+  type PiTaskPriority,
+  piTaskPriorityFromDb,
+} from "@/shared/Pi";
 import {emptyPiDatabase, type PiSqliteDb} from "./support/pi-sqlite-db";
 
 const OWNER = "u1";
@@ -321,14 +327,14 @@ describe("10 张业务表的读写", () => {
       factId: fact.id, otherId: fact.id, relationship: "refines",
     });
     const note = await createNote(db, OWNER, nextId("n"), {title: "笔记", content: "正文", projectKey: "pjt"});
-    const task = await createTask(db, OWNER, nextId("t"), {title: "任务", priority: 3});
+    const task = await createTask(db, OWNER, nextId("t"), {title: "任务", priority: "medium"});
     const rule = await createRule(db, OWNER, nextId("r"), {name: "规则", scheduleSpec: "daily:09:00"});
 
     expect((await getPiSession(db, OWNER, session.id))?.title).toBe("会话");
     expect((await getFact(db, OWNER, fact.id))?.category).toBe("cat");
     expect(review.relationship).toBe("refines");
     expect((await getNote(db, OWNER, note.id))?.projectKey).toBe("pjt");
-    expect((await getTask(db, OWNER, task.id))?.priority).toBe(3);
+    expect((await getTask(db, OWNER, task.id))?.priority).toBe("medium");
     expect(rule.enabled).toBe(true);
   });
 
@@ -341,14 +347,67 @@ describe("10 张业务表的读写", () => {
     expect(updated?.modelId).toBe("m1");
   });
 
-  it("updateTask 不改 status（完成走 completeTask）；物理删后读不到", async () => {
+  it("updateTask 空补丁保持原状态；物理删后读不到", async () => {
     const db = emptyPiDatabase();
     const task = await createTask(db, OWNER, nextId("t"), {title: "任务"});
 
     const done = await updateTask(db, OWNER, task.id, {});
-    expect(done?.status).toBe("open");
+    expect(done?.status).toBe("todo");
 
     expect(await deleteTask(db, OWNER, task.id)).toBe(true);
     expect(await getTask(db, OWNER, task.id)).toBeNull();
+  });
+});
+
+describe("任务三态与四档优先级（ADR-0084）", () => {
+  it("DB 数字按四档边界映射回枚举", () => {
+    expect(piTaskPriorityFromDb(0)).toBe("low");
+    expect(piTaskPriorityFromDb(1)).toBe("medium");
+    expect(piTaskPriorityFromDb(3)).toBe("medium");
+    expect(piTaskPriorityFromDb(4)).toBe("high");
+    expect(piTaskPriorityFromDb(6)).toBe("high");
+    expect(piTaskPriorityFromDb(7)).toBe("urgent");
+    expect(piTaskPriorityFromDb(9)).toBe("urgent");
+  });
+
+  it("四档枚举写入 DB 的 0/3/6/9", async () => {
+    const db = emptyPiDatabase();
+    for (const [priority, value] of Object.entries(PI_TASK_PRIORITY_VALUE)) {
+      const task = await createTask(db, OWNER, nextId("t"), {
+        title: priority,
+        priority: priority as PiTaskPriority,
+      });
+      const row = await db.prepare("SELECT priority FROM pi_task WHERE id = ?").bind(task.id).first();
+      expect(Number(row?.priority)).toBe(value);
+    }
+  });
+
+  it("切到 done 记完成时间，切回 in_progress 清空", async () => {
+    const db = emptyPiDatabase();
+    const task = await createTask(db, OWNER, nextId("t"), {title: "任务"});
+    expect(task.status).toBe("todo");
+
+    const done = await updateTask(db, OWNER, task.id, {status: "done"});
+    expect(done?.status).toBe("done");
+    expect(done?.completedAt).not.toBeNull();
+
+    const reopened = await updateTask(db, OWNER, task.id, {status: "in_progress"});
+    expect(reopened?.status).toBe("in_progress");
+    expect(reopened?.completedAt).toBeNull();
+  });
+
+  it("open 过滤只列未完成，done 与三态各自过滤", async () => {
+    const db = emptyPiDatabase();
+    const todo = await createTask(db, OWNER, nextId("t"), {title: "待办"});
+    const active = await createTask(db, OWNER, nextId("t"), {title: "进行中"});
+    await updateTask(db, OWNER, active.id, {status: "in_progress"});
+    const done = await createTask(db, OWNER, nextId("t"), {title: "完成"});
+    await updateTask(db, OWNER, done.id, {status: "done"});
+
+    const openIds = (await listTasks(db, OWNER, {status: "open"})).map((task) => task.id).sort();
+    expect(openIds).toEqual([todo.id, active.id].sort());
+    expect((await listTasks(db, OWNER, {status: "done"})).map((task) => task.id)).toEqual([done.id]);
+    expect((await listTasks(db, OWNER, {status: "todo"})).map((task) => task.id)).toEqual([todo.id]);
+    expect((await listTasks(db, OWNER, {status: "in_progress"})).map((task) => task.id)).toEqual([active.id]);
   });
 });
