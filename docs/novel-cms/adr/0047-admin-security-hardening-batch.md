@@ -25,7 +25,7 @@
 ### D2｜F2：中间件出口统一附加安全响应头
 
 - middleware 改包裹式：现主体收进内部函数，导出层对任意出口响应（含 308/404/426/429 早退）应用安全头。
-- 取值（唯一定义处，SPEC D3）：全部响应 `X-Content-Type-Options: nosniff`（已存在跳过）、`Referrer-Policy: strict-origin-when-cross-origin`、`X-Frame-Options: SAMEORIGIN`（主题预览为同源 iframe 用法，故取 SAMEORIGIN 而非 DENY）、`Strict-Transport-Security: max-age=31536000`（仅 https）；admin 路径追加 CSP `default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'`。`'unsafe-inline'` 依据：语言脚本与后台壳为内联 `<script>`。
+- 取值（唯一定义处，SPEC D3）：全部响应 `X-Content-Type-Options: nosniff`（已存在跳过）、`Referrer-Policy: strict-origin-when-cross-origin`、`X-Frame-Options: SAMEORIGIN`（主题预览为同源 iframe 用法，故取 SAMEORIGIN 而非 DENY）、`Strict-Transport-Security: max-age=31536000`（仅 https）；admin 路径追加 CSP `default-src 'self'; script-src 'self' 'unsafe-inline'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'`。`'unsafe-inline'` 依据：语言脚本与后台壳为内联 `<script>`。`worker-src 'self' blob:`（2026-11-20 补）依据：Vite 7 HMR 在 dev server 重启时用 blob: SharedWorker 轮询后 reload，未声明会回落 `script-src` 被拦导致标签页卡住；只放行同源与 blob worker，不新增网络 origin。
 - 已自带 CSP 的响应（主题预览）跳过 CSP 追加、仅补其余头。`public/` 静态资产经 ASSETS 直出不经过 middleware，不在覆盖范围。
 
 ### D3｜F4：`mf_` API key 改哈希存储，删除明文列

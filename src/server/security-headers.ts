@@ -23,6 +23,8 @@ import {isAdminPathname} from "@/shared/AdminPath";
 const ADMIN_CSP = [
   "default-src 'self'",
   "script-src 'self' 'unsafe-inline'",
+  // Vite 7 HMR 在 dev server 重启时用 blob: SharedWorker 轮询后 reload；不显式声明会回落 script-src 被拦。
+  "worker-src 'self' blob:",
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: https:",
   "connect-src 'self'",
