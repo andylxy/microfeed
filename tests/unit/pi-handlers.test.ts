@@ -17,6 +17,7 @@ import {
   createPiAiProviderHandler,
   createPiNoteHandler,
   createPiRuleHandler,
+  createPiTaskHandler,
   deletePiSessionHandler,
   getPiSessionHandler,
   getPiUsageHandler,
@@ -25,6 +26,7 @@ import {
   submitPiFactReviewHandler,
   togglePiAiProviderHandler,
   updatePiSessionHandler,
+  updatePiTaskHandler,
 } from "@/server/pi/handlers";
 import {expectPiError} from "./support/pi-errors";
 import {emptyPiDatabase, type PiSqliteDb} from "./support/pi-sqlite-db";
@@ -95,6 +97,48 @@ describe("invalidInput（400）", () => {
       () => listPiActionLogsHandler(db, OWNER, {source: "robot"}),
       PI_ERRORS.invalidInput, 400,
     );
+  });
+});
+
+describe("task 已完成不可退回（400）", () => {
+  /** 建任务并标 done，返回任务 id。 */
+  async function seedDoneTask(db: PiSqliteDb): Promise<string> {
+    const task = await createPiTaskHandler(db, OWNER, {title: "任务"});
+    await updatePiTaskHandler(db, OWNER, task.id, {status: "done"});
+    return task.id;
+  }
+
+  it("已完成任务退回 todo → 400", async () => {
+    const db = emptyPiDatabase();
+    const id = await seedDoneTask(db);
+    await expectPiError(
+      () => updatePiTaskHandler(db, OWNER, id, {status: "todo"}),
+      PI_ERRORS.invalidInput, 400,
+    );
+  });
+
+  it("已完成任务退回 in_progress → 400", async () => {
+    const db = emptyPiDatabase();
+    const id = await seedDoneTask(db);
+    await expectPiError(
+      () => updatePiTaskHandler(db, OWNER, id, {status: "in_progress"}),
+      PI_ERRORS.invalidInput, 400,
+    );
+  });
+
+  it("冗余写 status:\"done\"（目标 == 当前）仍放行", async () => {
+    const db = emptyPiDatabase();
+    const id = await seedDoneTask(db);
+    const updated = await updatePiTaskHandler(db, OWNER, id, {status: "done"});
+    expect(updated.status).toBe("done");
+  });
+
+  it("已完成任务改非状态字段（title）仍放行", async () => {
+    const db = emptyPiDatabase();
+    const id = await seedDoneTask(db);
+    const updated = await updatePiTaskHandler(db, OWNER, id, {title: "改名"});
+    expect(updated.status).toBe("done");
+    expect(updated.title).toBe("改名");
   });
 });
 

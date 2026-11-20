@@ -492,6 +492,15 @@ export async function updatePiTaskHandler(
   if (!parsed.success || Object.keys(parsed.data).length === 0) {
     throw new AppError(PI_ERRORS.invalidInput, 400);
   }
+  // 已完成任务不可退回：与前端约束（PiTaskTab 行尾完成按钮 + 编辑器强制 done）同一条产品规则，
+  // 在唯一写入口拦下，避免 curl 直发 {"status":"todo"} 绕过 UI 撤掉已完成标记。
+  // 冗余写 status:"done"（目标 == 当前）与改非状态字段仍放行。
+  if (parsed.data.status !== undefined && parsed.data.status !== "done") {
+    const current = await getTask(db, ownerUserId, id);
+    if (current?.status === "done") {
+      throw new AppError(PI_ERRORS.invalidInput, 400);
+    }
+  }
   const updated = await updateTask(db, ownerUserId, id, parsed.data);
   if (!updated) throw new AppError(PI_ERRORS.notFound, 404);
   return updated;
