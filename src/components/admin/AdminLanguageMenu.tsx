@@ -1,6 +1,6 @@
 import {useEffect, useState} from "react";
 import {LanguagesIcon} from "lucide-react";
-import {useTranslation} from "@/client/i18n";
+import {detectBrowserLanguage, useTranslation} from "@/client/i18n";
 
 import {Button} from "@/components/ui/button";
 import {
@@ -19,7 +19,6 @@ import {
 } from "@/shared/AdminLanguage";
 import {
   ADMIN_LANGUAGE_CHANGE_EVENT,
-  currentAdminLanguage,
   setAdminLanguage,
 } from "@/client/admin-language";
 
@@ -28,7 +27,10 @@ export default function AdminLanguageMenu() {
   const [language, setLanguageState] = useState<AdminLanguage>("en");
 
   useEffect(() => {
-    const update = () => setLanguageState(currentAdminLanguage());
+    // 与 i18n 初始化同一套判定：localStorage → cookie → 服务端渲染的 lang → 浏览器语言。
+    // 原先只读 localStorage，未设偏好时默认 en，页面却是服务端渲染的中文，
+    // 菜单勾在 English 上，用户再点一下就把真偏好写成 en，整页变英文。
+    const update = () => setLanguageState(detectBrowserLanguage());
     update();
     window.addEventListener(ADMIN_LANGUAGE_CHANGE_EVENT, update);
     window.addEventListener("storage", update);

@@ -15,8 +15,9 @@
 
 ## 本机环境
 - `yarn` = `./node_modules/.bin/yarn`，前置 `export PATH="/c/Users/zhs/.workbuddy/binaries/PortableGit/versions/1.2.0/usr/bin:$PATH"`；`CODEBUDDY_SAFE_DELETE_ENABLED=0`，否则 >50 文件批量删闸会杀 typecheck/dev。
-- node 走 `C:/Users/zhs/.workbuddy/binaries/node/versions/22.22.2-6/node.exe`；`node:sqlite`（`DatabaseSync`）可直接开 D1 sqlite，`--import tsx` 能 import `src/**/*.ts` 并解析 `@/` 别名。
+- node 走 `C:/Users/zhs/.workbuddy/binaries/node/versions/22.22.2-6/node.exe`；`node:sqlite`（`DatabaseSync`）可直接开 D1 sqlite，`--import tsx` 能 import `src/**/*.ts` 并解析 `@/` 别名。`dev-local.bat` 的 `NODE_DIRS` 必须写 `22.22.2-6`（曾写 `-3`，目录不存在会静默回落到系统 node 24）；该文件是 GBK，改它只能用编码感知的字节替换，Edit 工具会写坏中文。
 - vitest 须 `cd /D/git/AiCode/microfeed`（大写盘符）+ `unset NODE_OPTIONS *_PROXY`；unit 默认 config、worker 用 `--config vitest.worker.config.ts`。单元环境建不了 better-auth，这类断言放 `tests/worker/`。
+- `yarn typecheck`（astro check）与 dev 并发会让 Vite 重新预构建依赖，浏览器缓存的旧哈希 chunk（`useButton-*.js?v=…`、`DialogHandle-*.js`、`CompositeItem-*.js`）404，astro-island hydration 连带失败。处置：停 dev → `rm -rf node_modules/.vite/deps node_modules/.vite/deps_astro node_modules/.vite/deps_ssr`（带 `CODEBUDDY_SAFE_DELETE_ENABLED=0`）→ 重启 dev。缓存文件名哈希变了就是明证。
 - 断言 AppError 用 `rejects.toMatchObject({status, i18nKey})`；`toSatisfy` 非内置。**TS 6.0 跨文件 `in` 收窄**：跨 import 的 union 上收窄成 `{x: unknown}`，须写类型谓词。
 
 ## RBAC 与权限快照
@@ -63,6 +64,7 @@
 - 双栏列表页：`AdminTreeNavLayout`（零业务）+ `AdminGroupTree`（受控，分组与计数由调用方算）。`subgroups?` 递归；多层键加前缀；`emptyTreeText` 走递归 `hasVisibleLeaves`。卷章页三层树（ADR-0063）：`source_book_id → book_info.id → case_division`。
 - 间距：卡片 `rounded-[14px] border bg-card p-5 text-card-foreground shadow-xs`；标题 `<h2 class="text-lg font-semibold">`；字段网格 `grid grid-cols-1 gap-4 md:grid-cols-2`；分组间 `mt-5`。5 个后台 App 的 `formToPayload()` 统一 `Record<string, unknown>`。
 - `menu-open-state.ts` 是展开态唯一 store；`transition:persist` 岛屿不更新 props；设置页 replaceState 不触发 hashchange。单测 D1 假实现「每文件自带一份」是全仓约定。
+- 写操作收尾：404 / 409 = 目标被别处删改，两个 Pi 列表页统一走 `piStaleWrite.ts` 的 `useStaleWriteSettler(load, exitSearch)`（弹文案 → 收面板 → 退搜索 → 重拉，返回 true 则由调用方 return；记忆页 5 处 + 笔记页 2 处）。`message` 传 `t()` 结果而非键名，`check-i18n.ts` 只按 `t("字面量")` 扫引用。`DELETE` 的 404 例外（幂等收尾不弹错）。写成功后也要 `exitSearch()`：列表与详情取 `hits ?? notes`，只 `load()` 会让界面停在写前快照（笔记页 3 个写操作已补）。
 
 ## 测试坑
 - **worker 测试库会应用全部 migrations 种子**（10 书 / 445 章 / 8,066 正文 / 172 味药 / 17 名词 / 804 方），断言必须分两套：真实种子口径（锁 golden 数字）+ 自造数据（书号用 9900001 段、名称带「测」，只断言自己那几行）。用 `INSERT`（非 `OR REPLACE`）暴露撞号。

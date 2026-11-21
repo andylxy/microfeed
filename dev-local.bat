@@ -27,7 +27,7 @@ REM ===== config (edit as needed) =====
 set "PROJECT_DIR=D:\git\AiCode\microfeed"
 set "GIT_USR=C:\Users\zhs\.workbuddy\binaries\PortableGit\versions\1.2.0\usr\bin"
 set "GIT_BIN=C:\Users\zhs\.workbuddy\binaries\PortableGit\versions\1.2.0\bin"
-set "NODE_DIRS=C:\Users\zhs\.workbuddy\binaries\node\versions\22.22.2-3;D:\toolkit\node"
+set "NODE_DIRS=C:\Users\zhs\.workbuddy\binaries\node\versions\22.22.2-6;D:\toolkit\node"
 set "INSTANCE=ctwh-881019-xyz"
 set "PORT=4321"
 set "SITE_URL=https://feed.881019.xyz"

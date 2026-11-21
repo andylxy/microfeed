@@ -34,6 +34,8 @@ import {ADMIN_URLS} from "@/shared/StringUtils";
 import {PI_TASK_PRIORITIES, PI_TASK_STATUSES, type PiTask, type PiTaskPriority, type PiTaskStatus} from "@/shared/Pi";
 import {cn} from "@/lib/utils";
 
+import {PiDeleteDialog} from "./PiDeleteDialog";
+
 interface TasksResponse {
   entries: PiTask[];
 }
@@ -688,23 +690,15 @@ function TaskEditor({
       </div>
     </AdminDialog>
 
-    <AlertDialog open={confirmDelete && !readOnly} onOpenChange={setConfirmDelete}>
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>{t("pi.tasks.deleteTitle")}</AlertDialogTitle>
-          <AlertDialogDescription>
-            {t("pi.tasks.deleteMessage", {title: task?.title ?? ""})}
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel disabled={removing}>{t("common.cancel")}</AlertDialogCancel>
-          <AlertDialogAction type="button" variant="destructive" disabled={removing} onClick={() => void remove()}>
-            {removing && <LoaderCircleIcon aria-hidden="true" className="animate-spin" />}
-            {t("pi.tasks.remove")}
-          </AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
+    <PiDeleteDialog
+      open={confirmDelete && !readOnly}
+      onOpenChange={setConfirmDelete}
+      title={t("pi.tasks.deleteTitle")}
+      description={t("pi.tasks.deleteMessage", {title: task?.title ?? ""})}
+      actionLabel={t("pi.tasks.remove")}
+      busy={removing}
+      onConfirm={() => void remove()}
+    />
     </>
   );
 }

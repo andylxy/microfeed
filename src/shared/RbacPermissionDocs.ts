@@ -604,7 +604,7 @@ export const RBAC_PERMISSION_DOCS: Readonly<Record<string, RbacPermissionDoc>> =
     caveats: ["只授 super_admin（走通配 *）。", "与 content:pi-memory:manage 分开授权。"],
   },
   "content:pi-memory:manage": {
-    summary: "在 Pi 记忆子页执行写操作：新建 / 编辑 / 删除事实、复核纠正。没有这个码时读可用、写被拒（403）。",
+    summary: "在 Pi 记忆子页执行写操作：新建 / 编辑 / 删除记忆、复核纠正。没有这个码时读可用、写被拒（403）。",
     gates: ["写类 ajax（facts CRUD / correct / reviews 处理）"],
     caveats: ["只授 super_admin（走通配 *）。", "写留 pi_action_log 可回滚。"],
   },
