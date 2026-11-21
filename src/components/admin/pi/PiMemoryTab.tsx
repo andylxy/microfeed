@@ -5,9 +5,10 @@
  * 纠错走 `ajax/pi/facts/[id]/correct`（新行 active + 旧行 historical 同 batch）；
  * 删除是物理删除（ADR-0080），连同指向该事实的评审行一起删。
  *
- * 交互形制逐条照 talorys `apps/web/src/pages/MemoryPage.tsx`：
- * - §89 居中栏 `max-w-3xl px-4 py-8 md:px-8`；纵向节奏按各区块自己的 margin
- *   （§126 页头 pb-6 / §104 分段 mb-4 / §125 搜索 mb-6 / §242 评审 mb-8 / §157 分组 space-y-8），
+ * 交互形制逐条照 talorys `apps/web/src/pages/MemoryPage.tsx`（宽度为例外，见下）：
+ * - 根容器原照 §89 居中窄栏 `mx-auto max-w-3xl`，**已按用户要求改为 `w-full` 铺满
+ *   详情页**（填满 AdminShell `max-w-[90rem]`，仅留 padding）；纵向节奏仍按各区块自己的
+ *   margin（§126 页头 pb-6 / §104 分段 mb-4 / §125 搜索 mb-6 / §242 评审 mb-8 / §157 分组 space-y-8），
  *   父级不加 gap；
  * - §90-103 页头 description = 副标题 + 「已加载 N 条」，标题 `text-2xl`；
  * - §51-54 搜索 250ms 防抖、无提交按钮；
@@ -983,10 +984,12 @@ export function PiMemoryTab() {
     cn("text-right text-xs", overLimit(value) ? "text-destructive" : "text-muted-foreground");
 
   return (
-    // talorys §89：居中栏 `max-w-3xl px-4 py-8 md:px-8`，纵向节奏由各区块自己的
-    // margin 控制（§126 pb-6 / §104 mb-4 / §125 mb-6 / §242 mb-8 / §157 space-y-8），
+    // 布局偏离记录：原复刻 talorys §89 居中窄栏 `mx-auto max-w-3xl`，用户要求改为
+    // 铺满整个详情页宽度 → 去掉 `max-w-3xl mx-auto`，填满 AdminShell 宽容器
+    // （`max-w-[90rem]`），仅保留 padding。纵向节奏不变：各区块自己的 margin 控制
+    // （§126 pb-6 / §104 mb-4 / §125 mb-6 / §242 mb-8 / §157 space-y-8），
     // 不用父级 gap —— 否则 5 个区块统一 20px，与源码的 24 / 24 / 32 分层不一样。
-    <div className="mx-auto w-full max-w-3xl px-4 py-8 md:px-8">
+    <div className="w-full px-4 py-8 md:px-8">
       <PageHeader
         className="gap-4 pb-6"
         titleClassName="text-2xl"
