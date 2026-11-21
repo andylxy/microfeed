@@ -362,7 +362,8 @@ export function PiTaskTab({canDeleteTask = false}: {canDeleteTask?: boolean}) {
   };
 
   return (
-    <div className="mx-auto flex w-full max-w-3xl flex-col gap-5 px-4 py-8 md:px-8">
+    <div className="flex w-full flex-col gap-5 px-4 py-8 md:px-8">
+      {/* 布局偏离记录：原复刻 talorys §89 居中窄栏 mx-auto max-w-3xl，已按用户要求改 w-full 铺满详情页（同 memory 页）。 */}
       <PageHeader title={t("pi.tasks.title")} description={t("pi.tasks.description")} />
 
       <StatusTabs<TaskFilter>
