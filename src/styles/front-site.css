@@ -770,7 +770,79 @@ html.mf-reader-mode body{
   word-break: break-all;
 }.mf-reader-body p{
   margin-top: 0;
-}html[data-mf-font=small] .mf-reader-body{ font-size: 1rem; }html[data-mf-font=medium] .mf-reader-body{ font-size: 1.125rem; }html[data-mf-font=large] .mf-reader-body{ font-size: 1.25rem; }/* 阅读页三态（白天/墨夜/暖色）不再单独覆盖背景与字色：.mf-reader-page 与 body
+}html[data-mf-font=small] .mf-reader-body{ font-size: 1rem; }html[data-mf-font=medium] .mf-reader-body{ font-size: 1.125rem; }html[data-mf-font=large] .mf-reader-body{ font-size: 1.25rem; }
+/* 正文富文本元素补齐（ADR-0087 D2）：.mf-rich-content 原本只有容器 line-height 与
+   子元素间距，table / blockquote / GFM 任务列表 / 嵌套列表 / hr 全靠浏览器默认兜底，
+   观感糙。这里在手写维护区按 prose 水准逐项补齐，作用域一律收窄到 .mf-rich-content
+   后代（不污染站点点缀区 / RSS 区），颜色全走语义令牌，跟随白天/墨夜/暖色三主题岛。
+   marked 已开 GFM：任务列表是 <li class="task-list-item"><input type="checkbox" disabled>，
+   表格是标准 <table><thead><tbody>，选择器直接命中。不装 @tailwindcss/typography ——
+   前台样式是冻结编译快照（本文件 1112 行起），无活 Tailwind 入口，插件路线落不了地。 */
+
+/* 表格：细边框 + 表头底色 + 斑马纹 + 单元格内边距。table 块级化以吃容器的
+   子元素间距（--mf-rich-block-gap）；单元格 word-break 用 normal，避免继承
+   .mf-reader-body 的 break-all 把英文单词硬折。 */
+.mf-rich-content table{
+  display: table;
+  width: 100%;
+  border-collapse: collapse;
+  margin-block: 0;
+}
+.mf-rich-content th,
+.mf-rich-content td{
+  border: 1px solid var(--mf-border);
+  padding: .4em .75em;
+  text-align: left;
+  vertical-align: top;
+  word-break: normal;
+}
+.mf-rich-content thead th{
+  background: var(--mf-surface);
+  font-weight: 600;
+}
+.mf-rich-content tbody tr:nth-child(even){
+  background: var(--mf-surface);
+}
+
+/* 引用块：左侧强调边 + 弱化底色 + 缩进，文字用 muted。 */
+.mf-rich-content blockquote{
+  margin-block: 0;
+  border-left: 3px solid var(--mf-accent);
+  background: var(--mf-surface);
+  padding: .4em 1em;
+  color: var(--mf-muted);
+}
+
+/* GFM 任务列表：去掉列表符号与缩进，勾选框用强调色 + 与正文基线对齐。
+   勾选框是 disabled 的，阅读页只作静态呈现。 */
+.mf-rich-content .task-list-item{
+  list-style: none;
+}
+.mf-rich-content .task-list-item input[type="checkbox"]{
+  margin-right: .5em;
+  vertical-align: -0.1em;
+  accent-color: var(--mf-accent);
+}
+
+/* 嵌套列表缩进：内层 ul/ol 相对外层缩进一级；末项去下间距，交给父级 li 的
+   子元素间距，避免列表尾部多出一段空隙。 */
+.mf-rich-content li > ul,
+.mf-rich-content li > ol{
+  margin-bottom: 0;
+  padding-left: 1.5em;
+}
+.mf-rich-content li:last-child{
+  margin-bottom: 0;
+}
+
+/* 水平分割线：令牌化细线，弱化不抢眼。 */
+.mf-rich-content hr{
+  border: 0;
+  border-top: 1px solid var(--mf-border);
+  height: 0;
+  margin-block: 0;
+}
+/* 阅读页三态（白天/墨夜/暖色）不再单独覆盖背景与字色：.mf-reader-page 与 body
    都读 var(--mf-background)，正文/标题/muted/边框也都读语义令牌，故在 <html> 上
    设 data-mf-reader-theme 重定义那组令牌即可整页换装（见文件顶部的阅读页主题岛
    令牌组）。旧的 data-mf-reader-night 硬编码覆盖（#3a3a3a 边框 / #e9e9e9 字色 /
