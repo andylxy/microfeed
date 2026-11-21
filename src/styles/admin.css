@@ -504,3 +504,33 @@ a {
 .ql-snow a {
   color: var(--ring);
 }
+
+/* 后台 @uiw 预览颜色对齐主题令牌（Markdown 渲染样式第二期，ADR-0087 后续）：
+   @uiw/react-markdown-preview 自带的 markdown.css 用 GitHub Primer 硬编码色
+   （--color-fg-default / --color-border-default / --color-canvas-subtle 等），
+   与后台主题色脱节，明暗切换后预览仍是 GitHub 蓝灰。这里把它的关键颜色变量
+   重映射到后台 Tailwind 令牌，让预览跟随后台明/暗主题，不再是固定 GitHub 色。
+
+   只对齐颜色基调，排版结构（间距 / 表格边框 / 引用块左边框）保持 @uiw 原生，
+   不在后台重复维护一份「类前台」规则（前台 --mf-* 与后台 --*-foreground 两套
+   令牌无法共用，重复维护违背 SSOT）。
+
+   作用域：.wmde-markdown 是 @uiw 预览根类，AdminMarkdownPreview（只读卡片）
+   与 AdminMarkdownEditor（编辑态预览）都渲染它，一条规则两处同时覆盖。
+
+   为何用 !important：markdown.css 的变量定义是多选择器组，最强达 (0,3,0)
+   （如 .wmde-markdown[data-color-mode*='dark'] / [data-color-mode*='dark'] .wmde-markdown-var）。
+   靠特异性博弈需逐个匹配它的组合形式、脆弱易漏（实测暗色态 .dark .wmde-markdown(0,2,0)
+   被压过、浅色 html:not(.dark)(0,2,1) 碰巧赢，明暗不一致）。这是覆盖第三方库主题变量、
+   必须全场景确定性胜出，故对这 6 个变量加限定作用域的 !important —— markdown.css 的
+   变量是普通声明（无 !important），此处必胜，且 !important 不外溢到其它属性。
+   后台 <html> 由 applyAdminTheme 切 .dark 类 + .wmde-markdown 的 data-color-mode。 */
+html:not(.dark) .wmde-markdown,
+.dark .wmde-markdown {
+  --color-fg-default: var(--foreground) !important; /* 正文 */
+  --color-fg-muted: var(--muted-foreground) !important; /* 弱化文字 */
+  --color-accent-fg: var(--primary) !important; /* 链接 / 强调 */
+  --color-border-default: var(--border) !important; /* 表格 / 引用 / hr 边框 */
+  --color-canvas-subtle: var(--muted) !important; /* 行内 code / 斑马纹底 */
+  --color-canvas-default: var(--background) !important; /* 画布 */
+}
