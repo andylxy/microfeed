@@ -3,9 +3,70 @@
  *
  * 单独成文件是为了不再三处各写一份：错误信息读取与时间格式化都属于
  * 「同一件事在多个 tab 里重复」的典型。
+ *
+ * 另含笔记任务清单的纯函数（`taskStats` / `toggleTaskLine`，ADR-0086 从
+ * `PiWriterEditor` 迁出）——换用 `AdminMarkdownEditor` 后编辑器组件退役，
+ * 但左栏任务徽章与预览任务勾选仍要用这两个纯函数，故落到这份共享工具里。
  */
 
 import {formatAdminDateTime} from "@/client/admin-date-format";
+
+// ── 笔记任务清单纯函数（ADR-0086，原 PiWriterEditor）─────────────
+
+const TASK_RE = /^(\s*(?:[-*+]|\d+[.)])\s+)\[([ xX])\](\s|$)/;
+const FENCE_LINE = /^(\s*)(`{3,}|~{3,})(.*)$/;
+
+function fencedLines(lines: string[]): boolean[] {
+  let marker: {char: string; len: number} | null = null;
+  return lines.map((line) => {
+    const match = FENCE_LINE.exec(line);
+    const fence = match?.[2];
+    const rest = match?.[3] ?? "";
+    if (marker) {
+      const closes =
+        fence !== undefined &&
+        fence.charAt(0) === marker.char &&
+        fence.length >= marker.len &&
+        rest.trim() === "";
+      if (closes) marker = null;
+      return true;
+    }
+    if (fence !== undefined) {
+      marker = {char: fence.charAt(0), len: fence.length};
+      return true;
+    }
+    return false;
+  });
+}
+
+/** 翻转指定 0-based 行的任务勾选；fenced code 内不改。纯函数，供预览任务勾选复用。 */
+export function toggleTaskLine(text: string, line: number): string {
+  const lines = text.split("\n");
+  const cur = lines[line] ?? "";
+  const m = TASK_RE.exec(cur);
+  if (!m || fencedLines(lines)[line]) return text;
+  const idx = (m[1] ?? "").length + 1;
+  lines[line] = cur.slice(0, idx) + (m[2] === " " ? "x" : " ") + cur.slice(idx + 1);
+  return lines.join("\n");
+}
+
+/** 任务统计：整段正文里 done/total，fenced code 内不计。纯函数。 */
+export function taskStats(text: string): {done: number; total: number} {
+  let done = 0;
+  let total = 0;
+  const lines = text.split("\n");
+  const fenced = fencedLines(lines);
+  for (const [i, line] of lines.entries()) {
+    const m = fenced[i] ? null : TASK_RE.exec(line);
+    if (m) {
+      total++;
+      if (m[2] !== " ") done++;
+    }
+  }
+  return {done, total};
+}
+
+// ── 时间 / 错误文案 ───────────────────────────────────────────
 
 /**
  * 读后端的错误文案。

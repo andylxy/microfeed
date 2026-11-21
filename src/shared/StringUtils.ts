@@ -498,6 +498,8 @@ export const ADMIN_URLS = {
   ajaxPiProjects: () => adminUrl("ajax/pi/projects", browserAdminPath()),
   ajaxPiProject: (id: string) =>
     adminUrl(`ajax/pi/projects/${id}`, browserAdminPath()),
+  /** 标签字典（ADR-0086）：全局 settings，GET 读 / PUT 整份写。 */
+  ajaxPiNoteTags: () => adminUrl("ajax/pi/note-tags", browserAdminPath()),
   ajaxPiTasks: () => adminUrl("ajax/pi/tasks", browserAdminPath()),
   ajaxPiTask: (id: string) =>
     adminUrl(`ajax/pi/tasks/${id}`, browserAdminPath()),

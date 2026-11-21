@@ -47,6 +47,11 @@ export const ADMIN_SETTINGS_SECTIONS = [
     nameKey: "settings.itemsSettings",
   },
   {
+    icon: "tags",
+    id: "pi-note-tags",
+    nameKey: "settings.piNoteTags",
+  },
+  {
     icon: "eye",
     id: "item-editor-sections",
     nameKey: "settings.itemEditorSections",

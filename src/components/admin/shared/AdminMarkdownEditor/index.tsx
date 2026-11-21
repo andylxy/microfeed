@@ -58,6 +58,13 @@ interface Props {
    * （如「正文」「注释」），让屏幕阅读器读到的是字段语义而非泛称。
    */
   ariaLabel?: string;
+  /**
+   * 隐藏内置的预览开关（ADR-0086）。调用方自己用 Write/Preview 分段控件管理
+   * 编辑/预览两态、预览另有渲染（如 Pi 笔记的任务勾选预览）时传 `true`，让本
+   * 组件只当「带工具栏的源码框」用，底部不再出现第二个预览开关。默认 `false`
+   * ——通用调用方仍用内置预览开关。
+   */
+  hidePreview?: boolean;
 }
 
 /**
@@ -74,6 +81,7 @@ export default function AdminMarkdownEditor({
   defaultPreview = false,
   indentAsText = false,
   ariaLabel,
+  hidePreview = false,
 }: Props) {
   const {t} = useTranslation();
   const [preview, setPreview] = useState(defaultPreview);
@@ -231,49 +239,53 @@ export default function AdminMarkdownEditor({
         onChange={onCodeChange}
         placeholder={placeholder ?? t("shared.markdownSourcePlaceholder")}
       />
-      <div className="mt-3 flex items-center justify-between gap-3">
-        <span className="text-xs text-muted-foreground">
-          {hint ?? t("shared.markdownHint")}
-        </span>
-        <AdminSwitch
-          checked={preview}
-          label={t("shared.markdownPreview")}
-          onCheckedChange={setPreview}
-        />
-      </div>
-      {preview && (
-        value.trim() ? (
-          // 预览走成熟 Markdown 预览组件（ADR-0035）：作者键入的语法在此渲染
-          // 成最终形态。配 remark-breaks 让换行与阅读页 marked 的 breaks:true
-          // 行为一致，按行写作的观感两边相同。
-          // 预览自带 CSS 把 pre/table 设成 width:max-content，这里逐层压回
-          // 容器宽度并让超长内容在预览框内横向滚动，避免把父级撑宽：根节点
-          // 与 pre/table/img 全部 min-w-0 + max-w-full，根节点自带 overflow-x
-          // 兜底，容器再 break-words 拦住无空格超长串。
-          // indentAsText 开启时：正文里「空行 + 4 空格缩进」的行会被 markdown
-          // 解析成 <pre><code> 缩进代码块（white-space:pre、不换行，长行撑出血
-          // 滚动条）。此类内容的缩进属版式，故用 remarkNoIndentedCode 把它还原
-          // 成普通段落随容器换行；通用场景不开该开关，缩进代码块保持原样。
-          <div
-            className="mt-2 w-full min-w-0 max-w-full overflow-x-auto break-words rounded-md border bg-muted/30 p-4 text-sm [&_.wmde-markdown]:min-w-0 [&_.wmde-markdown]:max-w-full [&_.wmde-markdown]:overflow-x-auto [&_img]:max-w-full [&_pre]:min-w-0 [&_pre]:max-w-full [&_pre]:overflow-x-auto [&_table]:min-w-0 [&_table]:max-w-full [&_table]:overflow-x-auto"
-          >
-            <MarkdownPreview
-              remarkPlugins={
-                indentAsText
-                  ? [remarkBreaks, remarkNoIndentedCode]
-                  : [remarkBreaks]
-              }
-              source={value}
-              wrapperElement={
-                colorMode ? {"data-color-mode": colorMode} : undefined
-              }
+      {hidePreview ? null : (
+        <>
+          <div className="mt-3 flex items-center justify-between gap-3">
+            <span className="text-xs text-muted-foreground">
+              {hint ?? t("shared.markdownHint")}
+            </span>
+            <AdminSwitch
+              checked={preview}
+              label={t("shared.markdownPreview")}
+              onCheckedChange={setPreview}
             />
           </div>
-        ) : (
-          <p className="mt-2 text-xs text-muted-foreground">
-            {t("shared.markdownEmptyPreview")}
-          </p>
-        )
+          {preview && (
+            value.trim() ? (
+              // 预览走成熟 Markdown 预览组件（ADR-0035）：作者键入的语法在此渲染
+              // 成最终形态。配 remark-breaks 让换行与阅读页 marked 的 breaks:true
+              // 行为一致，按行写作的观感两边相同。
+              // 预览自带 CSS 把 pre/table 设成 width:max-content，这里逐层压回
+              // 容器宽度并让超长内容在预览框内横向滚动，避免把父级撑宽：根节点
+              // 与 pre/table/img 全部 min-w-0 + max-w-full，根节点自带 overflow-x
+              // 兜底，容器再 break-words 拦住无空格超长串。
+              // indentAsText 开启时：正文里「空行 + 4 空格缩进」的行会被 markdown
+              // 解析成 <pre><code> 缩进代码块（white-space:pre、不换行，长行撑出血
+              // 滚动条）。此类内容的缩进属版式，故用 remarkNoIndentedCode 把它还原
+              // 成普通段落随容器换行；通用场景不开该开关，缩进代码块保持原样。
+              <div
+                className="mt-2 w-full min-w-0 max-w-full overflow-x-auto break-words rounded-md border bg-muted/30 p-4 text-sm [&_.wmde-markdown]:min-w-0 [&_.wmde-markdown]:max-w-full [&_.wmde-markdown]:overflow-x-auto [&_img]:max-w-full [&_pre]:min-w-0 [&_pre]:max-w-full [&_pre]:overflow-x-auto [&_table]:min-w-0 [&_table]:max-w-full [&_table]:overflow-x-auto"
+              >
+                <MarkdownPreview
+                  remarkPlugins={
+                    indentAsText
+                      ? [remarkBreaks, remarkNoIndentedCode]
+                      : [remarkBreaks]
+                  }
+                  source={value}
+                  wrapperElement={
+                    colorMode ? {"data-color-mode": colorMode} : undefined
+                  }
+                />
+              </div>
+            ) : (
+              <p className="mt-2 text-xs text-muted-foreground">
+                {t("shared.markdownEmptyPreview")}
+              </p>
+            )
+          )}
+        </>
       )}
     </div>
   );

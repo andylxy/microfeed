@@ -136,6 +136,71 @@ export interface PiNote {
   updateNote: string;
   createdAt: string;
   updatedAt: string;
+  /** 标签 id 列表（ADR-0086），存 pi_note.ext1 的 JSON。 */
+  tags: string[];
+}
+
+// ── 笔记标签（ADR-0086）───────────────────────────────────────
+/** 标签字典项。字典全局共享（存 settings 表 pi_note_tags），所有人看到同一份。 */
+export interface PiNoteTag {
+  id: string;
+  name: string;
+  /** 可选配色；缺省时前端按 name 取稳定色相（参照记忆页分类）。 */
+  color?: string;
+}
+
+/** 单篇笔记可贴的标签数上限。 */
+export const PI_NOTE_TAGS_MAX = 10;
+/** 标签字典全局上限。 */
+export const PI_NOTE_TAG_DICTIONARY_MAX = 50;
+/** 标签名字符上限。 */
+export const PI_NOTE_TAG_NAME_MAX = 30;
+
+/** 笔记身上的标签 id 列表（存 ext1）。先去重再判上限（去重后 ≤10），元素非空。 */
+export const piNoteTagsFieldSchema = z
+  .array(z.string().trim().min(1).max(64))
+  .transform((items) => Array.from(new Set(items)))
+  .refine((items) => items.length <= PI_NOTE_TAGS_MAX, {
+    message: "too_many_tags",
+  });
+
+/** 标签字典（存 settings pi_note_tags）。上限 + 名字长度 + 可选配色。 */
+export const piNoteTagDictionarySchema = z
+  .array(
+    z.object({
+      id: z.string().trim().min(1).max(64),
+      name: z.string().trim().min(1).max(PI_NOTE_TAG_NAME_MAX),
+      color: z.string().trim().regex(/^#[0-9a-fA-F]{6}$/u).optional(),
+    }),
+  )
+  .max(PI_NOTE_TAG_DICTIONARY_MAX)
+  .transform((items) => {
+    const seen = new Set<string>();
+    return items.filter((tag) => {
+      if (seen.has(tag.id)) return false;
+      seen.add(tag.id);
+      return true;
+    });
+  });
+
+/** 标签字典整份写入的载荷。 */
+export const piNoteTagDictionaryInputSchema = z.object({
+  tags: piNoteTagDictionarySchema,
+});
+
+/**
+ * 生成标签 id（v4 UUID，36 字符 < schema 的 64 上限）。
+ *
+ * 不能用 `crypto.randomUUID`：它只在安全上下文（https / localhost）存在，
+ * 局域网 http 地址（如 `http://192.168.x.x:4321`）下是 undefined，点「添加」
+ * 会抛 TypeError 被外层 catch 成「网络错误」。`crypto.getRandomValues` 无此限制。
+ */
+export function newPiNoteTagId(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6]! & 0x0f) | 0x40;
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
 // ── 项目（pi_note_project，ADR-0085）─────────────────────────
@@ -294,6 +359,7 @@ export const piNoteCreateSchema = z.object({
   title: z.string().trim().min(1).max(200),
   content: z.string().max(PI_NOTE_CREATE_CONTENT_MAX),
   projectKey: z.string().trim().max(64).optional(),
+  tags: piNoteTagsFieldSchema.optional(),
 });
 
 /** 只改名 / 追加正文（方案 §6：`content` 为追加语义，库内条件判长 >100,000 拒）。 */
@@ -302,6 +368,7 @@ export const piNoteUpdateSchema = z.object({
   content: z.string().min(1).max(PI_NOTE_CONTENT_MAX).optional(),
   updateNote: z.string().trim().max(500).optional(),
   projectKey: z.string().trim().max(64).optional(),
+  tags: piNoteTagsFieldSchema.optional(),
 });
 
 /**
@@ -312,6 +379,7 @@ export const piNoteOverwriteSchema = z.object({
   content: z.string().max(PI_NOTE_CONTENT_MAX),
   title: z.string().trim().max(200).optional(),
   projectKey: z.string().trim().max(64).optional(),
+  tags: piNoteTagsFieldSchema.optional(),
 });
 
 /** 项目 CRUD schema（ADR-0085）：name 1–200、description 0–2000、status 四态。 */

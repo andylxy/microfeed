@@ -13,6 +13,7 @@ import SiteSettingsApp, {
 import ContentReviewSettingsApp from "./ContentReviewSettingsApp";
 import CloudflareTokenSettingsApp from "./CloudflareTokenSettingsApp";
 import ItemEditorSectionsSettingsApp from "./ItemEditorSectionsSettingsApp";
+import PiNoteTagsSettingsApp from "./PiNoteTagsSettingsApp";
 import ItemsSettingsApp, {
   ITEMS_PER_PAGE_SUBMIT_KEY,
 } from "./ItemsSettingsApp";
@@ -287,6 +288,9 @@ export default class SettingsApp extends React.Component<Props, any> {
             onSubmit={this.onSubmit}
             setChanged={() => this.setChanged(SETTINGS_CATEGORIES.ITEM_EDITOR_SECTIONS)}
           />
+        </section>
+        <section className={sectionClass("pi-note-tags")} id="pi-note-tags">
+          <PiNoteTagsSettingsApp />
         </section>
         <section className={sectionClass("favicon")} id="favicon">
           <FaviconSettingsApp

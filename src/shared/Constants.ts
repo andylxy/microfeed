@@ -22,6 +22,8 @@ export const SETTINGS_CATEGORIES = {
   API_SETTINGS: 'apiSettings',
   CONTENT_REVIEW: 'contentReview',
   ITEM_EDITOR_SECTIONS: 'itemEditorSections',
+  /** Pi 笔记标签字典（ADR-0086）：全局共享，data = PiNoteTag[] JSON。 */
+  PI_NOTE_TAGS: 'pi_note_tags',
   APP_LOGIN_METHODS: 'app_login_methods',
   APP_CACHE_CONTROL: 'app_cache_control',
   /**

@@ -36,6 +36,7 @@ import {
   PI_FACT_CONTENT_MAX,
   PI_MEMORY_MAX_FACTS,
   PI_NOTE_CONTENT_MAX,
+  PI_NOTE_TAGS_MAX,
   PI_PROJECT_STATUSES,
   PI_RULE_RUN_KEEP,
   PI_TASK_PRIORITY_VALUE,
@@ -479,6 +480,26 @@ export async function resolveFactReview(
 
 // ── 笔记（pi_note）───────────────────────────────────────────
 
+/** ext1 存标签 id JSON 数组（ADR-0086）；缺列/坏 JSON/超限一律回落安全值。 */
+function parseNoteTags(raw: unknown): string[] {
+  if (typeof raw !== "string" || raw === "") return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((item): item is string => typeof item === "string" && item !== "")
+      .slice(0, PI_NOTE_TAGS_MAX);
+  } catch {
+    return [];
+  }
+}
+
+/** 标签 id 列表序列化进 ext1；空数组存空串（与「无标签」一致，便于排查）。 */
+function serializeNoteTags(tags: string[] | undefined): string {
+  if (!tags || tags.length === 0) return "";
+  return JSON.stringify(tags.slice(0, PI_NOTE_TAGS_MAX));
+}
+
 function rowToNote(row: Record<string, unknown>): PiNote {
   return {
     id: asText(row.id),
@@ -488,6 +509,7 @@ function rowToNote(row: Record<string, unknown>): PiNote {
     updateNote: asText(row.update_note),
     createdAt: asText(row.created_at),
     updatedAt: asText(row.updated_at),
+    tags: parseNoteTags(row.ext1),
   };
 }
 
@@ -531,16 +553,18 @@ export async function createNote(
   db: PiDb,
   ownerUserId: string,
   id: string,
-  input: {title?: string; content?: string; projectKey?: string},
+  input: {title?: string; content?: string; projectKey?: string; tags?: string[]},
 ): Promise<PiNote> {
   const now = nowIso();
+  const tags = serializeNoteTags(input.tags);
   await db.prepare(
-    "INSERT INTO pi_note (id, owner_user_id, title, content, project_key, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-  ).bind(id, ownerUserId, input.title ?? "", input.content ?? "", input.projectKey ?? "", now, now).run();
+    "INSERT INTO pi_note (id, owner_user_id, title, content, project_key, ext1, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+  ).bind(id, ownerUserId, input.title ?? "", input.content ?? "", input.projectKey ?? "", tags, now, now).run();
   return {
     id, title: input.title ?? "", content: input.content ?? "",
     projectKey: input.projectKey ?? "", updateNote: "",
     createdAt: now, updatedAt: now,
+    tags: parseNoteTags(tags),
   };
 }
 
@@ -552,35 +576,37 @@ export async function updateNote(
   db: PiDb,
   ownerUserId: string,
   id: string,
-  patch: {title?: string; content?: string; updateNote?: string; projectKey?: string},
+  patch: {title?: string; content?: string; updateNote?: string; projectKey?: string; tags?: string[]},
 ): Promise<{kind: "ok"; note: PiNote} | {kind: "too_long"} | {kind: "not_found"}> {
   const current = await getNote(db, ownerUserId, id);
   if (!current) return {kind: "not_found"};
   const title = patch.title === undefined ? current.title : patch.title;
   const projectKey = patch.projectKey === undefined ? current.projectKey : patch.projectKey;
   const updateNoteText = patch.updateNote === undefined ? current.updateNote : patch.updateNote;
+  const tags = patch.tags === undefined ? current.tags : patch.tags;
+  const tagsJson = serializeNoteTags(tags);
   const now = nowIso();
   if (patch.content === undefined) {
     await db.prepare(
-      "UPDATE pi_note SET title = ?, project_key = ?, update_note = ?, updated_at = ? WHERE owner_user_id = ? AND id = ?",
-    ).bind(title, projectKey, updateNoteText, now, ownerUserId, id).run();
+      "UPDATE pi_note SET title = ?, project_key = ?, update_note = ?, ext1 = ?, updated_at = ? WHERE owner_user_id = ? AND id = ?",
+    ).bind(title, projectKey, updateNoteText, tagsJson, now, ownerUserId, id).run();
     return {
       kind: "ok",
-      note: {...current, title, projectKey, updateNote: updateNoteText, updatedAt: now},
+      note: {...current, title, projectKey, updateNote: updateNoteText, tags, updatedAt: now},
     };
   }
   const separator = current.content === "" ? "" : "\n";
   const result = await db.prepare(
-    "UPDATE pi_note SET content = content || ? || ?, title = ?, project_key = ?, update_note = ?, updated_at = ? WHERE owner_user_id = ? AND id = ? AND length(content) + length(?) + ? <= ?",
+    "UPDATE pi_note SET content = content || ? || ?, title = ?, project_key = ?, update_note = ?, ext1 = ?, updated_at = ? WHERE owner_user_id = ? AND id = ? AND length(content) + length(?) + ? <= ?",
   ).bind(
-    separator, patch.content, title, projectKey, updateNoteText, now,
+    separator, patch.content, title, projectKey, updateNoteText, tagsJson, now,
     ownerUserId, id, separator, patch.content.length, PI_NOTE_CONTENT_MAX,
   ).run();
   if ((result.meta?.changes ?? 0) === 0) return {kind: "too_long"};
   return {
     kind: "ok",
     note: {
-      ...current, title, projectKey, updateNote: updateNoteText,
+      ...current, title, projectKey, updateNote: updateNoteText, tags,
       content: `${current.content}${separator}${patch.content}`, updatedAt: now,
     },
   };
@@ -595,23 +621,25 @@ export async function overwriteNote(
   db: PiDb,
   ownerUserId: string,
   id: string,
-  patch: {content: string; title?: string; projectKey?: string},
+  patch: {content: string; title?: string; projectKey?: string; tags?: string[]},
 ): Promise<{kind: "ok"; note: PiNote} | {kind: "too_long"} | {kind: "not_found"}> {
   const current = await getNote(db, ownerUserId, id);
   if (!current) return {kind: "not_found"};
   const title = patch.title === undefined ? current.title : patch.title;
   const projectKey = patch.projectKey === undefined ? current.projectKey : patch.projectKey;
+  const tags = patch.tags === undefined ? current.tags : patch.tags;
+  const tagsJson = serializeNoteTags(tags);
   const now = nowIso();
   const result = await db.prepare(
-    "UPDATE pi_note SET content = ?, title = ?, project_key = ?, updated_at = ? WHERE owner_user_id = ? AND id = ? AND length(?) <= ?",
+    "UPDATE pi_note SET content = ?, title = ?, project_key = ?, ext1 = ?, updated_at = ? WHERE owner_user_id = ? AND id = ? AND length(?) <= ?",
   ).bind(
-    patch.content, title, projectKey, now,
+    patch.content, title, projectKey, tagsJson, now,
     ownerUserId, id, patch.content, PI_NOTE_CONTENT_MAX,
   ).run();
   if ((result.meta?.changes ?? 0) === 0) return {kind: "too_long"};
   return {
     kind: "ok",
-    note: {...current, content: patch.content, title, projectKey, updatedAt: now},
+    note: {...current, content: patch.content, title, projectKey, tags, updatedAt: now},
   };
 }
 

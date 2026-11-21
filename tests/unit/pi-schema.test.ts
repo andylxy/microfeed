@@ -12,12 +12,18 @@ import {
   PI_FACT_CONTENT_MAX,
   PI_NOTE_CONTENT_MAX,
   PI_NOTE_CREATE_CONTENT_MAX,
+  PI_NOTE_TAGS_MAX,
+  PI_NOTE_TAG_DICTIONARY_MAX,
+  PI_NOTE_TAG_NAME_MAX,
   PI_PROMPT_MAX_LENGTH,
   piFactCorrectSchema,
   piFactCreateSchema,
   piFactReviewCreateSchema,
   piNoteCreateSchema,
   piNoteOverwriteSchema,
+  piNoteTagDictionaryInputSchema,
+  piNoteTagDictionarySchema,
+  piNoteTagsFieldSchema,
   piNoteUpdateSchema,
   piProjectCreateSchema,
   piProjectUpdateSchema,
@@ -212,5 +218,55 @@ describe("piRuleCreateSchema / piRuleUpdateSchema", () => {
 
   it("update 全部可选，空对象就能过", () => {
     expect(piRuleUpdateSchema.safeParse({}).success).toBe(true);
+  });
+});
+
+describe("piNoteTagsFieldSchema（ADR-0086 笔记标签引用）", () => {
+  it("重复 id 折叠成唯一集合", () => {
+    const parsed = piNoteTagsFieldSchema.safeParse(["a", "a", "b"]);
+    expect(parsed.success).toBe(true);
+    if (parsed.success) expect(parsed.data).toEqual(["a", "b"]);
+  });
+
+  it("先去重再判上限：11 条但去重后 ≤10 通过（不先被 max 拦成 400）", () => {
+    const elevenWithDup = Array.from({length: PI_NOTE_TAGS_MAX + 1}, (_, i) => `t${i % PI_NOTE_TAGS_MAX}`);
+    expect(elevenWithDup).toHaveLength(PI_NOTE_TAGS_MAX + 1);
+    expect(piNoteTagsFieldSchema.safeParse(elevenWithDup).success).toBe(true);
+  });
+
+  it(`去重后仍 > ${PI_NOTE_TAGS_MAX} 条失败`, () => {
+    const eleven = Array.from({length: PI_NOTE_TAGS_MAX + 1}, (_, i) => `t${i}`);
+    expect(piNoteTagsFieldSchema.safeParse(eleven).success).toBe(false);
+  });
+
+  it("空串与超 64 字符的元素失败", () => {
+    expect(piNoteTagsFieldSchema.safeParse([""]).success).toBe(false);
+    expect(piNoteTagsFieldSchema.safeParse([fill(65)]).success).toBe(false);
+    expect(piNoteTagsFieldSchema.safeParse([fill(64)]).success).toBe(true);
+  });
+});
+
+describe("piNoteTagDictionarySchema / piNoteTagDictionaryInputSchema（ADR-0086 全局字典）", () => {
+  const tag = (i: number) => ({id: `id${i}`, name: `n${i}`});
+
+  it(`重复 id 折叠、上限 ${PI_NOTE_TAG_DICTIONARY_MAX}`, () => {
+    expect(piNoteTagDictionarySchema.safeParse([tag(0), tag(0)]).success).toBe(true);
+    const fifty = Array.from({length: PI_NOTE_TAG_DICTIONARY_MAX}, (_, i) => tag(i));
+    expect(piNoteTagDictionarySchema.safeParse(fifty).success).toBe(true);
+    const overflow = Array.from({length: PI_NOTE_TAG_DICTIONARY_MAX + 1}, (_, i) => tag(i));
+    expect(piNoteTagDictionarySchema.safeParse(overflow).success).toBe(false);
+  });
+
+  it(`name 1–${PI_NOTE_TAG_NAME_MAX}、color 必须是 #RRGGBB`, () => {
+    expect(piNoteTagDictionarySchema.safeParse([{id: "a", name: ""}]).success).toBe(false);
+    expect(piNoteTagDictionarySchema.safeParse([{id: "a", name: fill(PI_NOTE_TAG_NAME_MAX)}]).success).toBe(true);
+    expect(piNoteTagDictionarySchema.safeParse([{id: "a", name: fill(PI_NOTE_TAG_NAME_MAX + 1)}]).success).toBe(false);
+    expect(piNoteTagDictionarySchema.safeParse([{id: "a", name: "n", color: "#a1b2c3"}]).success).toBe(true);
+    expect(piNoteTagDictionarySchema.safeParse([{id: "a", name: "n", color: "red"}]).success).toBe(false);
+  });
+
+  it("整份写入载荷要求 {tags: [...]}", () => {
+    expect(piNoteTagDictionaryInputSchema.safeParse({tags: [tag(0)]}).success).toBe(true);
+    expect(piNoteTagDictionaryInputSchema.safeParse({}).success).toBe(false);
   });
 });
