@@ -6,12 +6,13 @@ import type {PiDb} from "@/server/pi/types";
 import {
   deletePiNoteHandler,
   getPiNoteHandler,
+  overwritePiNoteHandler,
   updatePiNoteHandler,
 } from "@/server/pi/handlers";
 import {requireRbac} from "@/server/rbac/guard";
 import {PERMISSION_CODES} from "@/shared/Constants";
 
-/** 单笔记读（GET）/ 改名或追加（PUT）/ 物理删（DELETE）。 */
+/** 单笔记读（GET）/ 改名或追加（PUT，`mode:"overwrite"` 走整段覆盖）/ 物理删（DELETE）。 */
 export const GET: APIRoute = async ({locals, params, request}) => {
   const guard = await requireRbac(
     locals, PERMISSION_CODES.CONTENT_PI_NOTES_READ, request, env.FEED_DB,
@@ -38,12 +39,15 @@ export const PUT: APIRoute = async ({locals, params, request}) => {
   if (guard) return guard;
   const body = await request.json().catch(() => null);
   try {
-    const note = await updatePiNoteHandler(
-      env.FEED_DB as unknown as PiDb,
-      locals.authUser?.id ?? "",
-      params.id ?? "",
-      body,
-    );
+    const db = env.FEED_DB as unknown as PiDb;
+    const owner = locals.authUser?.id ?? "";
+    // ADR-0085：mode=overwrite 时整段覆盖（自动保存），否则沿用追加/改名语义。
+    const overwrite =
+      body !== null && typeof body === "object" &&
+      (body as Record<string, unknown>).mode === "overwrite";
+    const note = overwrite
+      ? await overwritePiNoteHandler(db, owner, params.id ?? "", body)
+      : await updatePiNoteHandler(db, owner, params.id ?? "", body);
     return jsonResponse(note);
   } catch (error) {
     const response = serviceError(error);

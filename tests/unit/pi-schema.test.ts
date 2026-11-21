@@ -17,7 +17,10 @@ import {
   piFactCreateSchema,
   piFactReviewCreateSchema,
   piNoteCreateSchema,
+  piNoteOverwriteSchema,
   piNoteUpdateSchema,
+  piProjectCreateSchema,
+  piProjectUpdateSchema,
   piPromptSchema,
   piRuleCreateSchema,
   piRuleUpdateSchema,
@@ -136,6 +139,30 @@ describe("piNoteCreateSchema / piNoteUpdateSchema", () => {
 
   it("update 的 title 不能是空串", () => {
     expect(piNoteUpdateSchema.safeParse({title: ""}).success).toBe(false);
+  });
+
+  it("overwrite 允许空串清空（ADR-0085），上界同 patch", () => {
+    expect(piNoteOverwriteSchema.safeParse({content: ""}).success).toBe(true);
+    expect(piNoteOverwriteSchema.safeParse({content: "整段新正文"}).success).toBe(true);
+    expect(piNoteOverwriteSchema.safeParse({content: fill(PI_NOTE_CONTENT_MAX + 1)}).success).toBe(false);
+    expect(piNoteOverwriteSchema.safeParse({content: "x", title: ""}).success).toBe(true);
+  });
+});
+
+describe("piProjectCreateSchema / piProjectUpdateSchema", () => {
+  it("create 必填 name（1–200）、status 四态", () => {
+    expect(piProjectCreateSchema.safeParse({}).success).toBe(false);
+    expect(piProjectCreateSchema.safeParse({name: "项目"}).success).toBe(true);
+    expect(piProjectCreateSchema.safeParse({name: ""}).success).toBe(false);
+    expect(piProjectCreateSchema.safeParse({name: fill(201)}).success).toBe(false);
+    expect(piProjectCreateSchema.safeParse({name: "x", status: "active"}).success).toBe(true);
+    expect(piProjectCreateSchema.safeParse({name: "x", status: "unknown"}).success).toBe(false);
+  });
+
+  it("update 全字段可选、status 仍受四态约束", () => {
+    expect(piProjectUpdateSchema.safeParse({}).success).toBe(true);
+    expect(piProjectUpdateSchema.safeParse({status: "archived"}).success).toBe(true);
+    expect(piProjectUpdateSchema.safeParse({status: "paused", description: fill(2001)}).success).toBe(false);
   });
 });
 

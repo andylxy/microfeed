@@ -8,30 +8,36 @@ import {
   correctPiFactHandler,
   createPiFactHandler,
   createPiNoteHandler,
+  createPiProjectHandler,
   createPiRuleHandler,
   createPiSessionHandler,
   createPiTaskHandler,
   deletePiFactHandler,
   deletePiNoteHandler,
+  deletePiProjectHandler,
   deletePiSessionHandler,
   getPiFactHandler,
   getPiNoteHandler,
+  getPiProjectHandler,
   getPiRuleHandler,
   getPiSessionHandler,
   getPiUsageHandler,
   listPiActionLogsHandler,
+  overwritePiNoteHandler,
   listPiFactsHandler,
   listPiPendingActionsHandler,
+  listPiProjectsHandler,
   listPiSessionsHandler,
   searchPiFactsHandler,
   searchPiNotesHandler,
   submitPiFactReviewHandler,
   updatePiNoteHandler,
+  updatePiProjectHandler,
   updatePiRuleHandler,
 } from "@/server/pi/handlers";
 import {proposeRuleChange} from "@/server/pi/pending-actions";
 import {PI_ERRORS} from "@/server/pi/errors";
-import {PI_RULE_ACTION_TOOL, type PiFactReview} from "@/shared/Pi";
+import {PI_NOTE_CONTENT_MAX, PI_RULE_ACTION_TOOL, type PiFactReview} from "@/shared/Pi";
 import {CREATE_PI_FTS_INDEX_SQL} from "@/shared/ItemSearchSql";
 import {randomShortUUID} from "@/shared/StringUtils";
 import type {PiDb} from "@/server/pi/types";
@@ -61,7 +67,7 @@ async function cleanOwnerRows(): Promise<void> {
   ).run();
   for (const table of [
     "pi_fact_review", "pi_action_log", "pi_pending_action",
-    "pi_rule", "pi_fact", "pi_note", "pi_task", "pi_session", "pi_usage_daily",
+    "pi_rule", "pi_fact", "pi_note", "pi_note_project", "pi_task", "pi_session", "pi_usage_daily",
   ]) {
     await db.prepare(`DELETE FROM ${table} WHERE owner_user_id IN (?, ?)`)
       .bind(OWNER, OTHER).run();
@@ -160,6 +166,79 @@ describe("pi notes over the real D1", () => {
     await expectPiError(() => getPiNoteHandler(db, OWNER, note.id), PI_ERRORS.notFound, 404);
     const row = await db.prepare("SELECT id FROM pi_note WHERE id = ?").bind(note.id).first();
     expect(row).toBeNull();
+  });
+
+  it("建 → 整段覆盖（非追加）→ FTS 只命中新词 → 物理删", async () => {
+    const note = await createPiNoteHandler(db, OWNER, {title: "覆盖笔记", content: "旧正文黄芪"});
+    const overwritten = await overwritePiNoteHandler(db, OWNER, note.id, {
+      content: "新正文当归",
+      mode: "overwrite",
+    });
+    // 覆盖而不是追加：旧正文不残留。
+    expect(overwritten.content).toBe("新正文当归");
+    expect(overwritten.content).not.toContain("黄芪");
+
+    const newHit = await searchPiNotesHandler(db, OWNER, "当归");
+    expect(newHit.entries.some((entry) => entry.id === note.id)).toBe(true);
+    const oldHit = await searchPiNotesHandler(db, OWNER, "黄芪");
+    expect(oldHit.entries.some((entry) => entry.id === note.id)).toBe(false);
+
+    // 空串允许（清空正文）。
+    const cleared = await overwritePiNoteHandler(db, OWNER, note.id, {
+      content: "",
+      mode: "overwrite",
+    });
+    expect(cleared.content).toBe("");
+
+    await expectPiError(
+      () => overwritePiNoteHandler(db, OWNER, "0000000000x", {content: "x", mode: "overwrite"}),
+      PI_ERRORS.notFound,
+      404,
+    );
+    // 超限判新值长度（N6）：整段超上限 → 400。
+    await expectPiError(
+      () => overwritePiNoteHandler(db, OWNER, note.id, {content: "x".repeat(PI_NOTE_CONTENT_MAX + 1), mode: "overwrite"}),
+      PI_ERRORS.invalidInput,
+      400,
+    );
+    // owner 隔离：别的账号不能覆盖本账号笔记。
+    await expectPiError(
+      () => overwritePiNoteHandler(db, OTHER, note.id, {content: "越权", mode: "overwrite"}),
+      PI_ERRORS.notFound,
+      404,
+    );
+    expect(await deletePiNoteHandler(db, OWNER, note.id)).toEqual({deleted: true});
+  });
+});
+
+describe("pi projects over the real D1", () => {
+  it("建 → 改四态 status → 列表 → 删项目后笔记保留但取消归类", async () => {
+    const project = await createPiProjectHandler(db, OWNER, {name: "本草项目", description: "记录"});
+    expect(project.status).toBe("active");
+    expect((await getPiProjectHandler(db, OWNER, project.id)).name).toBe("本草项目");
+
+    const updated = await updatePiProjectHandler(db, OWNER, project.id, {status: "paused"});
+    expect(updated.status).toBe("paused");
+
+    const note = await createPiNoteHandler(db, OWNER, {
+      title: "归属笔记", content: "正文", projectKey: project.id,
+    });
+    expect((await getPiNoteHandler(db, OWNER, note.id)).projectKey).toBe(project.id);
+    expect((await listPiProjectsHandler(db, OWNER)).entries.some((p) => p.id === project.id)).toBe(true);
+
+    // 另一个账号下、引用同名 project id 的笔记：删项目不应动它的归类。
+    const otherNote = await createPiNoteHandler(db, OTHER, {
+      title: "他人笔记", content: "正文", projectKey: project.id,
+    });
+    await expectPiError(() => getPiProjectHandler(db, OTHER, project.id), PI_ERRORS.notFound, 404);
+
+    expect(await deletePiProjectHandler(db, OWNER, project.id)).toEqual({deleted: true});
+    await expectPiError(() => getPiProjectHandler(db, OWNER, project.id), PI_ERRORS.notFound, 404);
+    // 本账号笔记保留，只取消归类；另一个账号不受影响。
+    expect((await getPiNoteHandler(db, OWNER, note.id)).projectKey).toBe("");
+    expect((await getPiNoteHandler(db, OTHER, otherNote.id)).projectKey).toBe(project.id);
+    expect(await deletePiNoteHandler(db, OWNER, note.id)).toEqual({deleted: true});
+    expect(await deletePiNoteHandler(db, OTHER, otherNote.id)).toEqual({deleted: true});
   });
 });
 

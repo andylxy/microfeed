@@ -353,6 +353,8 @@ export const PERMISSION_CODES = {
   CONTENT_PI_MEMORY_MANAGE: 'content:pi-memory:manage',
   CONTENT_PI_NOTES_READ: 'content:pi-notes:read',
   CONTENT_PI_NOTES_MANAGE: 'content:pi-notes:manage',
+  CONTENT_PI_PROJECTS_READ: 'content:pi-projects:read',
+  CONTENT_PI_PROJECTS_MANAGE: 'content:pi-projects:manage',
   CONTENT_PI_TASKS_READ: 'content:pi-tasks:read',
   CONTENT_PI_TASKS_MANAGE: 'content:pi-tasks:manage',
   CONTENT_PI_RULES_READ: 'content:pi-rules:read',

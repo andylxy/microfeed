@@ -26,6 +26,7 @@ import type {
   PiAiApiType,
   PiFactReviewAction,
   PiFactStatus,
+  PiProject,
   PiRuleKind,
   PiTaskPriority,
   PiTaskStatus,
@@ -35,6 +36,7 @@ import {
   PI_FACT_CONTENT_MAX,
   PI_MEMORY_MAX_FACTS,
   PI_NOTE_CONTENT_MAX,
+  PI_PROJECT_STATUSES,
   PI_RULE_RUN_KEEP,
   PI_TASK_PRIORITY_VALUE,
   piTaskPriorityFromDb,
@@ -584,6 +586,35 @@ export async function updateNote(
   };
 }
 
+/**
+ * 整段覆盖正文（ADR-0085）。与 updateNote 的追加语义分开：content 直接写新值、
+ * 允许空串清空。库内判新值长度 ≤ PI_NOTE_CONTENT_MAX，超限 0 行命中 → 'too_long'。
+ * 标题缺省沿用现值；空标题由调用方兜底（talorys 存 "Untitled"）。
+ */
+export async function overwriteNote(
+  db: PiDb,
+  ownerUserId: string,
+  id: string,
+  patch: {content: string; title?: string; projectKey?: string},
+): Promise<{kind: "ok"; note: PiNote} | {kind: "too_long"} | {kind: "not_found"}> {
+  const current = await getNote(db, ownerUserId, id);
+  if (!current) return {kind: "not_found"};
+  const title = patch.title === undefined ? current.title : patch.title;
+  const projectKey = patch.projectKey === undefined ? current.projectKey : patch.projectKey;
+  const now = nowIso();
+  const result = await db.prepare(
+    "UPDATE pi_note SET content = ?, title = ?, project_key = ?, updated_at = ? WHERE owner_user_id = ? AND id = ? AND length(?) <= ?",
+  ).bind(
+    patch.content, title, projectKey, now,
+    ownerUserId, id, patch.content, PI_NOTE_CONTENT_MAX,
+  ).run();
+  if ((result.meta?.changes ?? 0) === 0) return {kind: "too_long"};
+  return {
+    kind: "ok",
+    note: {...current, content: patch.content, title, projectKey, updatedAt: now},
+  };
+}
+
 /** 物理删除笔记（ADR-0080）。0 行 = 不存在，handler 抛 404。 */
 export async function deleteNote(
   db: PiDb,
@@ -643,6 +674,93 @@ export async function searchNotes(
     `SELECT n.* FROM ${PI_NOTE_FTS_TABLE} s JOIN pi_note n ON n.id = s.note_id WHERE s.${PI_NOTE_FTS_TABLE} MATCH ? AND n.owner_user_id = ? ORDER BY rank LIMIT ?`,
   ).bind(phrase, ownerUserId, limit).all();
   return (result.results ?? []).map(rowToNote);
+}
+
+// ── 项目（pi_note_project，ADR-0085）────────────────────────
+
+function rowToProject(row: Record<string, unknown>): PiProject {
+  const raw = asText(row.status);
+  const status = (PI_PROJECT_STATUSES as readonly string[]).includes(raw)
+    ? raw as PiProject["status"]
+    : "active";
+  return {
+    id: asText(row.id),
+    name: asText(row.name),
+    description: asText(row.description),
+    status,
+    createdAt: asText(row.created_at),
+    updatedAt: asText(row.updated_at),
+  };
+}
+
+/** 项目列表：owner 隔离，按名字排序。d1scan:ignore 走 pi_note_project_owner 左前缀。 */
+export async function listProjects(db: PiDb, ownerUserId: string): Promise<PiProject[]> {
+  const result = await db.prepare(
+    "SELECT * FROM pi_note_project WHERE owner_user_id = ? ORDER BY name, id",
+  ).bind(ownerUserId).all();
+  return (result.results ?? []).map(rowToProject);
+}
+
+export async function getProject(db: PiDb, ownerUserId: string, id: string): Promise<PiProject | null> {
+  const row = await db.prepare(
+    "SELECT * FROM pi_note_project WHERE owner_user_id = ? AND id = ?",
+  ).bind(ownerUserId, id).first();
+  return row ? rowToProject(row) : null;
+}
+
+export async function createProject(
+  db: PiDb,
+  ownerUserId: string,
+  id: string,
+  input: {name: string; description?: string; status?: PiProject["status"]},
+): Promise<PiProject> {
+  const now = nowIso();
+  const project: PiProject = {
+    id,
+    name: input.name,
+    description: input.description ?? "",
+    status: input.status ?? "active",
+    createdAt: now,
+    updatedAt: now,
+  };
+  await db.prepare(
+    "INSERT INTO pi_note_project (id, owner_user_id, name, description, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+  ).bind(id, ownerUserId, project.name, project.description, project.status, now, now).run();
+  return project;
+}
+
+export type UpdateProjectResult =
+  | {kind: "ok"; project: PiProject}
+  | {kind: "not_found"};
+
+export async function updateProject(
+  db: PiDb,
+  ownerUserId: string,
+  id: string,
+  patch: {name?: string; description?: string; status?: PiProject["status"]},
+): Promise<UpdateProjectResult> {
+  const current = await getProject(db, ownerUserId, id);
+  if (!current) return {kind: "not_found"};
+  const name = patch.name === undefined ? current.name : patch.name;
+  const description = patch.description === undefined ? current.description : patch.description;
+  const status = patch.status === undefined ? current.status : patch.status;
+  const now = nowIso();
+  await db.prepare(
+    "UPDATE pi_note_project SET name = ?, description = ?, status = ?, updated_at = ? WHERE owner_user_id = ? AND id = ?",
+  ).bind(name, description, status, now, ownerUserId, id).run();
+  return {kind: "ok", project: {...current, name, description, status, updatedAt: now}};
+}
+
+/** 物理删项目；引用它的笔记保留，只把 project_key 置空（talorys: notes unassigned）。 */
+export async function deleteProject(db: PiDb, ownerUserId: string, id: string): Promise<boolean> {
+  const result = await db.prepare(
+    "DELETE FROM pi_note_project WHERE owner_user_id = ? AND id = ?",
+  ).bind(ownerUserId, id).run();
+  if ((result.meta?.changes ?? 0) === 0) return false;
+  await db.prepare(
+    "UPDATE pi_note SET project_key = '', updated_at = ? WHERE owner_user_id = ? AND project_key = ?",
+  ).bind(nowIso(), ownerUserId, id).run();
+  return true;
 }
 
 // ── 任务（pi_task）───────────────────────────────────────────

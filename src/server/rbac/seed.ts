@@ -96,6 +96,8 @@ export const RBAC_PERMISSIONS: RbacPermissionDef[] = [
   {code: "content:pi-memory:manage", name: "Pi 记忆维护"},
   {code: "content:pi-notes:read", name: "Pi 笔记查看"},
   {code: "content:pi-notes:manage", name: "Pi 笔记维护"},
+  {code: "content:pi-projects:read", name: "Pi 项目查看"},
+  {code: "content:pi-projects:manage", name: "Pi 项目维护"},
   {code: "content:pi-tasks:read", name: "Pi 任务查看"},
   {code: "content:pi-tasks:manage", name: "Pi 任务维护"},
   {code: "content:pi-rules:read", name: "Pi 提醒规则查看"},

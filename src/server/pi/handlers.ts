@@ -22,7 +22,11 @@ import {
   piReviewResolveSchema,
   piFactUpdateSchema,
   piNoteCreateSchema,
+  piNoteOverwriteSchema,
   piNoteUpdateSchema,
+  piProjectCreateSchema,
+  piProjectUpdateSchema,
+  type PiProject,
   piPromptSchema,
   piRuleCreateSchema,
   piRuleUpdateSchema,
@@ -54,17 +58,20 @@ import {
   createFactReview,
   createNote,
   createPiSession,
+  createProject,
   createRule,
   createTask,
   deleteAiProvider,
   deleteFact,
   deleteNote,
+  deleteProject,
   deletePiSession,
   deleteRule,
   deleteTask,
   getAiProvider,
   getFact,
   getNote,
+  getProject,
   getPiSession,
   getRule,
   getTask,
@@ -72,6 +79,7 @@ import {
   listFactReviews,
   listFacts,
   listNotes,
+  listProjects,
   listRuleRuns,
   listRules,
   listTasks,
@@ -83,6 +91,8 @@ import {
   updateAiProvider,
   updateFact,
   updateNote,
+  overwriteNote,
+  updateProject,
   updatePiSession,
   updateRule,
   updateTask,
@@ -413,6 +423,22 @@ export async function updatePiNoteHandler(
   return result.note;
 }
 
+/** 整段覆盖正文（ADR-0085）；空串允许（清空），404/400 语义与追加一致。 */
+export async function overwritePiNoteHandler(
+  db: PiDb,
+  ownerUserId: string,
+  id: string,
+  body: unknown,
+): Promise<PiNote> {
+  if (!id) throw new AppError(PI_ERRORS.invalidInput, 400);
+  const parsed = piNoteOverwriteSchema.safeParse(body);
+  if (!parsed.success) throw new AppError(PI_ERRORS.invalidInput, 400);
+  const result = await overwriteNote(db, ownerUserId, id, parsed.data);
+  if (result.kind === "not_found") throw new AppError(PI_ERRORS.notFound, 404);
+  if (result.kind === "too_long") throw new AppError(PI_ERRORS.invalidInput, 400);
+  return result.note;
+}
+
 export async function deletePiNoteHandler(
   db: PiDb,
   ownerUserId: string,
@@ -432,6 +458,60 @@ export async function searchPiNotesHandler(
   const trimmed = query.trim();
   if (trimmed === "") throw new AppError(PI_ERRORS.invalidInput, 400);
   return {entries: await searchNotes(db, ownerUserId, trimmed)};
+}
+
+// ── 项目（ADR-0085）──────────────────────────────────────────
+
+export async function listPiProjectsHandler(db: PiDb, ownerUserId: string): Promise<{entries: PiProject[]}> {
+  return {entries: await listProjects(db, ownerUserId)};
+}
+
+export async function createPiProjectHandler(
+  db: PiDb,
+  ownerUserId: string,
+  body: unknown,
+): Promise<PiProject> {
+  const parsed = piProjectCreateSchema.safeParse(body);
+  if (!parsed.success) throw new AppError(PI_ERRORS.invalidInput, 400);
+  return createProject(db, ownerUserId, randomShortUUID(), parsed.data);
+}
+
+export async function getPiProjectHandler(
+  db: PiDb,
+  ownerUserId: string,
+  id: string,
+): Promise<PiProject> {
+  if (!id) throw new AppError(PI_ERRORS.invalidInput, 400);
+  const project = await getProject(db, ownerUserId, id);
+  if (!project) throw new AppError(PI_ERRORS.notFound, 404);
+  return project;
+}
+
+export async function updatePiProjectHandler(
+  db: PiDb,
+  ownerUserId: string,
+  id: string,
+  body: unknown,
+): Promise<PiProject> {
+  if (!id) throw new AppError(PI_ERRORS.invalidInput, 400);
+  const parsed = piProjectUpdateSchema.safeParse(body);
+  if (!parsed.success || Object.keys(parsed.data).length === 0) {
+    throw new AppError(PI_ERRORS.invalidInput, 400);
+  }
+  const result = await updateProject(db, ownerUserId, id, parsed.data);
+  if (result.kind === "not_found") throw new AppError(PI_ERRORS.notFound, 404);
+  return result.project;
+}
+
+export async function deletePiProjectHandler(
+  db: PiDb,
+  ownerUserId: string,
+  id: string,
+): Promise<{deleted: true}> {
+  if (!id) throw new AppError(PI_ERRORS.invalidInput, 400);
+  const ok = await deleteProject(db, ownerUserId, id);
+  if (!ok) throw new AppError(PI_ERRORS.notFound, 404);
+  return {deleted: true};
 }
 
 /** 列表 limit 统一夹到 [1, 200]，非法值回落默认，不因参数畸形抛 500。 */

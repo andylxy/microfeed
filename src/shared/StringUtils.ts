@@ -495,6 +495,9 @@ export const ADMIN_URLS = {
     adminUrl(`ajax/pi/notes/${id}`, browserAdminPath()),
   ajaxPiNoteSearch: (query: string) =>
     adminUrl(`ajax/pi/notes/search?q=${encodeURIComponent(query)}`, browserAdminPath()),
+  ajaxPiProjects: () => adminUrl("ajax/pi/projects", browserAdminPath()),
+  ajaxPiProject: (id: string) =>
+    adminUrl(`ajax/pi/projects/${id}`, browserAdminPath()),
   ajaxPiTasks: () => adminUrl("ajax/pi/tasks", browserAdminPath()),
   ajaxPiTask: (id: string) =>
     adminUrl(`ajax/pi/tasks/${id}`, browserAdminPath()),

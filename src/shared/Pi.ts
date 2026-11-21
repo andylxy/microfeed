@@ -138,6 +138,20 @@ export interface PiNote {
   updatedAt: string;
 }
 
+// ── 项目（pi_note_project，ADR-0085）─────────────────────────
+/** 项目状态（ADR-0085）：与 talorys Project 四态一致。 */
+export const PI_PROJECT_STATUSES = ["active", "paused", "completed", "archived"] as const;
+export type PiProjectStatus = (typeof PI_PROJECT_STATUSES)[number];
+
+export interface PiProject {
+  id: string;
+  name: string;
+  description: string;
+  status: PiProjectStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
 // ── 任务（pi_task）────────────────────────────────────────────
 /** 任务状态（ADR-0084）：todo / in_progress / done 三态，DB 直接存文本。 */
 export type PiTaskStatus = "todo" | "in_progress" | "done";
@@ -288,6 +302,28 @@ export const piNoteUpdateSchema = z.object({
   content: z.string().min(1).max(PI_NOTE_CONTENT_MAX).optional(),
   updateNote: z.string().trim().max(500).optional(),
   projectKey: z.string().trim().max(64).optional(),
+});
+
+/**
+ * 整段覆盖正文（ADR-0085，1:1 复刻 talorys PATCH）：`content` 允许空串 = 清空。
+ * 与追加 schema 分开，PUT body 带 `mode:"overwrite"` 时走覆盖，旧调用方不变。
+ */
+export const piNoteOverwriteSchema = z.object({
+  content: z.string().max(PI_NOTE_CONTENT_MAX),
+  title: z.string().trim().max(200).optional(),
+  projectKey: z.string().trim().max(64).optional(),
+});
+
+/** 项目 CRUD schema（ADR-0085）：name 1–200、description 0–2000、status 四态。 */
+export const piProjectCreateSchema = z.object({
+  name: z.string().trim().min(1).max(200),
+  description: z.string().trim().max(2000).optional(),
+  status: z.enum(PI_PROJECT_STATUSES).optional(),
+});
+export const piProjectUpdateSchema = z.object({
+  name: z.string().trim().min(1).max(200).optional(),
+  description: z.string().trim().max(2000).optional(),
+  status: z.enum(PI_PROJECT_STATUSES).optional(),
 });
 
 // ── 任务 schema ───────────────────────────────────────────────

@@ -618,6 +618,16 @@ export const RBAC_PERMISSION_DOCS: Readonly<Record<string, RbacPermissionDoc>> =
     gates: ["写类 ajax（notes CRUD / purge）"],
     caveats: ["只授 super_admin（走通配 *）。", "写留 pi_action_log 可回滚。"],
   },
+  "content:pi-projects:read": {
+    summary: "读取 Pi 笔记页的项目列表（ADR-0085）。没有这个码，projects 列表被拒（403）。",
+    gates: ["读类 ajax（projects 列表）"],
+    caveats: ["只授 super_admin（走通配 *）。", "与 content:pi-projects:manage 分开授权。"],
+  },
+  "content:pi-projects:manage": {
+    summary: "在 Pi 笔记页新建 / 改名 / 改状态 / 删除项目（ADR-0085）。删项目只取消笔记归类、不删笔记。",
+    gates: ["写类 ajax（projects CRUD）"],
+    caveats: ["只授 super_admin（走通配 *）。", "写留 pi_action_log 可回滚。"],
+  },
   "content:pi-tasks:read": {
     summary: "打开 Pi 任务子页并读取任务列表。没有这个码，pi/tasks 被拒（403）。",
     gates: ["页面 pi/tasks", "读类 ajax（tasks 列表）"],
