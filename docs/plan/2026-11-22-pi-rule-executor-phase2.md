@@ -1,6 +1,6 @@
 # 功能：Pi 规则执行器 Phase 2——模板建任务、确定性判据 DSL、真自动标 done
 
-- **状态**：✅ 已完成（2026-11-22，commit `<待回填>`）
+- **状态**：✅ 已完成（2026-11-22，commit `98a5b43`）
 - **日期**：2026-11-22
 - **关联 ADR**：[ADR-0090](../novel-cms/adr/0090-pi-executor-deterministic-criteria.md)（本轮新增）
 - **前序**：[Phase 1 plan](./2026-11-22-pi-rule-executor-task-closure.md) · [ADR-0089](../novel-cms/adr/0089-pi-rule-executor-task-closure.md)（已实现，commit `421078f`）
@@ -111,7 +111,7 @@ Phase 2 就补这四处。
     - 重复幂等键 → `UNIQUE constraint failed: pi_task.owner_user_id, pi_task.ext3`（fast-fail，不 upsert）
       - 2 条 NULL `ext3` → 均插入成功；2 条空串 → 唯一约束冲突（据此决定人手建任务写 NULL）
   - **代码评审核对（双轴 code-review，2026-11-22）**：抓出 3 处硬问题并已修——① `checklistComplete` 后判通道不可达（白名单无改任务内容的工具）→ 新增 `writeTaskUpdate`；② `completeTaskByRule` 同秒重放会重复写审计/用量 → 加早退 + guard 追加 `NOT EXISTS` 审计判据；③ `ensureTemplateTask` 在 `startRun` 前抛错会冒泡打断 `scanDueRules` 整轮 → 用 `executorResolveError` 接住后走统一 failed 路径。
-  - commit hash：<待回填>
+  - commit hash：`98a5b43`（分支 `feature/pi-ai-module`，25 文件 `1695 insertions(+), 138 deletions(-)`，含 ADR-0090 / 本 plan / 迁移 0214 / 测试）
 - 结果：三条确定性判据（`manual` / `duePassed` / `checklistComplete`）+ 模板幂等建任务 + 预判/后判双通道自动闭环 + 任务级开关全部落地；`manual` 判据在 `autoCompletable=true` 之上仍强制 HITL，开关无法绕过人确认。
 - 遗留：门禁 `.microfeed-gate-subset` 由用户手动触发；「同项目下任务全部完成」判据未做（ADR-0090 D1 明确不在本期）；模板仅支持 `{{date}}` 一个占位符；`src/shared/DateTime.ts` 至今未提交（见下方「已知仓库缺口」）。
 
