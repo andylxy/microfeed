@@ -2,7 +2,7 @@
 
 - **日期**：2026-11-21
 - **类型**：修改（含 1 个缺陷修复）
-- **状态**：✅ 已完成（含同日追加的第二轮三项）
+- **状态**：✅ 已完成（含同日追加的第二、三轮）
 - **关联**：ADR-0086（笔记标签）、`docs/plan/2026-11-21-pi-notes-tags-markdown-editor.md`
 
 ## 背景（用户原话）
@@ -64,6 +64,27 @@
   - **标签平铺多选**：标签区平铺「习惯」「规则」虚线块，逐个点击 → 各变成带 × 的已选 Badge（`移除标签 习惯`/`移除标签 规则`），两标签同时选中（多选）；`×` 可摘除回未选态。测试标签已全部摘除、标题已改回 `PROBE_REL`，无残留。
   - 浏览器快照临时文件已删除（`.agent-tmp/playwright-output/`）。
 
+## 第三轮（同日追加）：详情页默认「写作」/ 预览态项目·标签只读
+
+用户追加两项：①`/admin/pi/notes/` 详情页打开**默认激活「写作」**，不要自动跳「预览」；②**预览态**下项目与标签也一并改为**只读**，不可再改。
+
+### 落点与改动
+
+| 文件 | 改动 |
+| --- | --- |
+| `src/components/admin/pi/PiNoteEditor.tsx` | ①`mode` 初值由 `note.content === "" ? "edit" : "preview"` 改为恒 `"edit"`（即便已有正文也不再自动进预览，看预览由用户自己点「预览」分段）；②预览态项目块渲染纯文本 `projectValue?.label`（兜底「无项目」），不再渲染 `AdminSelect`；③预览态标签区只渲染已选标签的只读 `PiTagBadge`（不传 `onRemove`，无 × 摘除），隐藏未选虚线可点块与达上限提示；写作态保持原可交互 `AdminSelect` + 平铺多选色块 |
+
+### 完成记录（证据）
+
+- `./node_modules/.bin/tsc --noEmit` → 退出码 **0**（首次报 `projectValue possibly undefined`，改用可选链 + 兜底后通过）。
+- `scripts/check-i18n.ts` → `referenced keys 2643`、`en / zh-CN 3257 / 3257`、`i18n check passed`（本轮零 i18n 键增删）。
+- `git diff --check` → 无输出。
+- `vitest run tests/unit/pi-i18n-keys.test.ts` → 9/9 passed（`PiNoteEditor` 无专属组件测试，取最相关 pi 键名测试）。
+- Playwright 实测（`http://127.0.0.1:4321/admin/pi/notes`，1600×900）：
+  - **默认写作**：点开 PROBE_REL → 分段控件 `写作 [pressed]`、`预览` 未激活；项目为可交互 combobox、标签为可点虚线块（写作态原样）。
+  - **预览只读**：点「预览」→ 项目从 combobox 变纯文本 `generic "项目"`「无项目」（无「Open 项目」按钮）；贴上「习惯」「规则」两标签后，预览态标签组渲染为 `generic` 只读徽章（无「移除标签 ×」按钮），未选虚线块与上限提示均不出现。
+  - 测试标签已全部摘除，PROBE_REL 恢复原状；浏览器快照临时文件已删除（`.agent-tmp/playwright-output/`）。
+
 ## 已知未做
 
-- 无。第二轮把原先搁置的「双击就地改名」「阅读宽度开关」都已补齐；标签多选已按平铺范式落地。
+- 无。第三轮把「默认写作」「预览态项目/标签只读」都已补齐。

@@ -185,6 +185,9 @@ export const SNAPSHOT_TABLES = {
     "pi_fact",
     "pi_fact_review",
     "pi_note",
+    // 笔记项目（migration 0210，ADR-0085）：用户自建的分类，笔记经 project_key 引用；
+    // 恢复后要保留，否则笔记归属全部落空。
+    "pi_note_project",
     // 二期三表（migration 0205）。任务与提醒规则是用户自建内容，恢复后要保留；
     // 自动写审计（`pi_action_log`）与 ext_api_access_log 同性质——无过期的流水，
     // 「谁在什么时候让 agent 写了什么」必须跨快照边界存活，回滚也依赖它。
@@ -249,16 +252,20 @@ export const SNAPSHOT_TABLES = {
     // 同一 `(email, purpose)` 只认最新未过期的一条 —— 不值得跨快照边界携带。
     "ext_email_otp",
     // Pi 助手里「恢复后应当作废」的四张表（migration 0205，ADR-0077）：
-    // - `pi_rule_run`：执行记录，按 started_at 淘汰到 500 条，纯历史；
+    // - `pi_rule_run`：执行记录，按「每规则 200 + 全局 2000」淘汰，纯历史；
     // - `pi_pending_action`：待人工确认的规则变更，带 14 天 TTL —— 恢复后早已过期的
     //   提议不该再被确认一次；
     // - `pi_usage_daily`：按 UTC 日累加的计数，与 webhook_daily_usage 同性质；
+    // - `pi_notification`（migration 0211）：通知记录，每账号留 500 条，且每条指向
+    //   一次具体执行的 `run_id`；`pi_rule_run` 归 ephemeral，恢复后这些通知只会变成
+    //   「点开看不到来源」的死链，故同样不跨快照边界；
     // - `pi_ai_provider`（ADR-0082）：key 密文绑定本部署 `UPLOAD_SIGNING_KEY`，
     //   与 webhook_endpoints / ext_cloud_usage_token 同理 —— 跨部署恢复解不开密文，
     //   只带走配置会得到一堆「配了但连不上」的行，需在新站重新录入 key。
     "pi_rule_run",
     "pi_pending_action",
     "pi_usage_daily",
+    "pi_notification",
     "pi_ai_provider",
   ],
   internal: ["_cf_KV", "d1_kv"],

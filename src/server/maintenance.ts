@@ -2,7 +2,7 @@ import {runWebhookScheduledMaintenance} from "@/server/webhooks/events";
 import type {PiDb} from "@/server/pi/types";
 import {scanDueRules} from "@/server/pi/scheduling";
 import {createAgentPromptRunner} from "@/server/pi/providers";
-import {pruneRuleRuns} from "@/server/pi/store";
+import {pruneNotifications, pruneRuleRuns} from "@/server/pi/store";
 import {pruneActionLogs} from "@/server/pi/action-log";
 import {expirePendingActions} from "@/server/pi/pending-actions";
 import {randomShortUUID} from "@/shared/StringUtils";
@@ -66,9 +66,17 @@ export async function pruneRetainedLogs(
   ]);
 }
 
-/** 每天 UTC 0 点跑一次重活（与 webhook 的每日清理同一判定）。 */
+/**
+ * 每天 UTC 0 点**整**跑一次重活。
+ *
+ * 必须同时判时与分：cron 从每小时改成每分钟后，`getUTCHours() === 0` 在 UTC 0 点
+ * 那一小时内会连续命中 60 次，5 类重活（pruneRetainedLogs 的 4 条 DELETE、
+ * webhook 每日清理、pruneRuleRuns、pruneActionLogs、expirePendingActions）
+ * 各多跑 59 遍，纯浪费 D1 写入配额。
+ */
 export function isDailyMaintenanceDue(scheduledTime: number): boolean {
-  return new Date(scheduledTime).getUTCHours() === 0;
+  const at = new Date(scheduledTime);
+  return at.getUTCHours() === 0 && at.getUTCMinutes() === 0;
 }
 
 /**
@@ -87,18 +95,18 @@ export async function runScheduledMaintenance(
   if (runtimeEnv.WEBHOOK_QUEUE) {
     await runWebhookScheduledMaintenance(runtimeEnv, scheduledTime);
   }
-  // Pi 提醒规则（ADR-0077，分支 3/3）：每小时扫到期规则；执行记录裁剪跟每日重活同批。
+  // Pi 提醒规则（ADR-0077，分支 3/3）：每分钟扫到期规则；执行记录与通知裁剪跟每日重活同批。
   await runPiRuleMaintenance(runtimeEnv, scheduledTime);
 }
 
 /**
- * Pi 提醒规则扫描 + 审计/待确认的每日清理。
+ * Pi 提醒规则扫描 + 审计/待确认/通知的每日清理。
  *
- * 复用已有每小时 cron，不新增 DO alarm：规则最坏延迟 3599 秒。
- * 错过补跑只跑 1 次（`reconcileMissedRuns`），不追补历史触发点。
+ * 复用既有 cron，不新增 DO alarm：每分钟一轮，规则最坏延迟 59 秒（ADR-0077 D2 已修订）。
+ * 错过补跑只跑 1 次（`shouldRunMissed`），不追补历史触发点。
  * 无规则时 `dueRules` 返回 0 行，开销是一次走索引的点查。
- * 三件重活挂 `isDailyMaintenanceDue`（UTC 0 点）：执行记录留 500、审计留 2000、
- * 过期的待确认动作置 failed（TTL 14 天）。
+ * 四件重活挂 `isDailyMaintenanceDue`（UTC 0 点整）：执行记录按每规则 200 + 全局 2000、
+ * 审计留 2000、通知按账号留 500、过期的待确认动作置 failed（TTL 14 天）。
  */
 async function runPiRuleMaintenance(
   runtimeEnv: Env,
@@ -112,6 +120,7 @@ async function runPiRuleMaintenance(
   );
   if (isDailyMaintenanceDue(scheduledTime)) {
     await pruneRuleRuns(db);
+    await pruneNotifications(db);
     await pruneActionLogs(db);
     await expirePendingActions(db, new Date(scheduledTime));
   }

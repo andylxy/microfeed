@@ -74,7 +74,9 @@ export function PiNoteEditor({
   const [content, setContent] = useState(note.content);
   const [projectKey, setProjectKey] = useState(note.projectKey);
   const [noteTags, setNoteTags] = useState<string[]>(note.tags ?? []);
-  const [mode, setMode] = useState<Mode>(note.content === "" ? "edit" : "preview");
+  // 打开笔记默认进「写作」态（用户要求）：即便笔记已有正文也不再自动跳到预览，
+  // 需看预览由用户自己点「预览」分段。
+  const [mode, setMode] = useState<Mode>("edit");
   // 阅读宽度：超宽屏（>1600px）正文行太长时收窄到阅读列宽；偏好存 localStorage，
   // 切笔记/刷新后保留（编辑器按 key={note.id} 重挂，状态本身不跨笔记存）。
   const [narrowReading, setNarrowReading] = useState(() => readReadingWidthPref());
@@ -317,19 +319,32 @@ export function PiNoteEditor({
             )}
           </div>
 
-          <div className="mt-3 w-44 max-w-full">
-            <AdminSelect
-              ariaLabel={t("pi.notes.project")}
-              options={projectOptions}
-              value={projectValue}
-              onChange={(option) => setProjectKey(option.value)}
-            />
-          </div>
+          {/* 预览态项目/标签只读（用户要求）：预览只看不改，项目显纯文本、标签不可摘/不可贴；
+              回「写作」分段才恢复可编辑。 */}
+          {mode === "preview" ? (
+            <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+              <span aria-label={t("pi.notes.project")}>{projectValue?.label ?? t("pi.notes.noProject")}</span>
+            </div>
+          ) : (
+            <div className="mt-3 w-44 max-w-full">
+              <AdminSelect
+                ariaLabel={t("pi.notes.project")}
+                options={projectOptions}
+                value={projectValue}
+                onChange={(option) => setProjectKey(option.value)}
+              />
+            </div>
+          )}
 
           {/* 标签多选（ADR-0086）：字典平铺成色块——已选上色、点 × 摘除；未选灰虚线、点一下就贴上，
-              天然多选（参考记忆页「新增记忆」的分类快捷填入平铺范式，比下拉少一步展开）。 */}
+              天然多选（参考记忆页「新增记忆」的分类快捷填入平铺范式，比下拉少一步展开）。
+              预览态只渲染已选标签的只读徽章（无 × ），隐藏未选虚线块与上限提示。 */}
           <div className="mt-3 flex flex-wrap items-center gap-1.5" role="group" aria-label={t("pi.notes.tags")}>
-            {tags.length === 0 ? (
+            {mode === "preview" ? (
+              tags.filter((tag) => noteTags.includes(tag.id)).map((tag) => (
+                <PiTagBadge key={tag.id} name={tag.name} />
+              ))
+            ) : tags.length === 0 ? (
               <span className="text-xs text-muted-foreground">{t("pi.notes.noTagDictionary")}</span>
             ) : (
               tags.map((tag) => noteTags.includes(tag.id) ? (
@@ -355,7 +370,7 @@ export function PiNoteEditor({
               ))
             )}
           </div>
-          {atTagLimit && tags.length > 0 && (
+          {mode === "edit" && atTagLimit && tags.length > 0 && (
             <p className="mt-1.5 text-xs text-muted-foreground">
               {t("pi.notes.tagLimitReached", {max: PI_NOTE_TAGS_MAX})}
             </p>

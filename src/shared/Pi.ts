@@ -16,6 +16,8 @@
 
 import {z} from "zod";
 
+import {normalizeDueAt} from "./PiDueAt";
+
 // ── 会话 ──────────────────────────────────────────────────────
 export interface PiSessionAdmin {
   id: string;
@@ -251,9 +253,14 @@ export interface PiRule {
   nextRunAt: string | null;
   lastRunAt: string | null;
   runCount: number;
+  /** 上一次执行的结局（`ok` / `failed` / `null` 表示从未执行）。
+   *  用途：连续失败只在首次发通知，避免每分钟失败的规则刷屏（D07）。 */
+  lastStatus: PiRuleLastStatus;
   createdAt: string;
   updatedAt: string;
 }
+
+export type PiRuleLastStatus = "ok" | "failed" | null;
 
 export type PiRuleRunStatus = "running" | "ok" | "failed";
 
@@ -267,6 +274,112 @@ export interface PiRuleRun {
   error: string | null;
 }
 
+// ── 通知（pi_notification）────────────────────────────────────
+
+/** 通知对应的执行结局：`ok` = 有内容要给人看，`failed` = 执行出错。 */
+export type PiNotificationStatus = "ok" | "failed";
+
+export interface PiNotification {
+  id: string;
+  ruleId: string;
+  runId: string;
+  /** 产生这条通知的规则类型，写入时快照进 `ext1`（规则后来删了也还能展示图标）。 */
+  kind: PiRuleKind;
+  /** 执行结局，写入时快照进 `ext2`；前端据此决定是否打「执行失败」红标。 */
+  status: PiNotificationStatus;
+  title: string;
+  /** 正文只存执行结果原文。失败文案由前端按 `status` 渲染，库里不掺界面措辞。 */
+  body: string;
+  readAt: string | null;
+  createdAt: string;
+}
+
+// ── 摘要通知的结构化正文（pi.digest.v1）────────────────────────
+//
+// 摘要（digest）规则的通知正文存结构化 JSON，前端元素化渲染（概要元素行 +
+// 原位展开分段卡片），每段以卡片元素呈现。措辞（章节标题 / 优先级 /
+// 概要句 / 逾期天数）一律不进库，由前端按 i18n 渲染；库里只放稳定 token
+// （任务标题、dueAt、priority、算好的 daysOverdue）。老通知没有 `format` 标记，
+// 按旧 markdown 渲染（向后兼容，不丢历史）。
+
+/** 结构化摘要正文的格式标记，写进 `body` JSON 的 `format` 字段。 */
+export const PI_DIGEST_NOTIFICATION_FORMAT = "pi.digest.v1";
+
+/** 摘要的一个章节：`overdue` = 已逾期，`dueToday` = 今天到期。 */
+export type PiDigestSectionType = "overdue" | "dueToday";
+
+/** 摘要章节里的一条任务。`priority` / `daysOverdue` 是稳定 token，措辞由前端拼。 */
+export interface PiDigestTask {
+  title: string;
+  /** UTC `YYYY-MM-DD HH:MM:SS`，仅用于展开后展示原始到期时刻。 */
+  dueAt: string;
+  /** 小写稳定 token，前端按 i18n 映射成「高 / 紧急 / 中 / 低」。空串 = 无优先级。 */
+  priority: string;
+  /** 已逾期天数（后端算好），仅 overdue 段有值；前端只拼「逾期 N 天」。 */
+  daysOverdue: number;
+}
+
+/** 摘要的一个章节。`count` 是该段总数（含被截断的），`tasks` 是展示的明细。 */
+export interface PiDigestSection {
+  type: PiDigestSectionType;
+  count: number;
+  tasks: PiDigestTask[];
+}
+
+/** 摘要通知的结构化正文。 */
+export interface PiDigestNotification {
+  opening: string;
+  /** 全站未完成待办数（尾行「还有 N 件没完成」用）。 */
+  totalOpen: number;
+  sections: PiDigestSection[];
+}
+
+/**
+ * 判一段通知 `body` 是不是结构化摘要正文。
+ *
+ * 只有 digest 规则、且 `body` 是带 `pi.digest.v1` 标记的合法 JSON 才返回结构；
+ * 否则返回 null，调用方按旧 markdown 渲染。解析失败一律回落 null，不抛错
+ * （fast-fail 用在写路径，读路径坏一条不能让整个通知列表崩）。
+ */
+export function parseDigestNotification(body: string): PiDigestNotification | null {
+  const trimmed = body.trim();
+  if (!trimmed.startsWith("{")) return null;
+  let raw: unknown;
+  try {
+    raw = JSON.parse(trimmed);
+  } catch {
+    return null;
+  }
+  if (typeof raw !== "object" || raw === null) return null;
+  const record = raw as Record<string, unknown>;
+  if (record.format !== PI_DIGEST_NOTIFICATION_FORMAT) return null;
+  if (typeof record.totalOpen !== "number" || !Array.isArray(record.sections)) return null;
+  if (typeof record.opening !== "string") return null;
+
+  const sections: PiDigestSection[] = [];
+  for (const item of record.sections) {
+    if (typeof item !== "object" || item === null) return null;
+    const section = item as Record<string, unknown>;
+    if (section.type !== "overdue" && section.type !== "dueToday") return null;
+    if (typeof section.count !== "number" || !Array.isArray(section.tasks)) return null;
+    const tasks: PiDigestTask[] = [];
+    for (const taskItem of section.tasks) {
+      if (typeof taskItem !== "object" || taskItem === null) return null;
+      const task = taskItem as Record<string, unknown>;
+      if (typeof task.title !== "string" || typeof task.dueAt !== "string") return null;
+      if (typeof task.priority !== "string" || typeof task.daysOverdue !== "number") return null;
+      tasks.push({
+        title: task.title,
+        dueAt: task.dueAt,
+        priority: task.priority,
+        daysOverdue: task.daysOverdue,
+      });
+    }
+    sections.push({type: section.type, count: section.count, tasks});
+  }
+  return {opening: record.opening, totalOpen: record.totalOpen, sections};
+}
+
 // ── Zod schema（校验真源） ─────────────────────────────────────
 export const PI_PROMPT_MAX_LENGTH = 8000;
 export const PI_DO_NAME_PREFIX = "pi:";
@@ -278,6 +391,36 @@ export const PI_MEMORY_MAX_FACTS = 8;
 export const PI_MEMORY_MAX_PREFERENCES = 4;
 export const PI_PENDING_ACTION_TTL_MS = 14 * 24 * 3600_000;
 export const PI_RULE_MAX_DAYS = 400;
+/** 单条规则保留的执行记录条数（D06）：全局 500 在每分钟 cron 下会把历史刷成 8 小时。 */
+export const PI_RULE_RUN_KEEP_PER_RULE = 200;
+/** 执行记录全局上限（防止规则条数无限增长把整表撑大）。 */
+export const PI_RULE_RUN_KEEP_GLOBAL = 2000;
+/** 单次执行结果落库长度上限（D05）：AI 输出无长度上限，不截断最坏单表 25 MB。 */
+export const PI_RULE_RUN_RESULT_MAX = 8000;
+/** 每账号通知保留条数。 */
+export const PI_NOTIFICATION_KEEP = 500;
+/**
+ * 表单「执行太频繁」提示的阈值（分钟）。
+ *
+ * 每天条数 = 1440 / 间隔；间隔 < 30 时每天 > 48 条，10 天内必触到 500 条上限。
+ * 前端只在间隔小于该值时才显示提示，避免正常配置被文案打扰。
+ */
+export const PI_NOTIFICATION_HIGH_FREQUENCY_MINUTES = 30;
+/** 单条通知正文上限：通知中心一次列 50 条，照搬 8000 字符会让首屏拉到 400 KB 文本。 */
+export const PI_NOTIFICATION_BODY_MAX = 2000;
+/** 通知列表默认 / 最大页大小。 */
+export const PI_NOTIFICATION_PAGE_SIZE = 50;
+export const PI_NOTIFICATION_PAGE_SIZE_MAX = 200;
+/** 同规则正在执行的时间窗：窗内不重复开跑（D08），超出窗口视为崩溃残留并回收。 */
+export const PI_RULE_RUNNING_STALE_MS = 5 * 60_000;
+/** 摘要每段最多列出的条数（D05），其余折成「还有 N 条」。 */
+export const PI_DIGEST_SECTION_LIMIT = 20;
+/** 摘要开场白（规则 message）在结构化正文里的封顶长度：撑满 2000 会把任务明细挤没。 */
+export const PI_DIGEST_OPENING_MAX = 200;
+/** cron 单轮扫描到期规则的条数上限（D13）：每条 4–5 次 D1 子请求。 */
+export const PI_RULE_DUE_LIMIT = 100;
+/** cron 单轮最多执行的 agent_prompt 条数（每次都是一次 AI 调用）。 */
+export const PI_RULE_AGENT_PROMPT_PER_TICK = 20;
 export const PI_ACTION_LOG_KEEP = 2000;
 export const PI_ACTION_FLAG_RULES = ["supersede", "delete", "cross_project"] as const;
 export const PI_PROVIDER_RETRYABLE_STATUS = [429, 500, 502, 503, 504] as const;
@@ -414,11 +557,28 @@ export function piTaskPriorityFromDb(value: number): PiTaskPriority {
   return "low";
 }
 
+/**
+ * `due_at` 的唯一写入口径（D04）。
+ *
+ * 库里同时存在过 `2026-11-21 23:59:59`、`2026-11-21T23:59:59Z`、`2026/12/01` 三种写法时，
+ * 摘要与逾期筛选用的字符串比较会在第 11 个字符（空格 0x20 vs `T` 0x54）判错。
+ * 这里统一归一成 `YYYY-MM-DD HH:MM:SS`（UTC，19 字符定长），空串归成 null（= 无截止）。
+ */
+const piDueAtSchema = z.string().trim().max(40).transform((value, context) => {
+  if (value === "") return null;
+  const normalized = normalizeDueAt(value);
+  if (normalized === null) {
+    context.addIssue({code: "custom", message: "invalid due_at format"});
+    return z.NEVER;
+  }
+  return normalized;
+});
+
 export const piTaskCreateSchema = z.object({
   title: z.string().trim().min(1).max(200),
   description: z.string().max(5000).optional(),
   priority: z.enum(PI_TASK_PRIORITIES).optional(),
-  dueAt: z.string().trim().max(40).optional(),
+  dueAt: piDueAtSchema.optional(),
   projectKey: z.string().trim().max(64).optional(),
 });
 
@@ -427,13 +587,12 @@ export const piTaskUpdateSchema = z.object({
   description: z.string().max(5000).optional(),
   status: z.enum(PI_TASK_STATUSES).optional(),
   priority: z.enum(PI_TASK_PRIORITIES).optional(),
-  dueAt: z.string().trim().max(40).nullable().optional(),
+  dueAt: piDueAtSchema.nullable().optional(),
   projectKey: z.string().trim().max(64).optional(),
 });
 
 // ── 规则 schema ───────────────────────────────────────────────
 export const PI_RULE_KINDS = ["reminder", "digest", "agent_prompt"] as const;
-export const PI_RULE_RUN_KEEP = 500;
 
 export const piRuleCreateSchema = z.object({
   name: z.string().trim().min(1).max(200),
@@ -452,6 +611,17 @@ export const piRuleUpdateSchema = z.object({
   timezone: z.string().trim().max(64).optional(),
   enabled: z.boolean().optional(),
 });
+
+/**
+ * 标记已读的两种 body 形状，二选一：单条 `{id}` 或全部 `{all:true}`。
+ *
+ * 用 union 收口校验：换成「两个可选字段 + handler 里手工判断」，`{}` 与 `{id:""}`
+ * 会穿过 schema 进到业务层才报错，错误位置离调用方更远。
+ */
+export const piNotificationReadSchema = z.union([
+  z.object({all: z.literal(true)}),
+  z.object({id: z.string().trim().min(1)}),
+]);
 
 // ── 审计（pi_action_log）──────────────────────────────────────
 /**

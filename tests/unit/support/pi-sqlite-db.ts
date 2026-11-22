@@ -23,6 +23,7 @@ const MIGRATIONS = [
   "0203_seed_pi.sql",
   "0204_seed_pi_facts_notes.sql",
   "0205_schema_pi_tasks_rules.sql",
+  "0211_schema_pi_notification.sql",
 ];
 
 /** 从迁移文件里抽出 `pi_*` 的建表/建索引语句（跳过虚拟表与触发器）。 */
@@ -111,7 +112,7 @@ export class PiSqliteDb implements PiDb {
   }
 }
 
-/** 建好 0204 / 0205 全部 `pi_*` 表与索引，并叠加 ADR-0082（0208）两列的空库。 */
+/** 建好 0204 / 0205 / 0211 全部 `pi_*` 表与索引，并叠加 0208 两列 + 0211 一列的空库。 */
 export function emptyPiDatabase(): PiSqliteDb {
   const db = new PiSqliteDb();
   for (const statement of piDdl()) db.database.exec(statement);
@@ -119,5 +120,7 @@ export function emptyPiDatabase(): PiSqliteDb {
   // 与真实迁移后的表结构一致（api_key_cipher / api_key_hint）。
   db.database.exec("ALTER TABLE pi_ai_provider ADD COLUMN api_key_cipher TEXT");
   db.database.exec("ALTER TABLE pi_ai_provider ADD COLUMN api_key_hint TEXT");
+  // 0211 的 ALTER（pi_rule.last_status）：piDdl() 只抽 CREATE，补在这里与真库一致。
+  db.database.exec("ALTER TABLE pi_rule ADD COLUMN last_status TEXT");
   return db;
 }

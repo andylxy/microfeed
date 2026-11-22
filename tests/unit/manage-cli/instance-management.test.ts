@@ -906,7 +906,8 @@ describe("first-class local instances", () => {
     expect(saved?.webhooks).toMatchObject({state: "unprovisioned"});
     expect(generated).not.toContain('"WEBHOOK_QUEUE"');
     expect(generated).toContain('"queues": {"consumers": [], "producers": []}');
-    expect(generated).toContain('"crons": []');
+    // webhooks 关也保留每分钟 cron：Pi 自动化随部署内置，需要亚小时级触发。
+    expect(generated).toContain('"crons": ["*/1 * * * *"]');
     expect(generated).not.toContain('"WEBHOOK_SECRET_KEY"');
 
     await commands.devCommand({instance: "webhook-local"}, runner);
@@ -922,7 +923,7 @@ describe("first-class local instances", () => {
       instance: "webhook-local",
     }, runner);
     expect(generatedDuringDev[1]).not.toContain('"WEBHOOK_QUEUE"');
-    expect(generatedDuringDev[1]).toContain('"crons": []');
+    expect(generatedDuringDev[1]).toContain('"crons": ["*/1 * * * *"]');
     expect((await config.readConfig(false, "webhook-local"))?.webhooks)
       .toMatchObject({state: "unprovisioned"});
 
@@ -945,7 +946,7 @@ describe("first-class local instances", () => {
     expect(saved?.webhooks?.queueName).toBe("microfeed-webhook-local-webhooks");
     expect(generated).toContain('"binding": "WEBHOOK_QUEUE"');
     expect(generated).toContain('"max_retries": 5');
-    expect(generated).toContain('"0 * * * *"');
+    expect(generated).toContain('"*/1 * * * *"');
     expect(generated).toContain('"WEBHOOK_SECRET_KEY"');
   });
 

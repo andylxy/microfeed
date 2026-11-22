@@ -15,6 +15,7 @@ import type {
   PiFact,
   PiFactReview,
   PiNote,
+  PiNotification,
   PiRule,
   PiRuleRun,
   PiSessionAdmin,
@@ -26,8 +27,10 @@ import type {
   PiAiApiType,
   PiFactReviewAction,
   PiFactStatus,
+  PiNotificationStatus,
   PiProject,
   PiRuleKind,
+  PiRuleLastStatus,
   PiTaskPriority,
   PiTaskStatus,
 } from "@/shared/Pi";
@@ -37,8 +40,12 @@ import {
   PI_MEMORY_MAX_FACTS,
   PI_NOTE_CONTENT_MAX,
   PI_NOTE_TAGS_MAX,
+  PI_NOTIFICATION_KEEP,
   PI_PROJECT_STATUSES,
-  PI_RULE_RUN_KEEP,
+  PI_RULE_DUE_LIMIT,
+  PI_RULE_KINDS,
+  PI_RULE_RUN_KEEP_GLOBAL,
+  PI_RULE_RUN_KEEP_PER_RULE,
   PI_TASK_PRIORITY_VALUE,
   piTaskPriorityFromDb,
 } from "@/shared/Pi";
@@ -850,11 +857,19 @@ export async function getTask(
   return row ? rowToTask(row) : null;
 }
 
+/**
+ * 新建任务的唯一写入口。
+ *
+ * **`status` 必须显式写**（D17）：`0205` 的 DDL 是 `status TEXT NOT NULL DEFAULT 'open'`，
+ * 而「未完成」的过滤条件是 `status IN ('todo','in_progress')`。任何漏写 `status` 的
+ * INSERT 都会落进 `'open'`，那一行随即在任务页与每日摘要里同时消失，且不报错。
+ * `0209` 只 UPDATE 了存量行，没有改默认值（改默认值要重建表）。
+ */
 export async function createTask(
   db: PiDb,
   ownerUserId: string,
   id: string,
-  input: {title: string; description?: string; priority?: PiTaskPriority; dueAt?: string; projectKey?: string},
+  input: {title: string; description?: string; priority?: PiTaskPriority; dueAt?: string | null; projectKey?: string},
 ): Promise<PiTask> {
   const now = nowIso();
   const task: PiTask = {
@@ -954,6 +969,10 @@ function rowToRule(row: Record<string, unknown>): PiRule {
     nextRunAt: nullableText(row.next_run_at),
     lastRunAt: nullableText(row.last_run_at),
     runCount: Number(row.run_count ?? 0),
+    lastStatus: (() => {
+      const value = nullableText(row.last_status);
+      return value === "ok" || value === "failed" ? value : null;
+    })(),
     createdAt: asText(row.created_at),
     updatedAt: asText(row.updated_at),
   };
@@ -1020,6 +1039,7 @@ export async function createRule(
     nextRunAt: input.nextRunAt ?? null,
     lastRunAt: null,
     runCount: 0,
+    lastStatus: null,
     createdAt: now,
     updatedAt: now,
   };
@@ -1060,8 +1080,9 @@ export async function updateRule(
 }
 
 /**
- * 物理删除规则 + 它的执行记录与待确认提议（ADR-0080）。三张表无外键，单 batch
- * 一起删，避免 pi_rule_run / pi_pending_action 留下指向已消失规则的孤儿行。
+ * 物理删除规则 + 它的执行记录 / 待确认提议 / 通知（ADR-0080）。四张表无外键，
+ * 单 batch 一起删，避免 pi_rule_run / pi_pending_action / pi_notification 留下
+ * 指向已消失规则的孤儿行（D10）。
  */
 export async function deleteRule(
   db: PiDb,
@@ -1077,9 +1098,13 @@ export async function deleteRule(
     db.prepare(
       "DELETE FROM pi_pending_action WHERE owner_user_id = ? AND target_id = ?",
     ).bind(ownerUserId, id),
+    // 通知有 owner 列，直接按 owner + rule 删（在删 pi_rule 之前，顺序不敏感但保持一致）。
+    db.prepare(
+      "DELETE FROM pi_notification WHERE owner_user_id = ? AND rule_id = ?",
+    ).bind(ownerUserId, id),
     db.prepare("DELETE FROM pi_rule WHERE owner_user_id = ? AND id = ?").bind(ownerUserId, id),
   ]);
-  return (results[2]?.meta?.changes ?? 0) > 0;
+  return (results[3]?.meta?.changes ?? 0) > 0;
 }
 
 /** cron 扫描的到期规则：带 `ownerUserId`，agent_prompt 的 runner 才能按账号取 provider。 */
@@ -1089,7 +1114,11 @@ export type PiDueRule = PiRule & {ownerUserId: string};
  * cron 扫描：跨账号取到期规则（管理员规则对所有账号生效，故不带 owner 过滤）。
  * d1scan:ignore 走 pi_rule_due (enabled, next_run_at) 区间索引，只扫已到期行。
  */
-export async function dueRules(db: PiDb, now: string, limit = 200): Promise<PiDueRule[]> {
+export async function dueRules(
+  db: PiDb,
+  now: string,
+  limit = PI_RULE_DUE_LIMIT,
+): Promise<PiDueRule[]> {
   const result = await db.prepare(
     "SELECT * FROM pi_rule WHERE enabled = 1 AND next_run_at IS NOT NULL AND next_run_at <= ? ORDER BY next_run_at ASC, id ASC LIMIT ?",
   ).bind(now, limit).all();
@@ -1099,45 +1128,72 @@ export async function dueRules(db: PiDb, now: string, limit = 200): Promise<PiDu
   }));
 }
 
-/** advanceRule 的 statement 形态：只绑定不执行，供 `fireRule` 用 db.batch 与 finishRun 原子提交。 */
+/**
+ * advanceRule 的 statement 形态：只绑定不执行，供 `fireRule` 用 db.batch 与 finishRun 原子提交。
+ *
+ * 刻意**不写 `updated_at`**（D14）：`listRules` 按 `updated_at DESC` 排序，而每分钟 cron
+ * 都会推进一次游标 —— 若在这里 bump，一条 `every:1` 规则会每分钟跳到列表首位。
+ * `updated_at` 只由 create / update / toggle 这类用户编辑写。
+ */
 export function advanceRuleStatement(
   db: PiDb,
   ruleId: string,
   lastRunAt: string,
   nextRunAt: string | null,
   enabled: boolean,
+  lastStatus: "ok" | "failed",
 ): PiDbPreparedStatement {
   return db.prepare(
-    "UPDATE pi_rule SET last_run_at = ?, next_run_at = ?, run_count = run_count + 1, enabled = ?, updated_at = ? WHERE id = ?",
-  ).bind(lastRunAt, nextRunAt, enabled ? 1 : 0, lastRunAt, ruleId);
+    "UPDATE pi_rule SET last_run_at = ?, next_run_at = ?, run_count = run_count + 1, enabled = ?, last_status = ? WHERE id = ?",
+  ).bind(lastRunAt, nextRunAt, enabled ? 1 : 0, lastStatus, ruleId);
 }
 
-/** disableRule 的 statement 形态：只绑定不执行，供 `fireRule` 关规则分支用 db.batch 与 finishRun 原子提交。 */
+/**
+ * disableRule 的 statement 形态：只绑定不执行，供 `fireRule` 关规则分支用 db.batch 与 finishRun 原子提交。
+ *
+ * `lastStatus` 语义（D07）：传值 = 顺手改写结局列；**不传 = 保留原值**。
+ * 一次性提醒过了 24 小时窗口属于正常终结，不能把 `last_status` 写成 `'failed'`
+ * —— 否则用户重新启用后，第一次真失败会被去重规则吞掉通知。
+ */
 export function disableRuleStatement(
   db: PiDb,
   ruleId: string,
+  lastStatus?: PiRuleLastStatus,
 ): PiDbPreparedStatement {
-  const now = nowIso();
+  // 同样**不写 `updated_at`**（D14）：关闭规则由 cron 触发（once 终结 / 400 天内无下一次），
+  // 不是用户编辑；若在这里 bump，一次性提醒到点后就会跳到规则列表首位。
+  if (lastStatus === undefined) {
+    return db.prepare(
+      "UPDATE pi_rule SET enabled = 0, next_run_at = NULL WHERE id = ?",
+    ).bind(ruleId);
+  }
   return db.prepare(
-    "UPDATE pi_rule SET enabled = 0, next_run_at = NULL, updated_at = ? WHERE id = ?",
-  ).bind(now, ruleId);
+    "UPDATE pi_rule SET enabled = 0, next_run_at = NULL, last_status = ? WHERE id = ?",
+  ).bind(lastStatus, ruleId);
 }
 
 /** 关闭规则（computeNextRun 超 400 天时用；与 advanceRule 分开以免 run_count 被推）。 */
-export async function disableRule(db: PiDb, ruleId: string): Promise<void> {
-  await disableRuleStatement(db, ruleId).run();
+export async function disableRule(
+  db: PiDb,
+  ruleId: string,
+  lastStatus?: PiRuleLastStatus,
+): Promise<void> {
+  await disableRuleStatement(db, ruleId, lastStatus).run();
 }
 
-/** 跳过一次陈旧触发点：只推 next_run_at，不增 run_count、不写执行记录。 */
+/**
+ * 跳过一次陈旧触发点：只推 next_run_at，不增 run_count、不写执行记录。
+ *
+ * 同样不写 `updated_at`（D14）—— 跳过是调度器行为，不是用户编辑。
+ */
 export async function skipRule(
   db: PiDb,
   ruleId: string,
   nextRunAt: string,
 ): Promise<void> {
-  const now = nowIso();
   await db.prepare(
-    "UPDATE pi_rule SET next_run_at = ?, updated_at = ? WHERE id = ?",
-  ).bind(nextRunAt, now, ruleId).run();
+    "UPDATE pi_rule SET next_run_at = ? WHERE id = ?",
+  ).bind(nextRunAt, ruleId).run();
 }
 
 export async function startRun(
@@ -1169,6 +1225,28 @@ export async function reclaimStaleRunningRuns(
   return result.meta?.changes ?? 0;
 }
 
+/**
+ * 是否有一条**新鲜**的 running 记录（D08）。
+ *
+ * 每分钟 cron 下，「上一轮还没跑完」属常态：一条超过 60 秒的
+ * `agent_prompt` 规则在执行期间 `next_run_at` 尚未推进，下一次扫描仍判到期。
+ * 若无条件 `reclaimStaleRunningRuns`，正在跑的那一行会被判 failed，然后再开一条
+ * 新跑 —— AI 调用翻倍、结果记两行。这里用「窗口内存在 running」判为仍在执行，
+ * 窗口外的 running 才当崩溃残留回收（无 DO 可用，只能靠库内时间戳）。
+ *
+ * d1scan:ignore 走 pi_rule_run_rule (rule_id, started_at) 左前缀，命中即返回 1 行。
+ */
+export async function hasFreshRunningRun(
+  db: PiDb,
+  ruleId: string,
+  since: string,
+): Promise<boolean> {
+  const row = await db.prepare(
+    "SELECT 1 AS hit FROM pi_rule_run WHERE rule_id = ? AND status = 'running' AND started_at >= ? LIMIT 1",
+  ).bind(ruleId, since).first();
+  return row !== null;
+}
+
 /** finishRun 的 statement 形态：只绑定不执行，供 `fireRule` 用 db.batch 与 advanceRule 原子提交。 */
 export function finishRunStatement(
   db: PiDb,
@@ -1193,27 +1271,275 @@ export async function finishRun(
   await finishRunStatement(db, id, status, result, error).run();
 }
 
-/** d1scan:ignore 走 pi_rule_run_rule (rule_id, started_at) 左前缀，每规则取前 N 条。 */
+/** 执行记录的 keyset 游标：`(started_at, id)` 复合（D12）。 */
+export interface PiRuleRunCursor {
+  startedAt: string;
+  id: string;
+}
+
+export interface PiRuleRunPage {
+  entries: PiRuleRun[];
+  hasMore: boolean;
+}
+
+/**
+ * 分页取执行记录（D12）。
+ *
+ * 游标必须是 `(started_at, id)` 复合：`startRun` 用的是毫秒精度的 `nowIso()`，
+ * 同一 tick 内批量开跑时多行 `started_at` 完全相同，单列游标会漏行或重行。
+ * `id` 兜底排序在内存做（`USE TEMP B-TREE FOR LAST TERM OF ORDER BY`），
+ * 单规则上限 200 行，代价可忽略 —— 不为此再加一条索引。
+ */
+export async function listRuleRunsPage(
+  db: PiDb,
+  ownerUserId: string,
+  ruleId?: string,
+  limit = 50,
+  before?: PiRuleRunCursor | null,
+): Promise<PiRuleRunPage> {
+  const clauses = ["p.owner_user_id = ?"];
+  const binds: unknown[] = [ownerUserId];
+  if (ruleId) {
+    clauses.push("r.rule_id = ?");
+    binds.push(ruleId);
+  }
+  if (before) {
+    // 行值比较而非 `(a < ? OR (a = ? AND b < ?))`：后者 EXPLAIN 只吃到 `rule_id=?`
+    // 单边界，前者多拿到 `started_at<?`（SQLite 3.15+ 行值，D1 支持）。
+    clauses.push("(r.started_at, r.id) < (?, ?)");
+    binds.push(before.startedAt, before.id);
+  }
+  const sql = "SELECT r.* FROM pi_rule_run r JOIN pi_rule p ON p.id = r.rule_id " +
+    `WHERE ${clauses.join(" AND ")} ORDER BY r.started_at DESC, r.id DESC LIMIT ?`;
+  // 多取一行判 has_more，避免再发一次 COUNT 查询（D1 子请求预算）。
+  const result = await db.prepare(sql).bind(...binds, limit + 1).all();
+  const rows = (result.results ?? []).map(rowToRuleRun);
+  return {entries: rows.slice(0, limit), hasMore: rows.length > limit};
+}
+
+/** 不分页形态（内部调用与测试用）；分页语义见 `listRuleRunsPage`。 */
 export async function listRuleRuns(
   db: PiDb,
   ownerUserId: string,
   ruleId?: string,
   limit = 50,
 ): Promise<PiRuleRun[]> {
-  const sql = ruleId
-    ? "SELECT r.* FROM pi_rule_run r JOIN pi_rule p ON p.id = r.rule_id WHERE p.owner_user_id = ? AND r.rule_id = ? ORDER BY r.started_at DESC, r.id DESC LIMIT ?"
-    : "SELECT r.* FROM pi_rule_run r JOIN pi_rule p ON p.id = r.rule_id WHERE p.owner_user_id = ? ORDER BY r.started_at DESC, r.id DESC LIMIT ?";
-  const result = ruleId
-    ? await db.prepare(sql).bind(ownerUserId, ruleId, limit).all()
-    : await db.prepare(sql).bind(ownerUserId, limit).all();
-  return (result.results ?? []).map(rowToRuleRun);
+  return (await listRuleRunsPage(db, ownerUserId, ruleId, limit)).entries;
 }
 
-/** 执行记录只留最近 500 条（全局，按 started_at 倒序的第 501 条起删除）。 */
+/**
+ * 执行记录保留策略（D06）：**每规则 200 条 + 全局 2000 条**。
+ *
+ * 原策略是全局 500 条。改成每分钟 cron 后，一条 `every:1` 规则每天产生 1440 行，
+ * 全局 500 只能装 8 小时 20 分 —— 一条每天只跑一次的摘要规则，它的上一条记录
+ * 会在一天内被这条吵闹的规则挤掉。分规则配额让吵闹规则只挤自己。
+ */
 export async function pruneRuleRuns(db: PiDb): Promise<void> {
   await db.prepare(
-    "DELETE FROM pi_rule_run WHERE id IN (SELECT id FROM pi_rule_run ORDER BY started_at DESC, id DESC LIMIT -1 OFFSET ?)",
-  ).bind(PI_RULE_RUN_KEEP).run();
+    "DELETE FROM pi_rule_run WHERE id IN (" +
+      "SELECT id FROM (" +
+        "SELECT id, " +
+          "ROW_NUMBER() OVER (PARTITION BY rule_id ORDER BY started_at DESC, id DESC) AS per_rule_rank, " +
+          "ROW_NUMBER() OVER (ORDER BY started_at DESC, id DESC) AS global_rank " +
+        "FROM pi_rule_run" +
+      ") WHERE per_rule_rank > ? OR global_rank > ?" +
+    ")",
+  ).bind(PI_RULE_RUN_KEEP_PER_RULE, PI_RULE_RUN_KEEP_GLOBAL).run();
+}
+
+// ── 通知（pi_notification）────────────────────────────────────
+
+/**
+ * `ext1` 存规则类型、`ext2` 存执行结局。
+ *
+ * 两列都做容错回落：0211 之后手工插入的行、或以后新增的 kind 遇到旧前端，
+ * 都不该让整条通知渲染失败。`ext1` 非法时按提醒展示（最不会误导的默认图标），
+ * `ext2` 非法时按成功展示（失败会额外带红色标签，宁可少标也不要错标成告警）。
+ */
+function notificationKindFromDb(value: unknown): PiRuleKind {
+  const text = asText(value);
+  return (PI_RULE_KINDS as readonly string[]).includes(text) ? text as PiRuleKind : "reminder";
+}
+
+function notificationStatusFromDb(value: unknown): PiNotificationStatus {
+  return asText(value) === "failed" ? "failed" : "ok";
+}
+
+function rowToNotification(row: Record<string, unknown>): PiNotification {
+  return {
+    id: asText(row.id),
+    ruleId: asText(row.rule_id),
+    runId: asText(row.run_id),
+    kind: notificationKindFromDb(row.ext1),
+    status: notificationStatusFromDb(row.ext2),
+    title: asText(row.title),
+    body: asText(row.body),
+    readAt: nullableText(row.read_at),
+    createdAt: asText(row.created_at),
+  };
+}
+
+/**
+ * 一次执行最多一条通知的 statement 形态（D09）。
+ *
+ * `INSERT OR IGNORE` + `pi_notification_run` 唯一索引 = 幂等：同一次执行重试
+ * 或者并发写，都只会留下一条。id 复用 run id —— 一跑一通知，天然唯一，
+ * 不需要再生成一个 id（也顺手让「删掉后可重插」保持可用）。
+ *
+ * 规则类型与执行结局写进 `ext1` / `ext2`：通知表不另开业务列，前端靠这两列
+ * 区分「提醒到点」「每日摘要」「AI 结果」与失败告警。
+ */
+export function insertNotificationStatement(
+  db: PiDb,
+  input: {
+    id: string; ownerUserId: string; ruleId: string; runId: string;
+    kind: PiRuleKind; status: PiNotificationStatus;
+    title: string; body: string; createdAt: string;
+  },
+): PiDbPreparedStatement {
+  return db.prepare(
+    "INSERT OR IGNORE INTO pi_notification (id, owner_user_id, rule_id, run_id, title, body, read_at, created_at, ext1, ext2) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)",
+  ).bind(
+    input.id, input.ownerUserId, input.ruleId, input.runId,
+    input.title, input.body, input.createdAt, input.kind, input.status,
+  );
+}
+
+export interface PiNotificationPage {
+  entries: PiNotification[];
+  unread: number;
+  hasMore: boolean;
+}
+
+/** 未读计数：走 pi_notification_unread (owner_user_id, read_at, created_at) 左前缀。 */
+export async function countUnreadNotifications(
+  db: PiDb,
+  ownerUserId: string,
+): Promise<number> {
+  const row = await db.prepare(
+    "SELECT COUNT(*) AS n FROM pi_notification WHERE owner_user_id = ? AND read_at IS NULL",
+  ).bind(ownerUserId).first();
+  return Number(row?.n ?? 0);
+}
+
+/**
+ * 通知列表（keyset 分页 `(created_at, id)`）。
+ *
+ * `unread` 与列表一起返回：铃铛角标与弹窗内容必须同一次请求里一致，
+ * 分两次查会出现「角标 3、列表 2」的错位。
+ */
+export async function listNotifications(
+  db: PiDb,
+  ownerUserId: string,
+  limit = 50,
+  before?: {createdAt: string; id: string} | null,
+): Promise<PiNotificationPage> {
+  const clauses = ["owner_user_id = ?"];
+  const binds: unknown[] = [ownerUserId];
+  if (before) {
+    // 行值比较：OR 展开式实测只吃到 `owner_user_id=?`，行值式多拿到
+    // `(created_at,id)<(?,?)` 的索引范围约束（两种写法返回序列已实测一致）。
+    clauses.push("(created_at, id) < (?, ?)");
+    binds.push(before.createdAt, before.id);
+  }
+  const result = await db.prepare(
+    `SELECT * FROM pi_notification WHERE ${clauses.join(" AND ")} ORDER BY created_at DESC, id DESC LIMIT ?`,
+  ).bind(...binds, limit + 1).all();
+  const rows = (result.results ?? []).map(rowToNotification);
+  const unread = await countUnreadNotifications(db, ownerUserId);
+  return {entries: rows.slice(0, limit), unread, hasMore: rows.length > limit};
+}
+
+/** 标记已读；`id` 为空表示全部已读。`WHERE read_at IS NULL` 让重放不覆盖首次已读时间。 */
+export async function markNotificationsRead(
+  db: PiDb,
+  ownerUserId: string,
+  id?: string | null,
+): Promise<number> {
+  const now = nowIso();
+  const result = id
+    ? await db.prepare(
+      "UPDATE pi_notification SET read_at = ? WHERE owner_user_id = ? AND id = ? AND read_at IS NULL",
+    ).bind(now, ownerUserId, id).run()
+    : await db.prepare(
+      "UPDATE pi_notification SET read_at = ? WHERE owner_user_id = ? AND read_at IS NULL",
+    ).bind(now, ownerUserId).run();
+  return result.meta?.changes ?? 0;
+}
+
+/** 物理删除一条通知；返回 false = 该 id 不属于此账号（调用方回 404）。 */
+export async function deleteNotification(
+  db: PiDb,
+  ownerUserId: string,
+  id: string,
+): Promise<boolean> {
+  const result = await db.prepare(
+    "DELETE FROM pi_notification WHERE owner_user_id = ? AND id = ?",
+  ).bind(ownerUserId, id).run();
+  return (result.meta?.changes ?? 0) > 0;
+}
+
+/** 每账号保留最近 500 条通知（一条语句覆盖所有账号，不按账号循环查）。 */
+export async function pruneNotifications(db: PiDb): Promise<void> {
+  await db.prepare(
+    "DELETE FROM pi_notification WHERE id IN (" +
+      "SELECT id FROM (" +
+        "SELECT id, ROW_NUMBER() OVER (PARTITION BY owner_user_id ORDER BY created_at DESC, id DESC) AS rn " +
+        "FROM pi_notification" +
+      ") WHERE rn > ?" +
+    ")",
+  ).bind(PI_NOTIFICATION_KEEP).run();
+}
+
+// ── 任务摘要（digest 聚合用）──────────────────────────────────
+
+export interface PiDigestTask {
+  id: string;
+  title: string;
+  dueAt: string;
+  priority: PiTaskPriority;
+  /** 命中该条件（不受 LIMIT 影响）的总条数，来自 `COUNT(*) OVER ()`。 */
+  total: number;
+}
+
+/**
+ * 摘要用的「未完成任务」查询（D04 口径：同格式字符串比较，走索引双边界）。
+ *
+ * 三处调用点各自传已算好的 UTC 区间串，SQL 里不再做 `datetime()` 换算 ——
+ * `datetime()` 会让 `EXPLAIN QUERY PLAN` 的上界退化，只剩单边界 + 内存过滤。
+ *
+ * `COUNT(*) OVER ()` 在 LIMIT 之前统计全量命中行，一次查询同时拿到「前 N 条」
+ * 与「总共有多少条」，省掉一段一条 COUNT（D1 子请求预算）。
+ *
+ * d1scan:ignore 走 pi_task_owner (owner_user_id, status, due_at)：
+ *   SEARCH pi_task USING INDEX pi_task_owner (owner_user_id=? AND status=? AND due_at>? AND due_at<?)
+ */
+export async function listDigestTasks(
+  db: PiDb,
+  ownerUserId: string,
+  range: {from: string; to: string},
+  limit: number,
+): Promise<PiDigestTask[]> {
+  const result = await db.prepare(
+    "SELECT id, title, due_at, priority, COUNT(*) OVER () AS total FROM pi_task " +
+      "WHERE owner_user_id = ? AND status IN ('todo', 'in_progress') " +
+      "AND due_at IS NOT NULL AND due_at >= ? AND due_at < ? ORDER BY due_at ASC, id ASC LIMIT ?",
+  ).bind(ownerUserId, range.from, range.to, limit).all();
+  return (result.results ?? []).map((row) => ({
+    id: asText(row.id),
+    title: asText(row.title),
+    dueAt: asText(row.due_at),
+    priority: piTaskPriorityFromDb(Number(row.priority ?? 0)),
+    total: Number(row.total ?? 0),
+  }));
+}
+
+/** 未完成总数（摘要末行）；`due_at` 不参与，含没有截止时间的任务。 */
+export async function countOpenTasks(db: PiDb, ownerUserId: string): Promise<number> {
+  const row = await db.prepare(
+    "SELECT COUNT(*) AS n FROM pi_task WHERE owner_user_id = ? AND status IN ('todo', 'in_progress')",
+  ).bind(ownerUserId).first();
+  return Number(row?.n ?? 0);
 }
 
 // ── 用量（pi_usage_daily）────────────────────────────────────

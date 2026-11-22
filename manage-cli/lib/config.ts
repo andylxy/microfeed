@@ -775,6 +775,11 @@ export async function generateWranglerConfig(
         {binding: "MEDIA_BUCKET", bucket_name: config.r2.name},
       ], null, 2)},`
     : "";
+  // Pi 自动化（ADR-0077）随每个部署内置，cron 必须每分钟一轮才有 59s 内触发；
+  // webhooks 开关只决定队列绑定，不再决定 cron 频率——否则 webhooks 关的实例 Pi 永不执行、
+  // webhooks 开的实例仍按小时级（3599s）跑，与方案「最坏 59s」的结论不符。
+  // 空扫成本：每分钟 1 次走索引点查，约 1440 次/天，占 D1 免费 5M 读取额度的 0.03% 量级。
+  const piCron = "*/1 * * * *";
   const webhookBindings = webhookEnabled(config)
     ? `"queues": ${JSON.stringify({
         consumers: [{
@@ -787,8 +792,8 @@ export async function generateWranglerConfig(
           binding: "WEBHOOK_QUEUE",
           queue: config.webhooks!.queueName,
         }],
-      }, null, 2)},\n  "triggers": {"crons": ["0 * * * *"]},`
-    : `"queues": {"consumers": [], "producers": []},\n  "triggers": {"crons": []},`;
+      }, null, 2)},\n  "triggers": {"crons": ["${piCron}"]},`
+    : `"queues": {"consumers": [], "producers": []},\n  "triggers": {"crons": ["${piCron}"]},`;
   const webhookMetadata = config.webhooks
     ? {
         queueId: config.webhooks.queueId ?? "",

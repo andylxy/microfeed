@@ -10,7 +10,7 @@
 ## 决策
 
 1. **D1 数据载体**：对话留 Pi DO（Pi harness 天然承载 transcript/inbox/tasks，会话级隔离）；记忆 / 任务 / 笔记 / 定时提醒放 D1 账号级共享表（`pi_*`）。理由：per-session DO 无法跨会话共享 + 提醒需全局扫描；规避「单 DO 装全部 → 快照 0 条 + 多用户隔离破裂」。
-2. **D2 提醒触发**：复用现有 1 条每小时 cron + `maintenance.ts` 新增分支扫描 `pi_rule.next_run_at`；0 新增 DO/alarm；最坏延迟 3599 秒；错过 <24h 补 1 次，否则排下一次。
+2. **D2 提醒触发**：复用现有 1 条每小时 cron + `maintenance.ts` 新增分支扫描 `pi_rule.next_run_at`；0 新增 DO/alarm；最坏延迟 3599 秒；错过 <24h 补 1 次，否则排下一次。（2026-11-21 修订：cron 改为每分钟，最坏延迟 59 秒，见文末「修订记录」）
 3. **D3 写库策略（低频审核场景拍板）**：5 个自动写工具直写目标表，同 `db.batch` 记 `pi_action_log`（before_json / after_json / source / flag 5 值含 rollback）+ `bumpUsage`；按 log id 回滚（先比对 `after_json` 防覆盖后续修改）；异常 flag 供审核员筛选。唯一特例：`proposeRuleChange`（提醒规则变更）走 `pi_pending_action` 人工确认（target_version SHA-256 + 14 天 TTL + 条件认领 + 未决互斥 + exactly-once）。原「0 直接写库 + 24h 人工确认」在该场景期望错误状态时长 = T × 100%，改为 C 后 = T × 误写率 p（p<100% 时严格更优），代价是 3 补偿机制缺一不可。
 4. **D4 记忆检索**：FTS5 派生索引（`pi_fact_fts` / `pi_note_fts`，6 触发器，进 `ItemSearchSql` 前缀+DROP、不进快照）；语义召回 bge-m3 二期默认关。FTS 命中强制 `status='active' AND deleted_at IS NULL`，supersede 链回溯硬上限 50 跳+已访问集合判环。
 5. **D5 分期**：一期对话（已有）+ 记忆 + 笔记；二期任务 + 定时提醒 + 审计 + 规则特例 + AI 提供商。
@@ -34,3 +34,28 @@
 - **Pi 1.5 破坏性变更**：`session.watch()` 取代 `events()`（默认 50 条、增长到 100 后淘汰旧条目）；`entries()` 分页；`pending()` status 仅 queued/running；`submit()` 新增 `whenIdle:"reject"`；`defaults.maxTurns=12` 触发 unanswered + turn_limit；流式写 `persistWithinMs=1000ms` 崩溃丢约 1 秒；`afterFailedRun:"keep"` 排队输入在 idle 时等待。工具 schema 走 `@earendil-works/pi-schema` builder（pi-ai 不再导出 TypeBox `Type`）。
 - **安全边界**：3 个既有窗口（middleware 对 auth_user 行存在性 0 校验、权限快照物化滞后、ajax 无中央兜底）写进 ADR；48 个 admin ajax 各自 `requireRbac` 是唯一闸门；明文 key 0 处进 D1/日志/i18n/审计。
 - **未验证项**：PiHarness 兼容自建 provider model（缺数据④，需 `wrangler dev --remote` 实测）、名录外实连、真实模型调用、cron 实触间隔、Pi 1.5 流式丢失窗口、afterFailedRun 排队行为。本 ADR 给出数字来源，不宣称已实测。
+
+## 修订记录
+
+### 2026-11-21 修订 D2（提醒触发粒度）
+
+**触发原因**：Talorys 1:1 对齐后，提醒需要支撑「一次性提醒」「周期提醒」「每日摘要」三类；每小时 cron 下 `daily:09:00` 的最坏延迟 3599 秒（用户设 09:00，09:59 才响）。
+
+**改动（全部量化）**：
+
+| 项 | 原值 | 新值 | 影响 |
+|---|---|---|---|
+| `wrangler.jsonc` crons | `0 * * * *` | `*/1 * * * *` | Worker 调用 24 → 1440 次/天；最坏延迟 3599 秒 → 59 秒 |
+| `isDailyMaintenanceDue` | 每小时首轮即执行 | `hour===0 && minute===0` | 每日重活仍 1 次/天（未因 cron 加密变成 1440 次） |
+| webhook 对账（`isWebhookReconcileDue`） | 每小时 1 次 | `minute % 5 === 0` | 1440 → 288 次/天 |
+| `dueRules` 单 tick 上限 | 200 | 100 | 每条规则 4–5 次 D1 语句 → 400–500 次/子请求，避开 Workers 单次调用 1000 上限 |
+| `agent_prompt` 规则 | 无单 tick 上限 | ≤ 20 | AI 调用突发封顶 20 次/分钟 |
+| `pi_rule_run` 保留 | 全局 500 | 每规则 200 + 全局 2000 | `every:1` 规则历史从 8 小时 20 分 → 3 小时 20 分，且不再挤掉其他规则 |
+
+**新增表**：`pi_notification`（migration 0211，18 列 / 3 条显式索引 + 主键自带 1 条）；`pi_rule` 加 1 列 `last_status TEXT`（失败只通知一次的去重判据）。两处横切登记同步：`USER_OWNED_TABLES` 26 → **27** 行（`owner_user_id`）；`SNAPSHOT_TABLES.ephemeral` +1（通知指向的 `pi_rule_run` 本身归 ephemeral，故通知同样不跨快照边界）。
+
+**通知语义（1:1 对齐 Talorys `executeAutomation`）**：成功与失败**两条出口都写**通知 —— 提醒到点不产通知等于没提醒，每日摘要不产通知等于没摘要（Talorys 三个 kind 的成功分支各自 `notifications.create`）。失败出口按 `last_status !== 'failed'` 去重，成功出口按 `run_id` 唯一索引幂等；`id = run_id`，一次执行最多一条。正文按 2000 字符截断（`PI_NOTIFICATION_BODY_MAX`）。
+
+**为什么不开新 ADR**：两条判据（是否难以逆转、是否改变模块边界）都不成立 —— cron 改回 `0 * * * *` 即完整回到原行为，通知表是 `pi_*` 命名空间内的增量表，未改 D1/DO 双轨边界。按「ADR 先于引用落盘」的规则，本条以修订记录形式并入，`migrations/0211` 头注释引用 `ADR-0077 D2 修订`。
+
+**状态**：仍为 Accepted。已知未验证项沿用本体最后一条（cron 实触间隔未实测）。

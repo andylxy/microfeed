@@ -92,7 +92,10 @@
     ]
   },
   "triggers": {
-    "crons": ["0 * * * *"]
+    // 每分钟一轮：Pi 提醒规则的最坏延迟 3599 秒 → 59 秒（ADR-0077 D2 已修订）。
+    // 每日重活由 isDailyMaintenanceDue（UTC 0 点整）与 isWebhookReconcileDue
+    // （每 5 分钟）两道门禁收口，不会随频率一起放大。
+    "crons": ["*/1 * * * *"]
   },
   "routes": []
 }

@@ -203,7 +203,9 @@ export default function AdminSidebar({data, onNavigate}: Props) {
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-sidebar text-sidebar-foreground">
-      <div className="p-3">
+      {/* 品牌按钮 = 公开访问入口。铃铛已移到 AdminHeaderActions（右上角，主题后、用户前）。
+          DialogTrigger 整块是 button，里面不能再嵌 button。 */}
+      <div className="flex items-start gap-2 p-3">
         <Dialog>
           <DialogTrigger
             render={

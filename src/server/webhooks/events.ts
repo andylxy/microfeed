@@ -758,8 +758,25 @@ export async function hasConfiguredWebhookEndpoints(
   return Boolean(endpoint?.configured);
 }
 
+/**
+ * 每日清理判定：UTC 0 点**整**。
+ *
+ * 必须连分钟一起判：cron 改成每分钟后，只判 `getUTCHours() === 0` 会让 webhook
+ * 历史清理在 UTC 0 点那一小时内连跑 60 遍。
+ */
 export function isDailyWebhookCleanupDue(scheduledTime: number): boolean {
-  return new Date(scheduledTime).getUTCHours() === 0;
+  const at = new Date(scheduledTime);
+  return at.getUTCHours() === 0 && at.getUTCMinutes() === 0;
+}
+
+/**
+ * 补投对账的节流门禁（D20）：每 5 分钟一轮。
+ *
+ * `enqueueUnqueuedWebhookDeliveries` 不受每日门禁管辖，每分钟跑等于 1440 次/天
+ * （原每小时 cron 下 24 次）。它只是兜底补投，5 分钟一轮 = 288 次/天足够。
+ */
+export function isWebhookReconcileDue(scheduledTime: number): boolean {
+  return new Date(scheduledTime).getUTCMinutes() % 5 === 0;
 }
 
 export async function runWebhookScheduledMaintenance(
@@ -770,7 +787,9 @@ export async function runWebhookScheduledMaintenance(
     !await hasConfiguredWebhookEndpoints(runtimeEnv.FEED_DB)) {
     return {cleaned: false, reconciled: 0, skipped: true};
   }
-  const reconciled = await enqueueUnqueuedWebhookDeliveries(runtimeEnv);
+  const reconciled = isWebhookReconcileDue(scheduledTime)
+    ? await enqueueUnqueuedWebhookDeliveries(runtimeEnv)
+    : 0;
   const cleaned = isDailyWebhookCleanupDue(scheduledTime);
   if (cleaned) await pruneWebhookHistory(runtimeEnv.FEED_DB);
   return {cleaned, reconciled, skipped: false};

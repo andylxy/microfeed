@@ -11,6 +11,8 @@ import {randomShortUUID} from "@/shared/StringUtils";
 import {
   PI_ACTION_FLAGS,
   PI_ACTION_SOURCES,
+  PI_NOTIFICATION_PAGE_SIZE,
+  PI_NOTIFICATION_PAGE_SIZE_MAX,
   PI_PENDING_ACTION_STATUSES,
   PI_USAGE_WINDOW_DAYS,
   piAiProviderCreateSchema,
@@ -24,6 +26,7 @@ import {
   piNoteCreateSchema,
   piNoteOverwriteSchema,
   piNoteUpdateSchema,
+  piNotificationReadSchema,
   piProjectCreateSchema,
   piProjectUpdateSchema,
   type PiProject,
@@ -43,6 +46,7 @@ import type {
   PiFactReview,
   PiModelOption,
   PiNote,
+  PiNotification,
   PiPendingAction,
   PiRule,
   PiRuleRun,
@@ -80,8 +84,12 @@ import {
   listFacts,
   listNotes,
   listProjects,
-  listRuleRuns,
+  listRuleRunsPage,
   listRules,
+  listNotifications,
+  countUnreadNotifications,
+  markNotificationsRead,
+  deleteNotification,
   listTasks,
   loadPiSessions,
   resolveFactReview,
@@ -109,7 +117,8 @@ import {
   listPendingActions,
   type PiConfirmResult,
 } from "./pending-actions";
-import {computeNextRun, fireRule, type PiAgentPromptRunner, type PiFireResult} from "./scheduling";
+import {fireRule, type PiAgentPromptRunner, type PiFireResult} from "./scheduling";
+import {computeNextRun, parseSchedule, tzOffsetMinutes} from "@/shared/PiSchedule";
 import {renderFactSections, selectRelevantFacts} from "./recall";
 import {PI_ERRORS} from "./errors";
 
@@ -515,10 +524,10 @@ export async function deletePiProjectHandler(
 }
 
 /** 列表 limit 统一夹到 [1, 200]，非法值回落默认，不因参数畸形抛 500。 */
-function clampLimit(raw: string | undefined, fallback: number): number {
+function clampLimit(raw: string | undefined, fallback: number, max = 200): number {
   const parsed = Number(raw ?? "");
   if (!Number.isInteger(parsed) || parsed < 1) return fallback;
-  return Math.min(parsed, 200);
+  return Math.min(parsed, max);
 }
 
 // ── 任务 ──────────────────────────────────────────────────────
@@ -626,6 +635,9 @@ export async function listPiRulesHandler(
 /**
  * 新建规则：先按 schedule_spec 算 next_run_at；spec 非法直接 400
  * （不建一条永不触发的规则，也不静默置 disabled）。
+ *
+ * `digest` 额外校验时区：摘要要按「规则所在时区的当天」聚合，时区不认识就没法
+ * 算一天从几点开始。`every` 类型不依赖时区，故不拦。
  */
 export async function createPiRuleHandler(
   db: PiDb,
@@ -634,11 +646,16 @@ export async function createPiRuleHandler(
 ): Promise<PiRule> {
   const parsed = piRuleCreateSchema.safeParse(body);
   if (!parsed.success) throw new AppError(PI_ERRORS.invalidInput, 400);
-  const now = new Date();
-  const next = computeNextRun(parsed.data.scheduleSpec, parsed.data.timezone ?? "Asia/Shanghai", now);
+  const kind = parsed.data.kind ?? "reminder";
+  const timezone = parsed.data.timezone ?? "Asia/Shanghai";
+  if (kind === "digest" && tzOffsetMinutes(timezone) === null) {
+    throw new AppError(PI_ERRORS.invalidInput, 400);
+  }
+  const next = computeNextRun(parsed.data.scheduleSpec, timezone, new Date());
   if (!next) throw new AppError(PI_ERRORS.invalidInput, 400);
   return createRule(db, ownerUserId, randomShortUUID(), {
     ...parsed.data,
+    timezone,
     nextRunAt: toIso(next),
   });
 }
@@ -654,7 +671,15 @@ export async function getPiRuleHandler(
   return rule;
 }
 
-/** 改规则：改了 schedule_spec / timezone / enabled 就重算 next_run_at。 */
+/**
+ * 改规则：只有**本次真的改了** schedule_spec / timezone，或把规则从关变开，
+ * 才重算 next_run_at（D11）。
+ *
+ * 原条件是 `parsed.data.scheduleSpec !== undefined || ... || enabled`，其中 `enabled`
+ * 是**合并后的当前值**而非「本次是否改了」，于是任何一次编辑只要规则原本开着就重算：
+ * - `every:N` 规则被改名 → 相位重置，下一次从「现在」重新起算；
+ * - 已过期的 `once` 规则被改名 → `computeNextRun` 返回 null → 400，改名永远失败。
+ */
 export async function updatePiRuleHandler(
   db: PiDb,
   ownerUserId: string,
@@ -670,12 +695,27 @@ export async function updatePiRuleHandler(
   if (!current) throw new AppError(PI_ERRORS.notFound, 404);
   const scheduleSpec = parsed.data.scheduleSpec ?? current.scheduleSpec;
   const timezone = parsed.data.timezone ?? current.timezone;
-  const enabled = parsed.data.enabled ?? current.enabled;
+  const kind = parsed.data.kind ?? current.kind;
+  const scheduleChanged = parsed.data.scheduleSpec !== undefined || parsed.data.timezone !== undefined;
+  const enablingNow = parsed.data.enabled === true && !current.enabled;
+
   let nextRunAt = current.nextRunAt;
-  if (parsed.data.scheduleSpec !== undefined || parsed.data.timezone !== undefined || enabled) {
-    const next = computeNextRun(scheduleSpec, timezone, new Date());
-    if (!next) throw new AppError(PI_ERRORS.invalidInput, 400);
-    nextRunAt = toIso(next);
+  if (scheduleChanged || enablingNow) {
+    if (kind === "digest" && tzOffsetMinutes(timezone) === null) {
+      throw new AppError(PI_ERRORS.invalidInput, 400);
+    }
+    const schedule = parseSchedule(scheduleSpec);
+    if (!schedule) throw new AppError(PI_ERRORS.invalidInput, 400);
+    if (schedule.kind === "once") {
+      // 一次性提醒已过期就没有下一次；重算只能返回 null，不能当成「spec 非法」。
+      const at = Date.parse(schedule.at);
+      if (at <= Date.now()) throw new AppError(PI_ERRORS.invalidInput, 400);
+      nextRunAt = toIso(new Date(at));
+    } else {
+      const next = computeNextRun(scheduleSpec, timezone, new Date());
+      if (!next) throw new AppError(PI_ERRORS.invalidInput, 400);
+      nextRunAt = toIso(next);
+    }
   }
   const updated = await updateRule(db, ownerUserId, id, {...parsed.data, nextRunAt});
   if (!updated) throw new AppError(PI_ERRORS.notFound, 404);
@@ -706,16 +746,86 @@ export async function runPiRuleHandler(
   return fireRule(db, rule, ownerUserId, new Date(), randomShortUUID(), runner);
 }
 
+/**
+ * 解析 keyset 游标 `"<排序时间>,<id>"`。
+ *
+ * 逗号作分隔符：`started_at` / `created_at` 是 `YYYY-MM-DD HH:MM:SS`，
+ * 内部只有空格与冒号，不含逗号，切分无歧义。缺任一段按 400 拒（静默当「没游标」
+ * 会让调用方分页永远从第一页开始，看不出错）。
+ */
+function parseCursor(raw: string | undefined): {time: string; id: string} | null {
+  if (raw === undefined || raw === "") return null;
+  const index = raw.lastIndexOf(",");
+  if (index <= 0 || index === raw.length - 1) {
+    throw new AppError(PI_ERRORS.invalidInput, 400);
+  }
+  return {time: raw.slice(0, index), id: raw.slice(index + 1)};
+}
+
 export async function listPiRuleRunsHandler(
   db: PiDb,
   ownerUserId: string,
-  query: {ruleId?: string; limit?: string},
-): Promise<{entries: PiRuleRun[]}> {
-  return {
-    entries: await listRuleRuns(
-      db, ownerUserId, query.ruleId, clampLimit(query.limit, 50),
-    ),
-  };
+  query: {ruleId?: string; limit?: string; before?: string},
+): Promise<{entries: PiRuleRun[]; hasMore: boolean}> {
+  const cursor = parseCursor(query.before);
+  return listRuleRunsPage(
+    db,
+    ownerUserId,
+    query.ruleId,
+    clampLimit(query.limit, 50),
+    cursor ? {startedAt: cursor.time, id: cursor.id} : null,
+  );
+}
+
+// ── 通知中心（pi_notification）────────────────────────────────
+
+/**
+ * 通知列表 + 未读数。
+ *
+ * 两者必须同一次请求返回：铃铛角标与弹窗列表分两次查会出现「角标 3、列表 2」。
+ */
+export async function listPiNotificationsHandler(
+  db: PiDb,
+  ownerUserId: string,
+  query: {limit?: string; before?: string},
+): Promise<{entries: PiNotification[]; unread: number; hasMore: boolean}> {
+  const cursor = parseCursor(query.before);
+  return listNotifications(
+    db,
+    ownerUserId,
+    clampLimit(query.limit, PI_NOTIFICATION_PAGE_SIZE, PI_NOTIFICATION_PAGE_SIZE_MAX),
+    cursor ? {createdAt: cursor.time, id: cursor.id} : null,
+  );
+}
+
+/**
+ * 标记已读：`{id}` 单条，`{all:true}` 全部。只动当前账号的行。
+ *
+ * 返回 `unread` 是**全量**未读数（`COUNT(*)`，走 `pi_notification_unread` 覆盖索引）。
+ * 前端不能拿「已加载的这 50 条里还剩几条未读」当角标 —— 未读 500 条时那会显示 49。
+ */
+export async function readPiNotificationsHandler(
+  db: PiDb,
+  ownerUserId: string,
+  body: unknown,
+): Promise<{updated: number; unread: number}> {
+  const parsed = piNotificationReadSchema.safeParse(body);
+  if (!parsed.success) throw new AppError(PI_ERRORS.invalidInput, 400);
+  const updated = "all" in parsed.data
+    ? await markNotificationsRead(db, ownerUserId, null)
+    : await markNotificationsRead(db, ownerUserId, parsed.data.id);
+  return {updated, unread: await countUnreadNotifications(db, ownerUserId)};
+}
+
+export async function deletePiNotificationHandler(
+  db: PiDb,
+  ownerUserId: string,
+  id: string,
+): Promise<{deleted: true; unread: number}> {
+  if (!id) throw new AppError(PI_ERRORS.invalidInput, 400);
+  const ok = await deleteNotification(db, ownerUserId, id);
+  if (!ok) throw new AppError(PI_ERRORS.notFound, 404);
+  return {deleted: true, unread: await countUnreadNotifications(db, ownerUserId)};
 }
 
 // ── 审计日志（pi_action_log）──────────────────────────────────

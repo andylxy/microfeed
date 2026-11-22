@@ -32,3 +32,16 @@ export function formatAdminDateTime(value: Date | number | string): string {
     ` ${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`
   );
 }
+
+/**
+ * 数据库时间串（`YYYY-MM-DD HH:MM:SS`，**UTC**）→ 本地 `2026-10-14 11:29:42`。
+ *
+ * 解析前必须补 `T` + `Z`：`new Date("2026-10-14 11:29:42")` 在 V8 里按**本地**时区
+ * 解释，把 UTC 串直接喂进去会整体偏一个时区（东八区就差 8 小时）。
+ * 已经带 `T` 的完整 ISO 串原样解析；空值或不可解析返回空串。
+ */
+export function formatAdminDbDateTime(value: string | null | undefined): string {
+  if (!value) return "";
+  const ms = Date.parse(value.includes("T") ? value : `${value.replace(" ", "T")}Z`);
+  return Number.isFinite(ms) ? formatAdminDateTime(ms) : "";
+}

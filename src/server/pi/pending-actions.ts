@@ -33,7 +33,7 @@ import {
 import type {PiDb, PiDbPreparedStatement} from "./types";
 import {asText, nullableText, nowIso, prepareUsage, toIso} from "./store";
 import {PI_RULE_SNAPSHOT_COLUMNS, prepareActionLog, snapshotFullRow, snapshotRow} from "./action-log";
-import {computeNextRun} from "./scheduling";
+import {computeNextRun} from "@/shared/PiSchedule";
 import {PI_ERRORS} from "./errors";
 
 function rowToPendingAction(row: Record<string, unknown>): PiPendingAction {

@@ -42,6 +42,8 @@ export const USER_OWNED_TABLES = [
   {column: "owner_user_id", table: "pi_action_log"},
   {column: "owner_user_id", table: "pi_pending_action"},
   {column: "owner_user_id", table: "pi_usage_daily"},
+  // 通知中心（migration 0211）：提醒执行失败 / 每日摘要的落库通知，随账号走。
+  {column: "owner_user_id", table: "pi_notification"},
 ] as const;
 
 /**
