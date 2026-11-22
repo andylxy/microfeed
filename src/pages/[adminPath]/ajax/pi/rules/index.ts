@@ -25,7 +25,7 @@ export const GET: APIRoute = async ({locals, request}) => {
     );
     return jsonResponse(entries, {headers: {"cache-control": "private, no-store"}});
   } catch (error) {
-    const response = serviceError(error);
+    const response = serviceError(error, request);
     if (response) return response;
     throw error;
   }
@@ -45,7 +45,7 @@ export const POST: APIRoute = async ({locals, request}) => {
     );
     return jsonResponse(rule, {status: 201});
   } catch (error) {
-    const response = serviceError(error);
+    const response = serviceError(error, request);
     if (response) return response;
     throw error;
   }

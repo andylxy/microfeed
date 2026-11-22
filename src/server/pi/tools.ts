@@ -1,12 +1,13 @@
 /**
- * Pi 助手工具层（ADR-0077 D3）：14 只读（含 timeNow）+ 5 自动写 + 1 规则特例，共 20 个工具。
+ * Pi 助手工具层（ADR-0077 D3）：14 只读（含 timeNow）+ 6 自动写 + 2 提议
+ * （proposeRuleChange / proposeTaskComplete），共 22 个工具。
  *
  * 三条硬约束：
- * 1. **账号隔离靠闭包**——`ownerUserId` 由 DO 在装配时传入并固化，20 个工具的参数
+ * 1. **账号隔离靠闭包**——`ownerUserId` 由 DO 在装配时传入并固化，22 个工具的参数
  *    schema 里**没有** ownerUserId 字段，模型无法通过参数越权读写别的账号。
  * 2. **只查 7 张内容表 + `pi_*` 业务表**，不碰 `items` / `channels` / `ext_category` /
  *    `ext_book_stats` / `ext_book_status`（对照 `check-front-site-decoupling.ts:76-103` 的
- *    禁用表与 `CONTENT_TABLES` 正面清单）。`ming_ci` 属正面清单但 19 个工具清单里没有
+ *    禁用表与 `CONTENT_TABLES` 正面清单）。`ming_ci` 属正面清单但 22 个工具清单里没有
  *    名词工具，故不查。
  * 3. **自动写不单独成事务**——目标表写 + `prepareActionLog` + `prepareUsage` 塞进同一个
  *    `db.batch`，任一步失败整批回滚；`flag` 由 `resolveFlag()` 判定。
@@ -51,7 +52,7 @@ import {AppError} from "@/shared/errors";
 /** 扩展名：registry 内唯一；`HarnessSettings.extensions` 缺省时「已安装即选中」。 */
 export const PI_TOOL_EXTENSION = "pi.tools";
 
-/** 21 个工具的名单（测试与文档的单一真源）。ADR-0089 新增 proposeTaskComplete。 */
+/** 22 个工具的名单（测试与文档的单一真源）。ADR-0089 新增 proposeTaskComplete，ADR-0090 新增 writeTaskUpdate。 */
 export const PI_TOOL_NAMES = [
   "timeNow",
   "catalogSearchBooks",
@@ -79,6 +80,8 @@ export const PI_TOOL_NAMES = [
 
 const LIST_LIMIT = 20;
 const BODY_LIMIT = 4000;
+/** taskList 里每条任务说明的字数上限：清单型任务的复选框只在说明里，但整页长文不进上下文。 */
+const TASK_DESCRIPTION_LIMIT = 1200;
 
 /** 「旧行已被本调用转为 historical 且指向新行」的守卫：writeFactCorrect 的新行 INSERT 与审计共用同一条件。 */
 const FACT_SUPERSEDED_GUARD_SQL =
@@ -310,7 +313,7 @@ function taskListTool(context: PiToolContext) {
   const {db, ownerUserId} = context;
   return defineTool({
     name: "taskList",
-    description: "列出自己的任务（默认只列未完成，按到期时间升序）。",
+    description: "列出自己的任务（默认只列未完成，按到期时间升序）。含任务说明，清单型任务的复选框就在说明里。",
     parameters: obj({
       status: opt(oneOf([...PI_TASK_STATUSES, "open"] as const, {
         description: "todo / in_progress / done；open 表示所有未完成，默认 open",
@@ -325,14 +328,18 @@ function taskListTool(context: PiToolContext) {
         ? [ownerUserId, LIST_LIMIT]
         : [ownerUserId, status, LIST_LIMIT];
       const rows = await all(db,
-        "SELECT id, title, status, priority, due_at, project_key FROM pi_task " +
+        "SELECT id, title, description, status, priority, due_at, project_key FROM pi_task " +
           (status === "open"
             ? "WHERE owner_user_id = ? AND status IN ('todo', 'in_progress') "
             : "WHERE owner_user_id = ? AND status = ? ") +
           "ORDER BY due_at, priority DESC LIMIT ?",
         bind);
+      // description 必须带出来：清单型任务（- [ ] / - [x]）的勾选状态只在说明里，
+      // 不给说明 agent 既无法判断还差哪几项，也写不出正确的 writeTaskUpdate。
+      // 20 条 × 1200 字上限，避免把一整页长文塞进上下文。
       const entries = rows.map((row) => ({
         ...row,
+        description: clampText(typeof row.description === "string" ? row.description : "", TASK_DESCRIPTION_LIMIT),
         priority: piTaskPriorityFromDb(Number(row.priority ?? 0)),
       }));
       return {output: text(JSON.stringify(entries)), details: {count: entries.length}};
@@ -946,7 +953,7 @@ function timeTools() {
 // ── system prompt 段 ─────────────────────────────────────────
 
 const SYSTEM_PROMPT = [
-  "你是 microfeed 后台里的个人助手，持有 20 个工具。",
+  "你是 microfeed 后台里的个人助手，持有 22 个工具。",
   "读数据：catalogSearchBooks / catalogGetBook / catalogListChapters / catalogGetReceipt /",
   "catalogGetFang / catalogGetFangBody / catalogGetYao 查书目与中医内容；",
   "factSearch / factGet / noteSearch / noteGet / taskList / ruleList 查用户自己的记忆、笔记、任务与提醒。",
@@ -972,7 +979,7 @@ function writeTools(context: PiToolContext) {
 }
 
 /**
- * 装配 21 个工具 + 1 段 system prompt 到 registry。
+ * 装配 22 个工具 + 1 段 system prompt 到 registry。
  *
  * `ownerUserId` 由 DO 在首次 RPC 时传入并固化进闭包；同一 DO 实例上二次传入不同账号
  * 由 `PiAssistant.claimOwner()` 拒掉，工具层只负责「拿到的账号就是唯一账号」。

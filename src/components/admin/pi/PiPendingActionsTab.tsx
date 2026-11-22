@@ -126,9 +126,6 @@ export function PiPendingActionsTab() {
               </div>
               <div className="mt-3 rounded-lg bg-muted/60 px-3 py-2">
                 <p className="text-sm font-medium">{parsePreview(entry, t)}</p>
-                {entry.preview ? (
-                  <p className="mt-1 font-mono text-xs text-muted-foreground">{entry.preview}</p>
-                ) : null}
               </div>
               <div className="mt-3 flex justify-end gap-2">
                 <Button

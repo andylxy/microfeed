@@ -108,15 +108,21 @@ export function localizedServiceError(
  * not `Error` instances carrying an `i18nKey`, so the caller may re-throw them
  * to the framework's default error handling. Shared by the category ajax
  * routes to avoid the same few lines being copied into each file.
+ *
+ * `request` 必须传：`AppError` 的 `message` 在构造时就按默认语言（英文）翻好了，
+ * 丢掉 request 会让中文后台收到英文文案（`localizedServiceError` 只能拿
+ * `message` 兜底）。省略 request 的老调用点保持原行为，不因缺参改变状态码。
  */
 export function serviceError(
   error: unknown,
+  request?: Request,
   fallbackStatus = 400,
 ): Response | undefined {
   if (error instanceof Error && "i18nKey" in error) {
     return localizedServiceError(
       error,
       (error as {status?: number}).status ?? fallbackStatus,
+      request,
     );
   }
   return undefined;

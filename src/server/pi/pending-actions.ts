@@ -22,6 +22,7 @@
  */
 
 import {AppError} from "@/shared/errors";
+import {toEpochMs} from "@/shared/DateTime";
 import {randomShortUUID} from "@/shared/StringUtils";
 import {
   PI_PENDING_ACTION_TTL_MS,
@@ -63,9 +64,8 @@ function rowToPendingAction(row: Record<string, unknown>): PiPendingAction {
 
 /** `pi_rule.updated_at`（UTC 秒精度）→ epoch 秒；解析失败按 0，让比对必然失败。 */
 export function ruleVersion(updatedAt: string | null): number {
-  if (!updatedAt) return 0;
-  const ms = Date.parse(`${updatedAt.replace(" ", "T")}Z`);
-  return Number.isFinite(ms) ? Math.floor(ms / 1000) : 0;
+  const ms = toEpochMs(updatedAt);
+  return ms === null ? 0 : Math.floor(ms / 1000);
 }
 
 /** 规则行 → 可比快照字段（含 `updatedAt`，让它参与指纹）。 */
@@ -180,9 +180,15 @@ export function parseRuleProposal(payload: string): PiRuleProposal {
 
 /** `pi_task.updated_at`（UTC 秒精度）→ epoch 秒；解析失败按 0，让比对必然失败。 */
 export function taskVersion(updatedAt: string | null): number {
-  if (!updatedAt) return 0;
-  const ms = Date.parse(`${updatedAt.replace(" ", "T")}Z`);
-  return Number.isFinite(ms) ? Math.floor(ms / 1000) : 0;
+  const ms = toEpochMs(updatedAt);
+  return ms === null ? 0 : Math.floor(ms / 1000);
+}
+
+/** `nowIso()` 的 UTC 文本往后推 TTL。解析不出时间是存储契约被破坏，直接抛。 */
+function expiresAfter(now: string, ttlMs: number): string {
+  const ms = toEpochMs(now);
+  if (ms === null) throw new Error(`unparsable now: ${now}`);
+  return toIso(new Date(ms + ttlMs));
 }
 
 /**
@@ -279,7 +285,7 @@ export async function proposeRuleChange(
   }
 
   const now = nowIso();
-  const expiresAt = toIso(new Date(Date.parse(`${now.replace(" ", "T")}Z`) + PI_PENDING_ACTION_TTL_MS));
+  const expiresAt = expiresAfter(now, PI_PENDING_ACTION_TTL_MS);
   const targetVersion = ruleVersion(input.proposal.expected?.updatedAt ?? now);
   const payload = JSON.stringify(input.proposal);
   // 互斥条件写进 INSERT 自身：先查后插是两次往返，同目标并发提议会双双通过。
@@ -325,7 +331,7 @@ export async function proposeTaskComplete(
   input: PiProposeTaskCompleteInput,
 ): Promise<PiPendingAction> {
   const now = nowIso();
-  const expiresAt = toIso(new Date(Date.parse(`${now.replace(" ", "T")}Z`) + PI_PENDING_ACTION_TTL_MS));
+  const expiresAt = expiresAfter(now, PI_PENDING_ACTION_TTL_MS);
   const payload = JSON.stringify({
     op: "complete",
     expected: input.expected,
@@ -349,6 +355,27 @@ export async function proposeTaskComplete(
     targetId: input.targetId, targetVersion: 0, payload, preview: input.preview ?? "",
     status: "pending", expiresAt, resolvedAt: null, result: null, createdAt: now,
   };
+}
+
+/**
+ * 目标任务上是否已有未决的完成提议（互斥查询的只读版，ADR-0090 G1-b 闸门用）。
+ *
+ * 有待确认的提议意味着「活已经干完、等人点头」，执行器本轮再跑一遍只会：
+ * ① 白烧一次 AI 工具循环；② agent 再次 `proposeTaskComplete` 撞互斥 409，
+ * 把整轮 run 记成 failed。所以到点先查这一条，命中就跳过。
+ */
+export async function hasPendingTaskComplete(
+  db: PiDb,
+  ownerUserId: string,
+  targetId: string,
+  now: Date,
+): Promise<boolean> {
+  // d1scan:ignore NOT EXISTS 走 pi_pending_action_owner (owner_user_id, status) 左前缀，未决行数 ≤1。
+  const row = await db.prepare(
+    "SELECT 1 AS hit FROM pi_pending_action WHERE owner_user_id = ? AND target_id IS ? " +
+      "AND tool = ? AND status = 'pending' AND expires_at > ? LIMIT 1",
+  ).bind(ownerUserId, targetId, PI_TASK_COMPLETE_TOOL, toIso(now)).first();
+  return row !== null && row !== undefined;
 }
 
 export interface PiConfirmResult {

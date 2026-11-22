@@ -22,7 +22,7 @@ export const POST: APIRoute = async ({locals, request}) => {
     );
     return jsonResponse(fact, {status: 201});
   } catch (error) {
-    const response = serviceError(error);
+    const response = serviceError(error, request);
     if (response) return response;
     throw error;
   }

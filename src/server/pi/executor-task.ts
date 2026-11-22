@@ -12,6 +12,7 @@
  */
 
 import {toIso} from "@/shared/DateTime";
+import {PI_TASK_COMPLETE_TOOL} from "@/shared/Pi";
 import type {PiRule, PiTask} from "@/shared/Pi";
 import {
   computeIdempotencyKey,
@@ -70,6 +71,10 @@ export async function ensureTemplateTask(
  * 幂等：`completed_at IS NULL` 让重复调用第二次数不到行，返回 false 且不写审计。
  * 审计 guard 用「任务当前确实 status='done' 且 completed_at=本次时刻」判定，
  * 保证 UPDATE 真成功才留审计；同一秒的极端并发最多多写一条同源审计，不产生错误数据。
+ *
+ * 同一批里还会把该任务未决的完成提议置 `cancelled`：agent 常常先 `proposeTaskComplete`
+ * 再被后判自动闭环，留着那条待确认会让人点「确认」时撞版本冲突。取消语句同样以
+ * 「本批刚写的审计行存在」为条件，自动完成没发生就不动任何待确认。
  */
 export async function completeTaskByRule(
   db: PiDb,
@@ -116,6 +121,16 @@ export async function completeTaskByRule(
       flag: "normal",
     }, nowText, randomShortUUID(), guard),
     prepareUsage(db, ownerUserId, {toolCalls: 1}, {guard}),
+    // 自动已完成 → 同一任务上未决的完成提议没有意义了（点了也只会撞版本冲突）。
+    // 条件里带「本批刚写的审计行存在」：自动完成没落成（guard 不过）时不碰任何待确认。
+    db.prepare(
+      "UPDATE pi_pending_action SET status = 'cancelled', resolved_at = ?, result = 'auto-completed', updated_at = ? " +
+        "WHERE owner_user_id = ? AND target_id = ? AND tool = ? AND status = 'pending' " +
+        "AND EXISTS (SELECT 1 FROM pi_action_log WHERE owner_user_id = ? AND tool = ? AND target_id = ? AND written_at = ?)",
+    ).bind(
+      nowText, nowText, ownerUserId, taskId, PI_TASK_COMPLETE_TOOL,
+      ownerUserId, PI_RULE_AUTO_COMPLETE_TOOL, taskId, nowText,
+    ),
   ]);
   return (results[0]?.meta?.changes ?? 0) > 0;
 }

@@ -90,8 +90,10 @@ type PiExecutorTarget =
           duePassed 这类判据与 agent 干什么毫无关系）
 4. 预判不成立 → 跑 executorRunner（工具循环，agent 干活）
 5. 后判：再评估一次（checklist 可能刚被 agent 通过 writeTaskUpdate 勾完）
-        → 成立则自动标 done；仍不成立且 autoCompletable=false 或判据=manual → proposeTaskComplete（HITL）
+        → 成立则自动标 done；仍不成立 → 本轮不自动闭环
 ```
+
+**HITL 提议由 agent 在工具循环里发起，系统不代发**：`proposeTaskComplete` 是 agent 自己的工具，它干完活（或判断需要人确认）时调用，写 `pi_pending_action` 等人确认。系统侧只做「判据成立时自动标 done」这一件事——让系统在判据不成立时替 agent 提议完成，等于让机器单方面宣布「活干完了」，这正是 D1 要避开的假闭环。因此第 5 步仍不成立时，代码只把 agent 的产出写进 `run.result`；HITL 是否可达取决于 agent 有没有调 `proposeTaskComplete`，系统提示词对三种判据都给了明确指引（`manual` / `checklistComplete` 卡住时都要提议）。
 
 两个通道缺一不可：只有预判会漏掉「agent 干完活才满足」的判据（`checklistComplete` 典型）；只有后判会白烧一次 AI 调用（`duePassed` 典型）。
 

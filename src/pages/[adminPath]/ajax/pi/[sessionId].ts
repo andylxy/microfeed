@@ -28,7 +28,7 @@ export const GET: APIRoute = async ({locals, params, request}) => {
     );
     return jsonResponse(session, {headers: {"cache-control": "private, no-store"}});
   } catch (error) {
-    const response = serviceError(error);
+    const response = serviceError(error, request);
     if (response) return response;
     throw error;
   }
@@ -49,7 +49,7 @@ export const PUT: APIRoute = async ({locals, params, request}) => {
     );
     return jsonResponse(session);
   } catch (error) {
-    const response = serviceError(error);
+    const response = serviceError(error, request);
     if (response) return response;
     throw error;
   }
@@ -72,7 +72,7 @@ export const DELETE: APIRoute = async ({locals, params, request}) => {
     const result = await deletePiSessionHandler(db, owner, id);
     return jsonResponse(result);
   } catch (error) {
-    const response = serviceError(error);
+    const response = serviceError(error, request);
     if (response) return response;
     throw error;
   }

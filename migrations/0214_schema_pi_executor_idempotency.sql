@@ -21,15 +21,15 @@
 --   ext1 = 来源规则 id（Phase 1 语义不变，纯字符串；人手建写空串，读回归一为 null）。
 --   ext2 = 允许自动完成开关（'1' = 允许，缺省/其它 = 不允许）。安全总闸。
 --   ext3 = 幂等键 <ruleId>:<periodKey>（ADR-0090 D2），规则按模板建任务时写入；
---          人手建的任务为 **NULL**（不是空串，原因见下「索引」）。
+--          人手建的任务为 **NULL**（原因见下「索引」段）。
 --          periodKey 由模板 period 决定：once → "once" / daily → "YYYY-MM-DD"
 --          / weekly → "YYYY-Www" / monthly → "YYYY-MM"。
 --
--- ## 为什么幂等键落 ext3 而不是塞进 ext1 的 JSON（ADR-0090 D2）
--- 落独立列才能建唯一索引做 DB 级硬幂等：并发/重放的 cron 下「应用层先查再插」
+-- ## 为什么幂等键单独占一列（ADR-0090 D2）
+-- 独立列才能建唯一索引做 DB 级硬幂等：并发/重放的 cron 下「应用层先查再插」
 -- 有竞态窗口，唯一索引由 SQLite 直接拒重复写，撞约束即抛错记 failed（fast-fail，不 upsert）。
--- 若塞进 ext1 JSON，唯一索引得写成 json_extract(ext1,'$.idempotencyKey') 表达式索引，
--- 还得多维护一层「纯字符串 → JSON」的兼容解析。
+-- 若塞进 ext1 的 JSON，唯一索引得写成 json_extract(ext1,'$.idempotencyKey') 表达式索引，
+-- 还多维护一层「纯字符串 → JSON」的兼容解析。
 --
 -- ## 索引：全量唯一索引，刻意**不带 WHERE**
 -- 第一版草案写的是部分索引 `WHERE ext3 IS NOT NULL AND ext3 <> ''`。2026-11-22 实测
@@ -38,7 +38,7 @@
 -- 部分索引被完全跳过。去掉 WHERE 后同一条查询变成
 --   `SEARCH pi_task USING INDEX pi_task_idempotency (owner_user_id=? AND ext3=?)`。
 --
--- 去掉 WHERE 后如何处理「人手建任务」：ext3 写 **NULL** 而不是空串。SQLite 唯一索引
+-- 去掉 WHERE 后如何处理「人手建任务」：ext3 写 **NULL**。SQLite 唯一索引
 -- 不对 NULL 施加唯一约束，实测 2 条 NULL 均插入成功；而 2 条空串会触发
 -- `UNIQUE constraint failed: pi_task.owner_user_id, pi_task.ext3`。
 -- 代码侧由 `serializeIdempotencyKey(null) → null` 保证，`parseIdempotencyKey` 也把空串视为 null。

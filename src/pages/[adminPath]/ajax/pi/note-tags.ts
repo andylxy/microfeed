@@ -25,7 +25,7 @@ export const GET: APIRoute = async ({locals, request}) => {
     const tags = await loadPiNoteTags(env.FEED_DB);
     return jsonResponse({entries: tags}, {headers: {"cache-control": "private, no-store"}});
   } catch (error) {
-    const response = serviceError(error);
+    const response = serviceError(error, request);
     if (response) return response;
     throw error;
   }
@@ -45,7 +45,7 @@ export const PUT: APIRoute = async ({locals, request}) => {
     await savePiNoteTags(env.FEED_DB, parsed.data.tags);
     return jsonResponse({entries: parsed.data.tags});
   } catch (error) {
-    const response = serviceError(error);
+    const response = serviceError(error, request);
     if (response) return response;
     throw error;
   }

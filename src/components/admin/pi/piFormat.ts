@@ -72,9 +72,12 @@ export function taskStats(text: string): {done: number; total: number} {
 /**
  * 读后端的错误文案。
  *
- * 服务端 `localizedError` 已经把 `errors.pi.*` 键翻成当前管理语言，body 形如
- * `{"error": "..."}`；这里直接取用，不再按 HTTP 状态码猜是哪个错误键
- * （409 既可能是版本不符，也可能是已过期）。
+ * 端点用 `serviceError(error, request)` 收尾时，服务端 `localizedError` 已经把
+ * `errors.pi.*` 键翻成当前管理语言，body 形如 `{"error": "..."}`；这里直接取用，
+ * 不再按 HTTP 状态码猜是哪个错误键（409 既可能是版本不符，也可能是已过期）。
+ *
+ * 端点漏传 request 时会退化成 `AppError.message`（构造期按默认语言翻好），
+ * 中文后台就会看到英文文案，故端点侧必须带 request。
  */
 export async function readErrorMessage(res: Response, fallback: string): Promise<string> {
   const body = (await res.json().catch(() => null)) as {error?: unknown} | null;

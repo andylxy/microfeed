@@ -22,7 +22,7 @@ export const GET: APIRoute = async ({locals, request}) => {
     );
     return jsonResponse(result, {headers: {"cache-control": "private, no-store"}});
   } catch (error) {
-    const response = serviceError(error);
+    const response = serviceError(error, request);
     if (response) return response;
     throw error;
   }

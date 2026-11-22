@@ -36,7 +36,6 @@ import type {
   PiTaskPriority,
   PiTaskStatus,
   PiTaskTemplate,
-  PiTaskTemplatePeriod,
 } from "@/shared/Pi";
 import {
   PI_DO_NAME_PREFIX,
@@ -50,10 +49,10 @@ import {
   PI_RULE_KINDS,
   PI_RULE_RUN_KEEP_GLOBAL,
   PI_RULE_RUN_KEEP_PER_RULE,
-  PI_TASK_PRIORITIES,
   PI_TASK_PRIORITY_VALUE,
-  PI_TASK_TEMPLATE_PERIODS,
+  piCompletionCriteriaSchema,
   piTaskPriorityFromDb,
+  piTaskTemplateSchema,
 } from "@/shared/Pi";
 import {PI_FACT_FTS_TABLE, PI_NOTE_FTS_TABLE, toFtsPhrase} from "@/shared/ItemSearchSql";
 import {PI_TIMEZONE} from "@/shared/PiSchedule";
@@ -526,48 +525,29 @@ function parseExecutorTarget(raw: unknown): PiExecutorTarget | null {
     const parsed = JSON.parse(raw) as unknown;
     if (parsed === null || typeof parsed !== "object") return null;
     const record = parsed as {taskId?: unknown; template?: unknown};
-    // template 分支优先：两者同时存在只可能来自绕过 handler 校验的写入，读时按 template 解释。
-    const template = parseTaskTemplate(record.template);
-    if (template !== null) return {mode: "template", template};
+    // claim 分支优先（ADR-0090 D3「有 taskId 即认领」）：两者同时存在只可能来自绕过
+    // handler 互斥校验的写入。此时按 claim 解释更安全 —— 认领只是读一条已有任务，
+    // 按 template 解释会给这次到点额外建出一条新任务，等于让坏数据产生写副作用。
     const taskId = record.taskId;
-    return typeof taskId === "string" && taskId !== "" ? {mode: "claim", taskId} : null;
+    if (typeof taskId === "string" && taskId !== "") return {mode: "claim", taskId};
+    const template = parseTaskTemplate(record.template);
+    return template === null ? null : {mode: "template", template};
   } catch {
     return null;
   }
 }
 
 /**
- * 模板 JSON → `PiTaskTemplate`；缺 title / period 非法 / `autoCompletable` 非布尔一律回落 null。
+ * 模板 JSON → `PiTaskTemplate`；不合法的模板一律回落 null，规则解析成「无目标」走 G1-a 闸门 skip。
  *
- * `autoCompletable` 要求显式布尔（ADR-0090 G4）：建出来的任务能不能被自动标 done
- * 不能靠缺省猜，缺失就当模板无效、规则解析成「无目标」走 G1-a 闸门 skip（安全方向）。
+ * 校验直接调 `src/shared/Pi.ts` 的 `piTaskTemplateSchema`（API 入参用的同一份），
+ * 读库侧不再手写一遍字段检查。`autoCompletable` 必填（ADR-0090 G4）：缺失即模板无效，
+ * 「建出来的任务能不能被自动标 done」必须显式表态。
  */
 function parseTaskTemplate(raw: unknown): PiTaskTemplate | null {
   if (raw === null || typeof raw !== "object") return null;
-  const record = raw as Record<string, unknown>;
-  const title = typeof record.title === "string" ? record.title.trim() : "";
-  if (title === "") return null;
-  const period = record.period;
-  if (!PI_TASK_TEMPLATE_PERIODS.includes(period as PiTaskTemplatePeriod)) return null;
-  if (typeof record.autoCompletable !== "boolean") return null;
-  const template: PiTaskTemplate = {
-    title,
-    period: period as PiTaskTemplatePeriod,
-    autoCompletable: record.autoCompletable,
-  };
-  if (typeof record.description === "string") template.description = record.description;
-  if (PI_TASK_PRIORITIES.includes(record.priority as PiTaskPriority)) {
-    template.priority = record.priority as PiTaskPriority;
-  }
-  if (typeof record.projectKey === "string") template.projectKey = record.projectKey;
-  if (
-    typeof record.dueInDays === "number"
-    && Number.isInteger(record.dueInDays)
-    && record.dueInDays >= 0
-  ) {
-    template.dueInDays = record.dueInDays;
-  }
-  return template;
+  const result = piTaskTemplateSchema.safeParse(raw);
+  return result.success ? result.data : null;
 }
 
 /** 执行器目标序列化进规则 ext1；null 存空串（与「未绑定」一致，便于排查）。 */
@@ -595,19 +575,21 @@ function serializeTaskTemplate(template: PiTaskTemplate): Record<string, unknown
  * 规则 ext2 → completionCriteria；坏 JSON / 未知 type 回落 null。
  * 三种确定性判据（ADR-0090 D1）：manual / duePassed / checklistComplete。
  */
+/**
+ * 规则 ext2 → completionCriteria；坏 JSON / 未知 type 回落 null（= 按 manual 处理）。
+ * 三种确定性判据（ADR-0090 D1）：manual / duePassed / checklistComplete，校验走 shared 的
+ * `piCompletionCriteriaSchema`，与服务端入参共用同一份定义。
+ */
 function parseCompletionCriteria(raw: unknown): PiCompletionCriteria | null {
   if (typeof raw !== "string" || raw === "") return null;
+  let parsed: unknown;
   try {
-    const parsed = JSON.parse(raw) as unknown;
-    if (parsed === null || typeof parsed !== "object") return null;
-    const type = (parsed as {type?: unknown}).type;
-    if (type === "manual" || type === "duePassed" || type === "checklistComplete") {
-      return {type};
-    }
-    return null;
+    parsed = JSON.parse(raw);
   } catch {
     return null;
   }
+  const result = piCompletionCriteriaSchema.safeParse(parsed);
+  return result.success ? result.data : null;
 }
 
 /** completionCriteria 序列化进规则 ext2；null 存空串。 */

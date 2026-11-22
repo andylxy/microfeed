@@ -3263,7 +3263,7 @@ export const en = {
       loading: "Loading…",
       deleteTitle: "Delete rule",
       deleteBody: "Deleting also removes this rule's run history and notifications. It cannot be undone.",
-      runSkipped: "The previous run is still in progress; this round was skipped.",
+      runSkipped: "This round was skipped: the previous run is still in progress, or the rule has nothing to do right now (target task already done, a completion proposal already waiting for you, or no task claimed yet).",
       enableFailed: "Cannot enable: that time has passed. Change the schedule first.",
     },
     notifications: {

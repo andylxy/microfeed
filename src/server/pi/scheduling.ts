@@ -50,6 +50,7 @@ import {
   type PiDigestTask,
 } from "./store";
 import {completeTaskByRule, ensureTemplateTask} from "./executor-task";
+import {hasPendingTaskComplete} from "./pending-actions";
 export type {PiSchedule};
 
 const MINUTE_MS = 60_000;
@@ -299,10 +300,12 @@ export async function fireRule(
   // 只回收窗口外的残留（崩溃留下的 running 行），否则它会永久挂着。
   await reclaimStaleRunningRuns(db, rule.id);
 
-  // 执行器目标解析 + G1-a 规则游标收敛闸门（ADR-0089 D6 / ADR-0090 D3）：
+  // 执行器目标解析 + G1-a/G1-b 规则游标收敛闸门（ADR-0089 D6 / ADR-0090 D3/D4）：
   // claim 模式取规则绑定的任务，template 模式取本期建/复用的任务（幂等，同期只一条）。
-  // 目标不存在或已 done 都算「本轮无活可干」——不跑 agent、不写 run、不增 run_count，
-  // 只把 next_run_at 照常推进保持心跳。这直接终结「反复报同一件已办完的事」的原始痛点。
+  // 三种情况都算「本轮无活可干」——不跑 agent、不写 run、不增 run_count，
+  // 只把 next_run_at 照常推进保持心跳：
+  //   ① 目标不存在（模板为空 / 任务已删）；② 目标已 done；③ 目标上已有未决完成提议（G1-b）。
+  // 这直接终结「反复报同一件已办完的事」的原始痛点。
   // 闸门必须在 startRun 之前短路返回，否则会留下一条 running/ok 执行记录。
   // 无目标走 skip 而非 failed：表单允许「不指定（执行时自行查找任务）」，这种规则
   // 每次到点没有硬目标，记 failed 会刷屏，skip 才与文案承诺一致。
@@ -321,7 +324,11 @@ export async function fireRule(
     }
     if (executorResolveError === null) {
       const idle = executorTask === null || executorTask.status === "done";
-      if (idle) {
+      // G1-b：目标上已有未决的完成提议 → 人在待确认页还没点头，本轮没有可推进的活。
+      // 不跑 agent 有两个原因：白烧一次工具循环；agent 再次提议会撞互斥 409，把整轮记成 failed。
+      const awaitingHuman = executorTask !== null && executorTask.status !== "done"
+        && await hasPendingTaskComplete(db, ownerUserId, executorTask.id, now);
+      if (idle || awaitingHuman) {
         const nextRun = schedule === null ? null : computeNextRun(rule.scheduleSpec, rule.timezone, now);
         const nextRunIso = nextRun ? toIso(nextRun) : null;
         if (nextRunIso !== null) await skipRule(db, rule.id, nextRunIso);
@@ -385,7 +392,12 @@ export async function fireRule(
             ? `${agentResult}\n\n判据成立（${postEval.reason}），已自动标完成。`
             : agentResult;
         } else {
-          result = agentResult;
+          // 判据不成立 + 任务不允许自动完成时，系统不代 agent 提完成提议（那是假闭环），
+          // 但执行记录必须把「这一轮没有闭环」说清楚，否则日志看着像成功干完了活。
+          const why = fresh === null
+            ? "任务已不存在"
+            : `${postEval?.reason ?? "判据未评估"}${fresh.autoCompletable ? "" : "，任务未开自动完成"}`;
+          result = `${agentResult}\n\n判据未成立（${why}），本轮未标完成；若需要人确认，由 agent 用 proposeTaskComplete 发起。`;
         }
       }
     } else if (rule.kind === "digest") {
@@ -439,8 +451,9 @@ export async function fireRule(
  *
  * 单轮预算（D13）：cron 从每小时收紧到每分钟后，单次 Worker 调用要处理的是「一分钟内
  * 到期的规则」。每条规则 4–5 次 D1 子请求，100 条就是 400–500 次，仍留在 Workers
- * 单次调用 1000 子请求上限之内。`agent_prompt` 另设 20 条上限 —— 每条都是一次
- * 上游 AI 调用，突发 100 条会把账号的速率限制一次打满。
+ * 单次调用 1000 子请求上限之内。`agent_prompt` 与 `executor` 合设 20 次 AI 调用上限
+ * （`PI_RULE_AGENT_PROMPT_PER_TICK`）—— 前者是一条裸调用，后者是一整轮工具循环，
+ * 突发 100 条会把账号的速率限制一次打满。
  */
 export async function scanDueRules(
   db: PiDb,
@@ -452,7 +465,7 @@ export async function scanDueRules(
 ): Promise<PiFireResult[]> {
   const due = await dueRules(db, toIso(now), limit);
   const results: PiFireResult[] = [];
-  let agentPrompts = 0;
+  let aiCalls = 0;
   for (const rule of due) {
     // 逐条隔离：单条规则的 D1 抖动（如 startRun 抛错）不得中断整批扫描，
     // 否则当分钟剩余到期规则全部不执行。这里记一条 failed，游标不推，下一分钟重扫。
@@ -477,13 +490,17 @@ export async function scanDueRules(
         }
         continue;
       }
-      if (rule.kind === "agent_prompt") {
-        if (agentPrompts >= PI_RULE_AGENT_PROMPT_PER_TICK) {
+      // `agent_prompt` 与 `executor` 都要消耗上游 AI 调用：前者一次裸调用，后者一次
+      // 工具循环（命中已成立判据时会在 `fireRule` 里跳过 agent，但那只在 fireRule 内部才知道）。
+      // 按最坏情况一律计入同一配额，防止 100 条执行器规则同分钟把速率限制打满
+      // （ADR-0089 后果段「沿用既有单轮预算」）。
+      if (rule.kind === "agent_prompt" || rule.kind === "executor") {
+        if (aiCalls >= PI_RULE_AGENT_PROMPT_PER_TICK) {
           // 本轮 AI 配额已满：游标不推，下一分钟接着跑。到期顺序是
           // `ORDER BY next_run_at ASC`，所以被压在后面的总是最晚到期的那些。
           continue;
         }
-        agentPrompts += 1;
+        aiCalls += 1;
       }
       results.push(await fireRule(db, rule, rule.ownerUserId, now, newRunId(), runner, executorRunner));
     } catch (error) {

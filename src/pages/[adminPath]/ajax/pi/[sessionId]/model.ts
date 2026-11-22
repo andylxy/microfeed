@@ -52,7 +52,7 @@ export const POST: APIRoute = async ({locals, params, request}) => {
     await stub.setModel(owner, id, choice);
     return jsonResponse({modelId: choice.id, provider: choice.provider}, {status: 200});
   } catch (error) {
-    const response = serviceError(error);
+    const response = serviceError(error, request);
     if (response) return response;
     throw error;
   }

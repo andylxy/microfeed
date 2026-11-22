@@ -26,7 +26,7 @@ export const GET: APIRoute = async ({locals, params, request}) => {
     );
     return jsonResponse(note, {headers: {"cache-control": "private, no-store"}});
   } catch (error) {
-    const response = serviceError(error);
+    const response = serviceError(error, request);
     if (response) return response;
     throw error;
   }
@@ -50,7 +50,7 @@ export const PUT: APIRoute = async ({locals, params, request}) => {
       : await updatePiNoteHandler(db, owner, params.id ?? "", body);
     return jsonResponse(note);
   } catch (error) {
-    const response = serviceError(error);
+    const response = serviceError(error, request);
     if (response) return response;
     throw error;
   }
@@ -69,7 +69,7 @@ export const DELETE: APIRoute = async ({locals, params, request}) => {
     );
     return jsonResponse(result);
   } catch (error) {
-    const response = serviceError(error);
+    const response = serviceError(error, request);
     if (response) return response;
     throw error;
   }

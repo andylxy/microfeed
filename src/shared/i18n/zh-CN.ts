@@ -3240,7 +3240,7 @@ export const zhCN: TranslationKey = {
       loading: "加载中…",
       deleteTitle: "删除规则",
       deleteBody: "删除会同时清掉这条规则的执行记录与通知，不可恢复。",
-      runSkipped: "上一次执行还没结束，本轮已跳过。",
+      runSkipped: "本轮已跳过：上一次还在跑，或这条规则当前没有可干的活（目标任务已完成、已有待确认的完成提议、或还没认领任务）。",
       enableFailed: "无法开启：该时间已过，请先修改触发时间。",
     },
     notifications: {

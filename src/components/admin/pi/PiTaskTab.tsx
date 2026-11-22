@@ -146,7 +146,10 @@ export function PiTaskTab({canDeleteTask = false}: {canDeleteTask?: boolean}) {
   const [editing, setEditing] = useState<PiTask | null>(null);
   const [creating, setCreating] = useState(false);
   const [togglingId, setTogglingId] = useState<string | null>(null);
-  /** 自动完成开关的 pending 按 id 隔离（ADR-0090 D6），避免整页禁用。 */
+  /**
+   * 自动完成开关的飞行中任务 id（ADR-0090 D6）。同一时刻只放一个请求出去：置位期间所有行的
+   * 开关按钮都禁用、handler 也早退，避免连点把 `autoCompletable` 翻成与界面不一致的状态。
+   */
   const [autoTogglingId, setAutoTogglingId] = useState<string | null>(null);
   const [addedTab, setAddedTab] = useState<Record<string, TaskFilter>>({});
   const [confirmTask, setConfirmTask] = useState<PiTask | null>(null);

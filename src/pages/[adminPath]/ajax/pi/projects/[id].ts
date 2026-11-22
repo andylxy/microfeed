@@ -25,7 +25,7 @@ export const GET: APIRoute = async ({locals, params, request}) => {
     );
     return jsonResponse(project, {headers: {"cache-control": "private, no-store"}});
   } catch (error) {
-    const response = serviceError(error);
+    const response = serviceError(error, request);
     if (response) return response;
     throw error;
   }
@@ -46,7 +46,7 @@ export const PUT: APIRoute = async ({locals, params, request}) => {
     );
     return jsonResponse(project);
   } catch (error) {
-    const response = serviceError(error);
+    const response = serviceError(error, request);
     if (response) return response;
     throw error;
   }
@@ -65,7 +65,7 @@ export const DELETE: APIRoute = async ({locals, params, request}) => {
     );
     return jsonResponse(result);
   } catch (error) {
-    const response = serviceError(error);
+    const response = serviceError(error, request);
     if (response) return response;
     throw error;
   }

@@ -30,7 +30,7 @@ export const GET: APIRoute = async ({locals, params, request}) => {
   try {
     session = await requireActivePiSession(db, owner, id);
   } catch (error) {
-    const response = serviceError(error);
+    const response = serviceError(error, request);
     if (response) return response;
     throw error;
   }
