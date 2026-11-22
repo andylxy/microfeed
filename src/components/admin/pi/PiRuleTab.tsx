@@ -32,8 +32,20 @@ import {Input} from "@/components/ui/input";
 import {PageHeader} from "@/components/ui/page-header";
 import {Textarea} from "@/components/ui/textarea";
 import {ADMIN_URLS, pad2} from "@/shared/StringUtils";
-import type {PiRule, PiRuleKind, PiRuleRun, PiTask} from "@/shared/Pi";
-import {PI_NOTIFICATION_HIGH_FREQUENCY_MINUTES} from "@/shared/Pi";
+import type {
+  PiCompletionCriteria,
+  PiRule,
+  PiRuleKind,
+  PiRuleRun,
+  PiTask,
+  PiTaskPriority,
+  PiTaskTemplatePeriod,
+} from "@/shared/Pi";
+import {
+  PI_NOTIFICATION_HIGH_FREQUENCY_MINUTES,
+  PI_TASK_PRIORITIES,
+  PI_TASK_TEMPLATE_PERIODS,
+} from "@/shared/Pi";
 import {PI_SCHEDULE_WEEKDAY_PRESETS, nextRuns, parseSchedule} from "@/shared/PiSchedule";
 import PiRuleHistoryDialog from "./PiRuleHistoryDialog";
 import {RUN_LABELS, RUN_TONE} from "./ruleRunDisplay";
@@ -94,6 +106,34 @@ const REPEAT_LABELS: Record<RuleRepeat, string> = {
   weekly: "pi.rules.repeatWeekly",
   monthly: "pi.rules.repeatMonthly",
   every: "pi.rules.repeatEvery",
+};
+
+/** 任务模板的周期语义（ADR-0090 D3）：决定幂等键粒度，同周期只建一条任务。 */
+const TEMPLATE_PERIOD_LABELS: Record<PiTaskTemplatePeriod, string> = {
+  once: "pi.rules.periodOnce",
+  daily: "pi.rules.periodDaily",
+  weekly: "pi.rules.periodWeekly",
+  monthly: "pi.rules.periodMonthly",
+};
+
+const PRIORITY_LABELS: Record<PiTaskPriority, string> = {
+  low: "pi.tasks.priorityLow",
+  medium: "pi.tasks.priorityMedium",
+  high: "pi.tasks.priorityHigh",
+  urgent: "pi.tasks.priorityUrgent",
+};
+
+/** 判据三态（ADR-0090 D1）：全是确定性判据，没有「AI 自评」这一档。 */
+const CRITERIA_LABELS: Record<PiCompletionCriteria["type"], string> = {
+  manual: "pi.rules.criteriaManual",
+  duePassed: "pi.rules.criteriaDuePassed",
+  checklistComplete: "pi.rules.criteriaChecklist",
+};
+
+const CRITERIA_HINTS: Record<PiCompletionCriteria["type"], string> = {
+  manual: "pi.rules.criteriaManualHint",
+  duePassed: "pi.rules.criteriaDuePassedHint",
+  checklistComplete: "pi.rules.criteriaChecklistHint",
 };
 
 const WEEKDAY_LABELS = [
@@ -244,7 +284,11 @@ export function PiRuleTab() {
     return nextRuns(spec, form.timezone, new Date(), 3);
   }, [spec, form.timezone]);
 
-  const canSave = form.name.trim() !== "" && spec !== null && preview.length > 0;
+  // 模板模式的必填项：标题非空（后端 schema 也要求 period / autoCompletable，前端各有缺省值兜住）。
+  const templateReady = form.kind !== "executor"
+    || form.targetMode !== "template"
+    || form.templateTitle.trim() !== "";
+  const canSave = form.name.trim() !== "" && spec !== null && preview.length > 0 && templateReady;
 
   /**
    * 高频间隔提示（间隔 < 30 分钟）。
@@ -262,8 +306,24 @@ export function PiRuleTab() {
 
   const saveRule = useCallback(async () => {
     if (!canSave || spec === null) return;
-    // 执行器规则额外带关联任务与完成判据（ADR-0089）；Phase 1 判据固定 manual（走 HITL 人确认）。
-    // 非执行器规则不传这两项，后端按非执行器落 NULL，互不污染。
+    // 执行器规则额外带目标与完成判据（ADR-0089 / ADR-0090）：
+    // - claim 模式：传 linkedTaskId（认领已有任务），显式带 template:null 以便编辑时从模板切回来；
+    // - template 模式：传 template（按模板建任务），显式带 linkedTaskId:null 清掉旧绑定。
+    // 判据三态由用户选；非执行器规则一项都不传，后端按非执行器落 NULL。
+    const dueInDaysText = form.templateDueInDays.trim();
+    const templateTitle = form.templateTitle.trim();
+    const templatePayload = templateTitle === ""
+      ? null
+      : {
+        title: templateTitle,
+        ...(form.templateDescription.trim() === "" ? {} : {description: form.templateDescription.trim()}),
+        priority: form.templatePriority,
+        ...(form.templateProjectKey.trim() === "" ? {} : {projectKey: form.templateProjectKey.trim()}),
+        ...(dueInDaysText === "" ? {} : {dueInDays: Math.trunc(Number(dueInDaysText))}),
+        period: form.templatePeriod,
+        autoCompletable: form.templateAutoCompletable,
+      };
+    const useTemplate = form.targetMode === "template";
     const payload = {
       kind: form.kind,
       name: form.name.trim(),
@@ -272,8 +332,9 @@ export function PiRuleTab() {
       timezone: form.timezone,
       ...(form.kind === "executor"
         ? {
-          linkedTaskId: form.linkedTaskId.trim() === "" ? null : form.linkedTaskId.trim(),
-          completionCriteria: {type: "manual"} as const,
+          completionCriteria: {type: form.completionCriteriaType},
+          linkedTaskId: useTemplate || form.linkedTaskId.trim() === "" ? null : form.linkedTaskId.trim(),
+          template: useTemplate ? templatePayload : null,
         }
         : {}),
     };
@@ -541,24 +602,153 @@ export function PiRuleTab() {
             />
           </label>
 
-          {/* 执行器专属：认领一条目标任务（Phase 1 = 1:1），完成判据 Phase 1 固定 manual（HITL 人确认）。 */}
+          {/* 执行器专属（ADR-0089 / ADR-0090）：目标来源二选一 + 模板字段 + 判据三选一。 */}
           {form.kind === "executor" ? (
-            <label className="grid gap-1 text-xs">
-              <span className="text-muted-foreground">{t("pi.rules.linkedTaskLabel")}</span>
-              <select
-                value={form.linkedTaskId}
-                onChange={(event) => setForm((current) => ({...current, linkedTaskId: event.target.value}))}
-                className="h-9 rounded-lg border border-input bg-transparent px-2 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/30"
-              >
-                <option value="">{t("pi.rules.linkedTaskNone")}</option>
-                {taskOptions.map((task) => (
-                  <option key={task.id} value={task.id}>{task.title}</option>
-                ))}
-              </select>
-              <span className="text-[11px] leading-4 text-muted-foreground">
-                {t("pi.rules.linkedTaskHint")}
-              </span>
-            </label>
+            <div className="grid gap-3 rounded-xl border border-input/60 bg-muted/20 p-3">
+              <div className="grid gap-1 text-xs">
+                <span className="text-muted-foreground">{t("pi.rules.targetModeLabel")}</span>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {(["claim", "template"] as const).map((mode) => {
+                    const active = form.targetMode === mode;
+                    return (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => setForm((current) => ({...current, targetMode: mode}))}
+                        className={`rounded-lg border px-3 py-2 text-left text-xs transition ${
+                          active ? "border-primary bg-primary/5 ring-1 ring-primary/30" : "hover:bg-muted/40"
+                        }`}
+                      >
+                        {t(mode === "claim" ? "pi.rules.targetModeClaim" : "pi.rules.targetModeTemplate")}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {form.targetMode === "claim" ? (
+                <label className="grid gap-1 text-xs">
+                  <span className="text-muted-foreground">{t("pi.rules.linkedTaskLabel")}</span>
+                  <select
+                    value={form.linkedTaskId}
+                    onChange={(event) => setForm((current) => ({...current, linkedTaskId: event.target.value}))}
+                    className="h-9 rounded-lg border border-input bg-transparent px-2 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/30"
+                  >
+                    <option value="">{t("pi.rules.linkedTaskNone")}</option>
+                    {taskOptions.map((task) => (
+                      <option key={task.id} value={task.id}>{task.title}</option>
+                    ))}
+                  </select>
+                  <span className="text-[11px] leading-4 text-muted-foreground">
+                    {t("pi.rules.linkedTaskHint")}
+                  </span>
+                </label>
+              ) : (
+                <div className="grid gap-3">
+                  <label className="grid gap-1 text-xs">
+                    <span className="text-muted-foreground">{t("pi.rules.templateTitleLabel")}</span>
+                    <Input
+                      value={form.templateTitle}
+                      onChange={(event) => setForm((current) => ({...current, templateTitle: event.target.value}))}
+                      placeholder={t("pi.rules.templateTitlePlaceholder")}
+                    />
+                    <span className="text-[11px] leading-4 text-muted-foreground">
+                      {t("pi.rules.templateHint")}
+                    </span>
+                  </label>
+                  <label className="grid gap-1 text-xs">
+                    <span className="text-muted-foreground">{t("pi.rules.templateDescriptionLabel")}</span>
+                    <Textarea
+                      value={form.templateDescription}
+                      onChange={(event) => setForm((current) => ({...current, templateDescription: event.target.value}))}
+                      rows={3}
+                    />
+                  </label>
+                  <div className="grid gap-3 sm:grid-cols-3">
+                    <label className="grid gap-1 text-xs">
+                      <span className="text-muted-foreground">{t("pi.rules.templatePriorityLabel")}</span>
+                      <select
+                        value={form.templatePriority}
+                        onChange={(event) => setForm((current) => ({
+                          ...current, templatePriority: event.target.value as PiTaskPriority,
+                        }))}
+                        className="h-9 rounded-lg border border-input bg-transparent px-2 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/30"
+                      >
+                        {PI_TASK_PRIORITIES.map((priority) => (
+                          <option key={priority} value={priority}>{t(PRIORITY_LABELS[priority])}</option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="grid gap-1 text-xs">
+                      <span className="text-muted-foreground">{t("pi.rules.templatePeriodLabel")}</span>
+                      <select
+                        value={form.templatePeriod}
+                        onChange={(event) => setForm((current) => ({
+                          ...current, templatePeriod: event.target.value as PiTaskTemplatePeriod,
+                        }))}
+                        className="h-9 rounded-lg border border-input bg-transparent px-2 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/30"
+                      >
+                        {PI_TASK_TEMPLATE_PERIODS.map((period) => (
+                          <option key={period} value={period}>{t(TEMPLATE_PERIOD_LABELS[period])}</option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="grid gap-1 text-xs">
+                      <span className="text-muted-foreground">{t("pi.rules.templateDueInDaysLabel")}</span>
+                      <Input
+                        type="number"
+                        min={0}
+                        max={3650}
+                        value={form.templateDueInDays}
+                        onChange={(event) => setForm((current) => ({...current, templateDueInDays: event.target.value}))}
+                        placeholder={t("pi.rules.templateDueInDaysPlaceholder")}
+                      />
+                    </label>
+                  </div>
+                  <label className="grid gap-1 text-xs">
+                    <span className="text-muted-foreground">{t("pi.rules.templateProjectKeyLabel")}</span>
+                    <Input
+                      value={form.templateProjectKey}
+                      onChange={(event) => setForm((current) => ({...current, templateProjectKey: event.target.value}))}
+                    />
+                  </label>
+                  <label className="flex items-start gap-2 text-xs">
+                    <input
+                      type="checkbox"
+                      checked={form.templateAutoCompletable}
+                      onChange={(event) => setForm((current) => ({
+                        ...current, templateAutoCompletable: event.target.checked,
+                      }))}
+                      className="mt-0.5 size-4 rounded border-input"
+                    />
+                    <span className="grid gap-1">
+                      <span className="text-muted-foreground">{t("pi.rules.templateAutoCompletableLabel")}</span>
+                      <span className="text-[11px] leading-4 text-muted-foreground">
+                        {t("pi.rules.templateAutoCompletableHint")}
+                      </span>
+                    </span>
+                  </label>
+                </div>
+              )}
+
+              <label className="grid gap-1 text-xs">
+                <span className="text-muted-foreground">{t("pi.rules.criteriaLabel")}</span>
+                <select
+                  value={form.completionCriteriaType}
+                  onChange={(event) => setForm((current) => ({
+                    ...current, completionCriteriaType: event.target.value as PiCompletionCriteria["type"],
+                  }))}
+                  className="h-9 rounded-lg border border-input bg-transparent px-2 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/30"
+                >
+                  {(["manual", "duePassed", "checklistComplete"] as const).map((type) => (
+                    <option key={type} value={type}>{t(CRITERIA_LABELS[type])}</option>
+                  ))}
+                </select>
+                <span className="text-[11px] leading-4 text-muted-foreground">
+                  {t(CRITERIA_HINTS[form.completionCriteriaType])}
+                </span>
+              </label>
+            </div>
           ) : null}
 
           <div className="grid gap-3 sm:grid-cols-2">

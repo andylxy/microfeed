@@ -103,7 +103,7 @@
 **G3 幂等 / 去重（防重复建任务）**：
 - **风险**：每日/每周规则若每次到点都无条件 INSERT，会堆出大量重复任务（正是原始痛点「反复报同一件事」的建任务版）。
 - **去重键**：规则 `ext1.template` 里带一个**业务幂等键**（如 `{ idempotencyKey: "weekly-report-<year>-<week>" }`），执行器建任务前先按 `(source_rule_ext1, idempotencyKey)` 查是否已建，已建则 skip。
-- **落地方式**：`pi_task.ext1` 存 `{ ruleId, idempotencyKey }`，建任务用「查存在 → 不存在才 INSERT」，不做 upsert（fast-fail，撞唯一约束就报错不静默吞）。Phase 2 需配一条部分唯一索引或应用层查重（届时 ADR 补）。
+- **落地方式**：`pi_task.ext1` 存 `{ ruleId, idempotencyKey }`，建任务用「查存在 → 不存在才 INSERT」，不做 upsert（fast-fail，撞唯一约束就报错不静默吞）。Phase 2 需配一条部分唯一索引或应用层查重（届时 ADR 补）。**Phase 2 实现时的修正**：幂等键改落 `pi_task.ext3`，索引用**全量**唯一索引（部分索引会让点查退化成全表扫描，EQP 实测见 ADR-0090 D2）。
 - **模板里带显式窗口语义**：模板可声明「这条任务代表一个周期」（如 `period: "weekly"`），执行器按当前周期算 idempotencyKey，同周期只建一次。
 
 **G4 auto_completable 继承**：
@@ -205,6 +205,7 @@ Phase 1 与 Phase 2 **分开审、分开做**。本文档先只让 Phase 1 进�
   - 改动文件 diff（`git diff --stat HEAD`，executor 相关 17 文件）：
     `973 insertions(+), 157 deletions(-)`；核心 `tools.ts` +325/-、`pending-actions.ts` +210、`providers.ts` +134、`store.ts` +138。
   - 全量 `tsc --noEmit`：`0 error TS`（2026-11-22 实测，Phase 1 全部工单 T01–T09 落地后）。
+  - commit hash：`421078f`（分支 `feature/pi-ai-module`，24 文件 +1549/-163，含 ADR-0089 / plan / 迁移 0213 / 测试）。
   - 迁移门禁 `scripts/check-migrations.ts`：0213 已登记、编号连续 0108→0213；ADR 门禁 `scripts/check-adr.ts`：89 ADR，0213 引用的 ADR-0089 解析正常。
   - 测试**只写不跑**（项目红线）：`tests/unit/pi-rule-executor.test.ts` 覆盖 G1-a 闸门 skip、双 tool 路由、ext 列映射、auto_completable 缺省；门禁交用户手动触发 `.microfeed-gate-subset`。
 - 结果：Phase 1 端到端管道通电——cron → scanDueRules → fireRule executor 分支 → G1-a 闸门（done 任务 / 未认领任务均 skip 不写 run）→ 有工具循环 runner 干活 → proposeTaskComplete 走 HITL 待确认 → 人确认标 done。执行器不自行标 done（诚实降级），agent_prompt 无工具现状不改。

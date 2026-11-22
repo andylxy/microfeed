@@ -9,13 +9,22 @@
  * 不在前端另写一套正则 —— 否则「预览说 09:00、实际 10:00」只是时间问题。
  */
 
-import type {PiRuleKind} from "@/shared/Pi";
+import type {
+  PiCompletionCriteria,
+  PiRuleKind,
+  PiTaskPriority,
+  PiTaskTemplate,
+  PiTaskTemplatePeriod,
+} from "@/shared/Pi";
 import {formatWeekdays, parseSchedule} from "@/shared/PiSchedule";
 import {pad2} from "@/shared/StringUtils";
 
 export type RuleRepeat = "once" | "daily" | "weekly" | "monthly" | "every";
 
 export const RULE_REPEATS: RuleRepeat[] = ["once", "daily", "weekly", "monthly", "every"];
+
+/** 执行器目标来源（ADR-0090 D3）：认领已有任务 / 按模板建任务。 */
+export type RuleTargetMode = "claim" | "template";
 
 export interface RuleFormState {
   kind: PiRuleKind;
@@ -30,8 +39,22 @@ export interface RuleFormState {
   weekdays: number[];
   dayOfMonth: number;
   everyMinutes: number;
-  /** 执行器规则认领的目标任务 id（ADR-0089）；非执行器规则忽略。 */
+  /** 执行器规则认领的目标任务 id（ADR-0089）；仅 targetMode=claim 时有效。 */
   linkedTaskId: string;
+  /** 执行器目标来源（ADR-0090 D3）；非执行器规则忽略。 */
+  targetMode: RuleTargetMode;
+  /** 执行器完成判据（ADR-0090 D1）；非执行器规则忽略。 */
+  completionCriteriaType: PiCompletionCriteria["type"];
+  /** 模板模式：任务标题（支持 `{{date}}` 占位）。 */
+  templateTitle: string;
+  templateDescription: string;
+  templatePriority: PiTaskPriority;
+  templateProjectKey: string;
+  /** 字符串保存：input[type=number] 的空值就是「不设截止」，用 `""` 表达比 `NaN` 干净。 */
+  templateDueInDays: string;
+  templatePeriod: PiTaskTemplatePeriod;
+  /** G4：模板必须显式表态，所以这里没有「未选」态，缺省 false（安全默认）。 */
+  templateAutoCompletable: boolean;
 }
 
 /** `datetime-local` 值（浏览器本地时间）→ 该时刻的 ISO8601。 */
@@ -64,6 +87,15 @@ export function defaultFormState(): RuleFormState {
     dayOfMonth: 1,
     everyMinutes: 60,
     linkedTaskId: "",
+    targetMode: "claim",
+    completionCriteriaType: "manual",
+    templateTitle: "",
+    templateDescription: "",
+    templatePriority: "low",
+    templateProjectKey: "",
+    templateDueInDays: "",
+    templatePeriod: "daily",
+    templateAutoCompletable: false,
   };
 }
 
@@ -71,9 +103,12 @@ export function defaultFormState(): RuleFormState {
 export function formStateFromRule(rule: {
   kind: PiRuleKind; name: string; message: string; scheduleSpec: string; timezone: string;
   linkedTaskId?: string | null;
+  taskTemplate?: PiTaskTemplate | null;
+  completionCriteria?: PiCompletionCriteria | null;
 }): RuleFormState {
   const base = defaultFormState();
   const parsed = parseSchedule(rule.scheduleSpec);
+  const template = rule.taskTemplate ?? null;
   const state: RuleFormState = {
     ...base,
     kind: rule.kind,
@@ -81,6 +116,16 @@ export function formStateFromRule(rule: {
     message: rule.message,
     timezone: rule.timezone,
     linkedTaskId: rule.linkedTaskId ?? "",
+    // 有模板就是 template 模式；老规则只有 linkedTaskId，回填成 claim（不逼迫用户重配）。
+    targetMode: template !== null ? "template" : "claim",
+    completionCriteriaType: rule.completionCriteria?.type ?? "manual",
+    templateTitle: template?.title ?? "",
+    templateDescription: template?.description ?? "",
+    templatePriority: template?.priority ?? "low",
+    templateProjectKey: template?.projectKey ?? "",
+    templateDueInDays: template?.dueInDays === undefined ? "" : String(template.dueInDays),
+    templatePeriod: template?.period ?? "daily",
+    templateAutoCompletable: template?.autoCompletable ?? false,
   };
   if (!parsed) return state;
   if (parsed.kind === "once") {

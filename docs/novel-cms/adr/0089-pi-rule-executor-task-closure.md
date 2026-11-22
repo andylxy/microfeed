@@ -2,7 +2,7 @@
 
 Pi 自动化（`pi_rule`）现有的三种规则（`reminder` / `digest` / `agent_prompt`）**全部只读**：`fireRule`（`src/server/pi/scheduling.ts:260`）对 `reminder` 只回显固定文案、对 `digest` 只做只读聚合、对 `agent_prompt` 只做一次**无工具的裸 LLM 调用**（`src/server/pi/providers.ts:397`），三者都不碰 `pi_task`。结果是「每天摘要反复报同一件没标 done 的任务」——自动化只会提醒，不会执行、不会闭环。本决策新增一种**执行器规则**，让规则到点真的去执行一个**已知**任务并在满足条件时闭环其状态，同时用 HITL 闸门兜住「无人监督写库」的风险。
 
-- 状态：Proposed（2026-11-22 立项，随 `docs/plan/2026-11-22-pi-rule-executor-task-closure.md` 同批交审，**未实现**）
+- 状态：Accepted（2026-11-22 用户拍板；Phase 1 已实现并提交 `421078f`）
 - 关联：ADR-0077（Pi 模块、`pi_*` 全 `T19`、账号 owner 隔离）、ADR-0079（`pi_ai_provider` 全站配置）、ADR-0080（删除即物理删 + 审计四镜像）、ADR-0084（任务三态 `todo/in_progress/done`）
 - 依据：用户 2026-11-22 对话拍板（(b) 明确可机检判据 + auto_completable 开关 + 含规则自动建任务 + 先出文档后做）
 
@@ -10,7 +10,8 @@ Pi 自动化（`pi_rule`）现有的三种规则（`reminder` / `digest` / `agen
 
 1. **D1 新增第四种规则 kind `executor`，不改造 `agent_prompt`**：
    - 用户明确划界：**digest / executor 面对已知、固定的任务域** → 适合自动执行 + 闭环；**agent_prompt 面对未知、开放的域** → 保持「跑一次出文本、人来看」，不自动闭环。
-   - 因此**不**给 `agent_prompt` 接工具（那会让它从「出文本」变成「能写库」，正是用户要避免的概念混淆）。新增独立 `executor` kind，挂**工具白名单**（`taskList` / `taskGet` / `writeTask` / `writeTaskComplete` / `timeNow`），跑真正的工具循环。越权工具（`writeFact` / `writeNote` / `proposeRuleChange`）不给——无人监督跑，最小权限。
+   - 因此**不**给 `agent_prompt` 接工具（那会让它从「出文本」变成「能写库」，正是用户要避免的概念混淆）。新增独立 `executor` kind，挂**工具白名单**（`taskList` / `writeTask` / `timeNow`，Phase 2 另加 `writeTaskUpdate`），跑真正的工具循环。越权工具（`writeFact` / `writeNote` / `proposeRuleChange`）不给——无人监督跑，最小权限。
+   - **实施期修正（2026-11-22）**：白名单去掉了草案里的 `writeTaskComplete`（直接标 done 的工具），agent 一旦持有它就能绕过 `proposeTaskComplete` 自行闭环，等于架空人确认；`taskGet` 因通用工具集里本就没有该工具，读任务统一走 `taskList`。Phase 2 补 `writeTaskUpdate` 的理由见 ADR-0090 D4（否则 `checklistComplete` 的后判通道不可达）。
 2. **D2 规则到点执行「已知」任务，1:1 认领起步**：`executor` 规则通过 `pi_rule.ext1`（JSON）指向一条**已存在**的目标任务（Phase 1）。规则↔任务现状**无外键、无关联字段**，这是缺口；Phase 1 用 1:1 认领最简形态补上，Phase 2 再扩展为「按模板自动建任务」（`ext1.template`）。
 3. **D3 完成分两级，Phase 1 诚实降级为 HITL**：用户选 (b)「明确可机检的条件」。但 Phase 1 **先不做判据 DSL**——若现在就上，唯一能快速落地的是「AI 自评完成」，那是伪 (b)（模型主观判断，会误判，假闭环比不自动化更糟）。故 Phase 1 交付的是**人确认（HITL）**：执行器干完活 → `propose` 任务完成 → 写 `pi_pending_action` → 人在待确认页确认才真正标 done。真正的机器判据（`{type:"subtasksAllDone"}` 等确定性纯函数）留给 Phase 2 单独审。**这个降级是刻意的、写进本文档待审，不掩盖。**
 4. **D4 `auto_completable` 开关 + pending_action 泛化到第二种 tool**：

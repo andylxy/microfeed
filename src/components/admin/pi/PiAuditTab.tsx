@@ -38,6 +38,7 @@ const SOURCE_LABELS: Record<PiActionSource, string> = {
   agent: "pi.audit.sourceAgent",
   user: "pi.audit.sourceUser",
   cron: "pi.audit.sourceCron",
+  rule: "pi.audit.sourceRule",
 };
 
 const FLAG_TONE: Record<PiActionFlag, BadgeTone> = {

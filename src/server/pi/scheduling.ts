@@ -9,7 +9,7 @@
  * 该条已按本轮方案修订。
  */
 
-import type {PiDb, PiRule} from "./types";
+import type {PiDb, PiRule, PiTask} from "./types";
 import {
   PI_DIGEST_NOTIFICATION_FORMAT,
   PI_DIGEST_OPENING_MAX,
@@ -31,6 +31,7 @@ import {
   type PiSchedule,
 } from "@/shared/PiSchedule";
 import {localDayWindowUtc} from "@/shared/PiDueAt";
+import {evaluateCompletionCriteria} from "@/shared/PiCompletionCriteria";
 import {
   advanceRuleStatement,
   countOpenTasks,
@@ -48,6 +49,7 @@ import {
   toIso,
   type PiDigestTask,
 } from "./store";
+import {completeTaskByRule, ensureTemplateTask} from "./executor-task";
 export type {PiSchedule};
 
 const MINUTE_MS = 60_000;
@@ -63,19 +65,20 @@ const INVALID_SPEC_ERROR = "no valid schedule within 400 days";
 export type PiAgentPromptRunner = (rule: PiRule, ownerUserId: string) => Promise<string>;
 
 /**
- * executor 规则的 AI 调用入口（ADR-0089，T04/T06）。
+ * executor 规则的 AI 调用入口（ADR-0089 / ADR-0090）。
  *
  * 与裸 LLM `PiAgentPromptRunner` 并列：执行器挂任务域工具白名单、跑真工具循环，
- * 能读任务、调写任务工具干活。规则通过 `linkedTaskId` 认领目标任务（Phase 1 = 1:1），
- * 故签名多带一个 `linkedTaskId`（非空由调用方保证，见 fireRule executor 分支）。
+ * 能读任务、调写任务工具干活。签名的 `taskId` 是**调用方已解析出的目标任务 id**
+ * （claim 模式取规则绑定任务、template 模式取本期建/复用的任务），由 fireRule 保证非空。
  *
  * 返回 agent 干活摘要文本，与 agent_prompt 同样落 run.result。执行器**不自行标 done**：
- * 完成一律由模型调 proposeTaskComplete 生成待确认提议，人在待确认页点头才真正标 done。
+ * 完成由 fireRule 按判据判定（判据成立且任务允许自动完成才自动标）或由 agent 调
+ * proposeTaskComplete 生成待确认提议、人在待确认页点头才真正标 done。
  */
 export type PiExecutorRunner = (
   rule: PiRule,
   ownerUserId: string,
-  linkedTaskId: string,
+  taskId: string,
 ) => Promise<string>;
 
 export interface PiFireResult {
@@ -296,20 +299,34 @@ export async function fireRule(
   // 只回收窗口外的残留（崩溃留下的 running 行），否则它会永久挂着。
   await reclaimStaleRunningRuns(db, rule.id);
 
-  // G1-a 规则游标收敛闸门（ADR-0089，executor 专属）：认领的目标任务已 done，或压根没认领任务
-  // （linkedTaskId=null，表单「不指定」），都算「本轮无活可干」——不跑 agent、不写 run、不增
-  // run_count，只把 next_run_at 照常推进保持心跳。这直接终结「反复报同一件已办完的事」的原始痛点。
+  // 执行器目标解析 + G1-a 规则游标收敛闸门（ADR-0089 D6 / ADR-0090 D3）：
+  // claim 模式取规则绑定的任务，template 模式取本期建/复用的任务（幂等，同期只一条）。
+  // 目标不存在或已 done 都算「本轮无活可干」——不跑 agent、不写 run、不增 run_count，
+  // 只把 next_run_at 照常推进保持心跳。这直接终结「反复报同一件已办完的事」的原始痛点。
   // 闸门必须在 startRun 之前短路返回，否则会留下一条 running/ok 执行记录。
-  // linkedTaskId=null 走 skip 而非 failed：表单允许「不指定（执行时自行查找任务）」，这种规则
+  // 无目标走 skip 而非 failed：表单允许「不指定（执行时自行查找任务）」，这种规则
   // 每次到点没有硬目标，记 failed 会刷屏，skip 才与文案承诺一致。
+  let executorTask: PiTask | null = null;
+  /** 建/取目标时的异常先接住，等 `startRun` 之后走统一 failed 路径。 */
+  let executorResolveError: string | null = null;
   if (rule.kind === "executor") {
-    const target = rule.linkedTaskId === null ? null : await getTask(db, ownerUserId, rule.linkedTaskId);
-    const idle = target === null || target.status === "done";
-    if (idle) {
-      const nextRun = schedule === null ? null : computeNextRun(rule.scheduleSpec, rule.timezone, now);
-      const nextRunIso = nextRun ? toIso(nextRun) : null;
-      if (nextRunIso !== null) await skipRule(db, rule.id, nextRunIso);
-      return {ruleId: rule.id, status: "skipped", nextRunAt: nextRunIso};
+    try {
+      executorTask = rule.taskTemplate !== null
+        ? await ensureTemplateTask(db, ownerUserId, rule, now)
+        : (rule.linkedTaskId === null ? null : await getTask(db, ownerUserId, rule.linkedTaskId));
+    } catch (error) {
+      // 建任务可能撞唯一索引（多实例/重放 cron）：**不能让它冒泡出 fireRule**，
+      // 否则 scanDueRules 整轮扫描被一条规则的异常打断，同批后面的规则全都不跑。
+      executorResolveError = error instanceof Error ? error.message : String(error);
+    }
+    if (executorResolveError === null) {
+      const idle = executorTask === null || executorTask.status === "done";
+      if (idle) {
+        const nextRun = schedule === null ? null : computeNextRun(rule.scheduleSpec, rule.timezone, now);
+        const nextRunIso = nextRun ? toIso(nextRun) : null;
+        if (nextRunIso !== null) await skipRule(db, rule.id, nextRunIso);
+        return {ruleId: rule.id, status: "skipped", nextRunAt: nextRunIso};
+      }
     }
   }
 
@@ -331,6 +348,8 @@ export async function fireRule(
 
   await startRun(db, runId, rule.id);
   try {
+    // 建/取目标时接住的异常，在这里走正常的 failed 路径（写 run + 通知 + 推游标）。
+    if (executorResolveError !== null) throw new Error(executorResolveError);
     let result: string;
     if (rule.kind === "agent_prompt") {
       if (!runner) {
@@ -338,13 +357,37 @@ export async function fireRule(
       }
       result = await runner(rule, ownerUserId);
     } else if (rule.kind === "executor") {
-      // 执行器分支（ADR-0089）：认领目标任务（Phase 1 = 1:1）后跑有工具循环的 runner。
-      // 上面 G1-a 闸门已挡掉 done 任务，走到这里任务未完成。executorRunner 未接线时记
-      // failed（与 agent_prompt 的 runner 缺失同策略），不静默当 reminder。
-      if (!executorRunner || rule.linkedTaskId === null) {
-        throw new Error("executor runner not wired by the caller");
+      // 目标已在闸门处解析（executorTask 非空且未完成）。按判据分两条路（ADR-0090 D4）：
+      // 1) 预判成立 + 任务允许自动完成 → 直接闭环，不跑 agent（省一次完整 AI 工具循环；
+      //    duePassed 这类判据与 agent 干什么无关，跑也是白跑）。
+      // 2) 预判不成立 → 跑 agent，跑完再判一次（agent 用 writeTaskUpdate 勾选清单后判据可能成立）。
+      // manual 判据恒不成立，两条路都走不进去，仍由 agent 的 proposeTaskComplete 走 HITL。
+      const target = executorTask;
+      if (target === null) throw new Error("executor target not resolved by the gate");
+      const criteria = rule.completionCriteria;
+      const preEval = evaluateCompletionCriteria(criteria, target, now);
+      if (target.autoCompletable && preEval.satisfied) {
+        const completed = await completeTaskByRule(db, ownerUserId, target.id, now);
+        result = completed
+          ? `判据已成立（${preEval.reason}），跳过 agent 并自动标完成。`
+          : `判据已成立（${preEval.reason}），但任务已被其他流程标完成，本次未重复写入。`;
+      } else {
+        if (!executorRunner) {
+          throw new Error("executor runner not wired by the caller");
+        }
+        const agentResult = await executorRunner(rule, ownerUserId, target.id);
+        // 后判：重新读任务（agent 通过 writeTaskUpdate 改了 description / due_at）。
+        const fresh = await getTask(db, ownerUserId, target.id);
+        const postEval = fresh === null ? null : evaluateCompletionCriteria(criteria, fresh, now);
+        if (fresh !== null && fresh.autoCompletable && postEval !== null && postEval.satisfied) {
+          const completed = await completeTaskByRule(db, ownerUserId, fresh.id, now);
+          result = completed
+            ? `${agentResult}\n\n判据成立（${postEval.reason}），已自动标完成。`
+            : agentResult;
+        } else {
+          result = agentResult;
+        }
       }
-      result = await executorRunner(rule, ownerUserId, rule.linkedTaskId);
     } else if (rule.kind === "digest") {
       const digest = await buildDigest(db, rule, ownerUserId, now);
       // 序列化成带 pi.digest.v1 标记的 JSON，前端 parseDigestNotification 据此走元素化渲染；

@@ -71,6 +71,7 @@ export const PI_TOOL_NAMES = [
   "writeFactCorrect",
   "writeNote",
   "writeTask",
+  "writeTaskUpdate",
   "writeTaskComplete",
   "proposeRuleChange",
   "proposeTaskComplete",
@@ -705,8 +706,75 @@ function writeTaskCompleteTool(context: PiToolContext) {
   });
 }
 
-// ── 规则/任务特例：待确认动作工具 ──────────────────────────────
+/**
+ * writeTaskUpdate：改一条已存在任务的内容字段（标题 / 说明 / 截止 / 优先级）。
+ *
+ * 为什么必须有它（ADR-0090 D4 的立论基础）：执行器白名单里 `writeTask` 只会**新建**、
+ * `proposeTaskComplete` 只会**提议完成**，两者都动不了目标任务本身。少了这个工具，
+ * `checklistComplete` 判据的「后判」永远等不到 `description` 被勾选——那条通道是死的。
+ *
+ * **刻意只给内容字段、不给 status**：完成任务仍只能走 `proposeTaskComplete`
+ * （HITL 硬闸，ADR-0089），防止执行器绕过人确认自行闭环。
+ */
+function writeTaskUpdateTool(context: PiToolContext) {
+  const {db, ownerUserId} = context;
+  return defineTool({
+    name: "writeTaskUpdate",
+    description:
+      "更新一条已存在任务的标题 / 说明 / 截止时间 / 优先级（自动记审计）。不能改状态：要完成请用 proposeTaskComplete。",
+    parameters: obj({
+      id: str({description: "pi_task.id", minLength: 1, maxLength: 11}),
+      title: opt(str({description: "新标题", minLength: 1, maxLength: 200})),
+      description: opt(str({description: "新的补充说明（整段替换，勾选清单也走这里）", maxLength: 5000})),
+      dueAt: opt(str({
+        description: "截止时间（UTC），形如 2026-12-01 09:00:00 或 2026-12-01",
+        maxLength: 40,
+      })),
+      priority: opt(oneOf(PI_TASK_PRIORITIES, {
+        description: "优先级：low / medium / high / urgent",
+      })),
+    }),
+    execute: async (args) => {
+      const before = await db.prepare(
+        "SELECT title, description, status, priority, due_at, project_key, completed_at FROM pi_task " +
+          "WHERE owner_user_id = ? AND id = ?",
+      ).bind(ownerUserId, args.id).first();
+      if (!before) throw new AppError(PI_ERRORS.notFound, 404);
+      if (String(before.status) === "done") {
+        throw new AppError(PI_ERRORS.invalidInput, 400);
+      }
+      const now = nowIso();
+      const dueAtProvided = args.dueAt !== undefined;
+      // 与 writeTaskTool 同一口径：非规范写法归一成 T19，无法解析直接拒。
+      const dueAt = dueAtProvided ? normalizeDueAt(args.dueAt ?? "") : nullableText(before.due_at);
+      if (dueAtProvided && dueAt === null) {
+        throw new Error("dueAt 无法解析，请用 2026-12-01 或 2026-12-01 09:00:00（UTC）");
+      }
+      const title = args.title ?? String(before.title ?? "");
+      const description = args.description ?? String(before.description ?? "");
+      const priorityValue = args.priority === undefined
+        ? Number(before.priority ?? 0)
+        : PI_TASK_PRIORITY_VALUE[args.priority];
+      const after = {...before, title, description, due_at: dueAt, priority: priorityValue};
+      await db.batch([
+        db.prepare(
+          "UPDATE pi_task SET title = ?, description = ?, due_at = ?, priority = ?, updated_at = ? " +
+            "WHERE owner_user_id = ? AND id = ? AND status <> 'done'",
+        ).bind(title, description, dueAt, priorityValue, now, ownerUserId, args.id),
+        // 审计只在本次 UPDATE 真的改了行时写（并发下第二次不留假记录）。
+        ...auditAndUsage(context, now, {
+          tool: "writeTaskUpdate", targetTable: "pi_task", targetId: args.id, before, after,
+        }, {
+          sql: "EXISTS (SELECT 1 FROM pi_task WHERE owner_user_id = ? AND id = ? AND updated_at = ?)",
+          binds: [ownerUserId, args.id, now],
+        }),
+      ]);
+      return {output: text("已更新任务。"), details: {id: args.id}};
+    },
+  });
+}
 
+// ── 规则/任务特例：待确认动作工具 ──────────────────────────────
 function ruleProposalTool(context: PiToolContext) {
   const {db, ownerUserId} = context;
   return defineTool({
@@ -816,22 +884,27 @@ function taskCompleteProposalTool(context: PiToolContext) {
 }
 
 /**
- * 执行器 agent 的工具白名单装配（ADR-0089）。
+ * 执行器 agent 的工具白名单装配（ADR-0089 / ADR-0090）。
  *
- * 执行器规则只管任务域：给读任务（taskList）+ 写任务（writeTask）+
- * 提议完成（proposeTaskComplete）+ 时间（timeNow）。**不给 writeTaskComplete**（直接标 done）
- * ——HITL 是硬闸，完成一律走待确认提议。越权工具（writeFact / writeNote /
- * proposeRuleChange / catalog* / factSearch / noteSearch）一律不给——无人监督跑，最小权限。
+ * 执行器规则只管任务域：读任务（taskList）+ 新建任务（writeTask）+ 更新任务内容
+ * （writeTaskUpdate）+ 提议完成（proposeTaskComplete）+ 时间（timeNow）。
+ * **不给 writeTaskComplete**（直接标 done）——HITL 是硬闸，完成一律走待确认提议。
+ * **writeTaskUpdate 必须给**：否则执行器改不动目标任务，`checklistComplete` 判据的
+ * 「后判」通道永远等不到 description 被勾选，那条路是死的（ADR-0090 D4）。
+ * 越权工具（writeFact / writeNote / proposeRuleChange / catalog* / factSearch / noteSearch）
+ * 一律不给——无人监督跑，最小权限。
  *
  * 与对话 DO 用的全量集（installPiTools）各走各的装配，不互相污染。复用既有工具定义
- * （禁造轮子）：任务读写沿用 writeTaskTool，落库 + 审计 + 用量逻辑与对话工具完全一致。
+ * （禁造轮子）：任务读写沿用 writeTaskTool / writeTaskUpdateTool，落库 + 审计 + 用量
+ * 逻辑与对话工具完全一致。
  */
 export function executorToolset(context: PiToolContext) {
   return [
     ...timeTools(),
     taskListTool(context),
     writeTaskTool(context),
-    // 不给 writeTaskComplete（直接标 done）：HITL 是硬闸不是软提示。执行器 agent 一旦持有
+    writeTaskUpdateTool(context),
+    // 不给 writeTaskComplete（直接标 done）：HITL 是硬闸。执行器 agent 一旦持有
     // 直接落 done 的工具，就能绕过 proposeTaskComplete 自行闭环，等于架空人确认。完成一律走
     // taskCompleteProposalTool 生成待确认提议，人点头才真正标 done（ADR-0089 HITL 安全边界）。
     taskCompleteProposalTool(context),

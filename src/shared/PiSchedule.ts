@@ -30,6 +30,9 @@ export type PiSchedule =
   | {kind: "monthly"; dayOfMonth: number; hour: number; minute: number}
   | {kind: "once"; at: string};
 
+/** Pi 全局时区：AI 理解「今天 / 明天早上8点」、规则的 cron 判「今天」都按它算。 */
+export const PI_TIMEZONE = "Asia/Shanghai";
+
 /** 快捷组：工作日 / 周末 / 每天（与 Talorys 的 preset 一一对应）。 */
 export const PI_SCHEDULE_WEEKDAY_PRESETS: Record<string, number[]> = {
   workdays: [1, 2, 3, 4, 5],

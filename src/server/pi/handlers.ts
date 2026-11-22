@@ -117,7 +117,7 @@ import {
   listPendingActions,
   type PiConfirmResult,
 } from "./pending-actions";
-import {fireRule, type PiAgentPromptRunner, type PiFireResult} from "./scheduling";
+import {fireRule, type PiAgentPromptRunner, type PiExecutorRunner, type PiFireResult} from "./scheduling";
 import {computeNextRun, parseSchedule, tzOffsetMinutes, PI_TIMEZONE} from "@/shared/PiSchedule";
 import {renderFactSections, selectRelevantFacts} from "./recall";
 import {PI_ERRORS} from "./errors";
@@ -648,6 +648,12 @@ export async function createPiRuleHandler(
   if (!parsed.success) throw new AppError(PI_ERRORS.invalidInput, 400);
   const kind = parsed.data.kind ?? "reminder";
   const timezone = parsed.data.timezone ?? PI_TIMEZONE;
+  // 目标双形态互斥（ADR-0090 D3）：不能同时「认领已有任务」又「按模板建任务」。
+  // 互斥校验放在 handler 这一层：store 收到脏参数只能猜一个，猜就是静默吞错。
+  // 按非 null 判：显式传 null 表示「不用这一项」，不算冲突。
+  if (parsed.data.template != null && parsed.data.linkedTaskId != null) {
+    throw new AppError(PI_ERRORS.invalidInput, 400);
+  }
   if (kind === "digest" && tzOffsetMinutes(timezone) === null) {
     throw new AppError(PI_ERRORS.invalidInput, 400);
   }
@@ -693,6 +699,10 @@ export async function updatePiRuleHandler(
   }
   const current = await getRule(db, ownerUserId, id);
   if (!current) throw new AppError(PI_ERRORS.notFound, 404);
+  // 目标双形态互斥（ADR-0090 D3）：null 表示「清掉该项」，不算冲突，故按非 null 判。
+  if (parsed.data.template != null && parsed.data.linkedTaskId != null) {
+    throw new AppError(PI_ERRORS.invalidInput, 400);
+  }
   const scheduleSpec = parsed.data.scheduleSpec ?? current.scheduleSpec;
   const timezone = parsed.data.timezone ?? current.timezone;
   const kind = parsed.data.kind ?? current.kind;
@@ -733,17 +743,23 @@ export async function deletePiRuleHandler(
   return {deleted: true};
 }
 
-/** 手动触发一次：立即执行并返回执行结果（不等 cron）。 */
+/**
+ * 手动触发一次：立即执行并返回执行结果（不等 cron）。
+ *
+ * `executorRunner` 与 `runner` 一样由调用方注入：端点用与 cron 相同的工厂构造，
+ * 否则执行器规则走「立即执行」时必抛 `executor runner not wired by the caller`。
+ */
 export async function runPiRuleHandler(
   db: PiDb,
   ownerUserId: string,
   id: string,
   runner?: PiAgentPromptRunner,
+  executorRunner?: PiExecutorRunner,
 ): Promise<PiFireResult> {
   if (!id) throw new AppError(PI_ERRORS.invalidInput, 400);
   const rule = await getRule(db, ownerUserId, id);
   if (!rule) throw new AppError(PI_ERRORS.notFound, 404);
-  return fireRule(db, rule, ownerUserId, new Date(), randomShortUUID(), runner);
+  return fireRule(db, rule, ownerUserId, new Date(), randomShortUUID(), runner, executorRunner);
 }
 
 /**

@@ -247,6 +247,12 @@ export interface PiTask {
    * 安全总闸：缺省 false = 执行器干完活只能提议完成，人确认才真正标 done。
    */
   autoCompletable: boolean;
+  /**
+   * 幂等键（ADR-0090，存 `pi_task.ext3`，形如 `<ruleId>:<periodKey>`）。
+   * 规则按模板建任务时用：同一规则同一周期只会有一条任务，由唯一索引硬保证。
+   * 人手建的任务为 null。
+   */
+  idempotencyKey: string | null;
 }
 
 // ── 提醒规则（pi_rule / pi_rule_run）──────────────────────────
@@ -258,21 +264,51 @@ export interface PiTask {
 export type PiRuleKind = "reminder" | "digest" | "agent_prompt" | "executor";
 
 /**
- * 执行器完成判据（ADR-0089，存 `pi_rule.ext2` 的 JSON）。
+ * 执行器完成判据（ADR-0089 / ADR-0090，存 `pi_rule.ext2` 的 JSON）。
  *
- * Phase 1 只有 `manual`——无自动判据，执行器干完活后提议完成（走 HITL，人确认）。
- * 这是诚实降级：用户选的是「明确可机检条件」，真正的机检判据 DSL 留给 Phase 2，
- * 每加一种判据形态都是一个确定性纯函数，届时单独出方案审。
+ * **三条都是确定性纯函数**，判定不依赖模型（评估器见 `src/shared/PiCompletionCriteria.ts`）：
+ * - `manual`：恒不成立，执行器干完活只能提议完成、走 HITL 人确认。**默认值。**
+ * - `duePassed`：任务的 `due_at` 非空且已到点，即算完成（纯时间比较）。
+ * - `checklistComplete`：`description` 里的 Markdown 复选框全部已勾，才算完成；
+ *   一个复选框都没有时不成立（fail-closed，避免空描述被静默判完成）。
+ *
+ * Phase 1 只有 `manual`；`duePassed` / `checklistComplete` 是 Phase 2 补的真机检判据。
  */
-export type PiCompletionCriteria = {type: "manual"};
+export type PiCompletionCriteria =
+  | {type: "manual"}
+  | {type: "duePassed"}
+  | {type: "checklistComplete"};
 
-/** 执行器规则 ext 列语义（ADR-0089）：`ext1` 装关联目标任务，`ext2` 装完成判据。 */
-export interface PiExecutorRuleExt {
-  /** Phase 1 认领一条已存在任务（1:1）；缺省 = 尚未绑定目标任务。 */
-  linkedTaskId: string | null;
-  /** Phase 1 仅 `manual`。 */
-  completionCriteria: PiCompletionCriteria;
+/** 模板建任务的周期语义（ADR-0090 D3）：决定幂等键的周期粒度。 */export const PI_TASK_TEMPLATE_PERIODS = ["once", "daily", "weekly", "monthly"] as const;
+export type PiTaskTemplatePeriod = (typeof PI_TASK_TEMPLATE_PERIODS)[number];
+
+/**
+ * 执行器自动建任务的模板（ADR-0090 D3，存在 `pi_rule.ext1` 的 template 分支）。
+ *
+ * `autoCompletable` **必须显式表态**（G4）：建出的任务能不能被自动标 done 不能靠缺省猜，
+ * 缺省拒绝建模板。建出的任务 `pi_task.ext2` 继承这个值。
+ */
+export interface PiTaskTemplate {
+  /** 任务标题，支持 `{{date}}` 占位（替换为建任务当天的 `YYYY-MM-DD`）。 */
+  title: string;
+  description?: string;
+  priority?: PiTaskPriority;
+  /** 所属项目键，缺省空串。 */
+  projectKey?: string;
+  /** 相对建任务当天（UTC）的天数偏移：0 = 今天，7 = 一周后；缺省无截止时间。 */
+  dueInDays?: number;
+  period: PiTaskTemplatePeriod;
+  autoCompletable: boolean;
 }
+
+/**
+ * 执行器目标（ADR-0090 D3，存 `pi_rule.ext1`）：
+ * - `claim`：认领一条已存在任务（Phase 1 形态，老数据无 `mode` 字段仍解析为此）；
+ * - `template`：到点按模板建任务（Phase 2）。
+ */
+export type PiExecutorTarget =
+  | {mode: "claim"; taskId: string}
+  | {mode: "template"; template: PiTaskTemplate};
 
 export interface PiRule {
   id: string;
@@ -289,13 +325,18 @@ export interface PiRule {
    *  用途：连续失败只在首次发通知，避免每分钟失败的规则刷屏（D07）。 */
   lastStatus: PiRuleLastStatus;
   /**
-   * 执行器规则（kind=executor）关联的目标任务 id（存 ext1，ADR-0089）。
-   * Phase 1 认领一条已存在任务（1:1）。非执行器规则恒 null。
+   * 执行器规则认领的目标任务 id（存 ext1 的 claim 分支，ADR-0089）。
+   * template 模式或非执行器规则恒 null。
    */
   linkedTaskId: string | null;
   /**
-   * 执行器完成判据（存 ext2，ADR-0089）。Phase 1 仅 `manual`（走 HITL 人确认）。
-   * 非执行器规则恒 null。
+   * 执行器规则的任务模板（存 ext1 的 template 分支，ADR-0090）。
+   * claim 模式或非执行器规则恒 null。
+   */
+  taskTemplate: PiTaskTemplate | null;
+  /**
+   * 执行器完成判据（存 ext2，ADR-0089 / ADR-0090）。
+   * 非执行器规则恒 null；执行器规则未配时按 `manual` 处理。
    */
   completionCriteria: PiCompletionCriteria | null;
   createdAt: string;
@@ -631,6 +672,8 @@ export const piTaskUpdateSchema = z.object({
   priority: z.enum(PI_TASK_PRIORITIES).optional(),
   dueAt: piDueAtSchema.nullable().optional(),
   projectKey: z.string().trim().max(64).optional(),
+  /** 自动完成开关（ADR-0090 D6）：任务维安全总闸，人可在后台切换。 */
+  autoCompletable: z.boolean().optional(),
 });
 
 // ── 规则 schema ───────────────────────────────────────────────
@@ -643,17 +686,35 @@ export const PI_RULE_KINDS = [
 ] as const;
 
 /**
- * 执行器完成判据的请求体校验：Phase 1 只收 `manual`（HITL 人确认）。
- * Phase 2 的机检判据形态届时在此扩展，每加一种都是一个确定性纯函数。
+ * 执行器完成判据的请求体校验（ADR-0089 / ADR-0090）：三条都是确定性判据。
+ * 判别联合按 `type` 收口，未知 type 在 schema 层就被拒，不会漏到业务层。
  */
-export const piCompletionCriteriaSchema = z.object({
-  type: z.literal("manual"),
+export const piCompletionCriteriaSchema = z.discriminatedUnion("type", [
+  z.object({type: z.literal("manual")}),
+  z.object({type: z.literal("duePassed")}),
+  z.object({type: z.literal("checklistComplete")}),
+]);
+
+/**
+ * 任务模板校验（ADR-0090 D3）。`autoCompletable` 必填且无缺省——G4 要求模板
+ * 显式表态「建出来的任务能不能被自动标 done」，不做隐式猜测。
+ */
+export const piTaskTemplateSchema = z.object({
+  title: z.string().trim().min(1).max(200),
+  description: z.string().max(5000).optional(),
+  priority: z.enum(PI_TASK_PRIORITIES).optional(),
+  projectKey: z.string().trim().max(64).optional(),
+  dueInDays: z.number().int().min(0).max(3650).optional(),
+  period: z.enum(PI_TASK_TEMPLATE_PERIODS),
+  autoCompletable: z.boolean(),
 });
 
 /** 执行器规则专属字段（create 用）。仅在 kind=executor 时由 handler 消费。 */
 const piRuleExecutorCreateFields = {
-  /** Phase 1 认领一条已存在任务（1:1）；缺省 = 尚未绑定。 */
-  linkedTaskId: z.string().trim().min(1).max(64).optional(),
+  /** claim 模式：认领一条已存在任务（1:1）；`null` / 缺省 = 尚未绑定。 */
+  linkedTaskId: z.string().trim().min(1).max(64).nullable().optional(),
+  /** template 模式：到点按模板建任务（ADR-0090）；`null` / 缺省 = 不用模板。 */
+  template: piTaskTemplateSchema.nullable().optional(),
   completionCriteria: piCompletionCriteriaSchema.optional(),
 };
 
@@ -675,6 +736,7 @@ export const piRuleUpdateSchema = z.object({
   timezone: z.string().trim().max(64).optional(),
   enabled: z.boolean().optional(),
   linkedTaskId: z.string().trim().min(1).max(64).nullable().optional(),
+  template: piTaskTemplateSchema.nullable().optional(),
   completionCriteria: piCompletionCriteriaSchema.nullable().optional(),
 });
 
@@ -704,10 +766,13 @@ export const PI_ACTION_FLAGS = [
   "rollback",
 ] as const;
 
-/** source 三值：agent = 自动写工具；user = 后台人工（含回滚）；cron = 定时触发。 */
-export type PiActionSource = "agent" | "user" | "cron";
+/**
+ * source 四值：agent = 自动写工具；user = 后台人工（含回滚）；cron = 定时触发；
+ * rule = 执行器按判据自动闭环（ADR-0090，区别于人确认的 `user`）。
+ */
+export type PiActionSource = "agent" | "user" | "cron" | "rule";
 
-export const PI_ACTION_SOURCES = ["agent", "user", "cron"] as const;
+export const PI_ACTION_SOURCES = ["agent", "user", "cron", "rule"] as const;
 
 export interface PiActionLog {
   id: string;
