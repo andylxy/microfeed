@@ -129,7 +129,6 @@ describe("markdown toolbar actions", () => {
     expect(applyMarkdownAction("图注", 0, 2, "image").value)
       .toBe("![图注](https://)");
   });
-
   it("wraps a URL selection as an angle-bracket autolink", () => {
     expect(applyMarkdownAction("https://x.com", 0, 13, "autolink").value)
       .toBe("<https://x.com>");

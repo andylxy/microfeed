@@ -132,6 +132,11 @@ export function randomShortUUID(length: any = 11) {
   return result;
 }
 
+/** 数字补零到两位：`7` → `"07"`。拼 `HH:MM` / `YYYY-MM-DD` 时用。 */
+export function pad2(value: number): string {
+  return value < 10 ? `0${value}` : String(value);
+}
+
 export function secondsToHHMMSS(secs: any) {
   if (!secs) {
     return '00:00:00';
@@ -510,11 +515,28 @@ export const ADMIN_URLS = {
     adminUrl(`ajax/pi/rules/${id}`, browserAdminPath()),
   ajaxPiRuleRun: (id: string) =>
     adminUrl(`ajax/pi/rules/${id}/run`, browserAdminPath()),
-  ajaxPiRuleRuns: (ruleId?: string) =>
-    adminUrl(
-      ruleId ? `ajax/pi/rules/runs?ruleId=${encodeURIComponent(ruleId)}` : "ajax/pi/rules/runs",
+  /** 执行记录分页：`before` 是 `"<started_at>,<id>"` 复合游标（D12）。 */
+  ajaxPiRuleRuns: (ruleId?: string, before?: string) => {
+    const params = new URLSearchParams();
+    if (ruleId) params.set("ruleId", ruleId);
+    if (before) params.set("before", before);
+    const query = params.toString();
+    return adminUrl(query === "" ? "ajax/pi/rules/runs" : `ajax/pi/rules/runs?${query}`, browserAdminPath());
+  },
+  /** 通知中心：列表 + 未读数（一次返回）；`before` 是 `"<created_at>,<id>"`。 */
+  ajaxPiNotifications: (options?: {before?: string; limit?: number}) => {
+    const params = new URLSearchParams();
+    if (options?.before) params.set("before", options.before);
+    if (options?.limit !== undefined) params.set("limit", String(options.limit));
+    const query = params.toString();
+    return adminUrl(
+      query === "" ? "ajax/pi/notifications" : `ajax/pi/notifications?${query}`,
       browserAdminPath(),
-    ),
+    );
+  },
+  ajaxPiNotificationRead: () => adminUrl("ajax/pi/notifications/read", browserAdminPath()),
+  ajaxPiNotification: (id: string) =>
+    adminUrl(`ajax/pi/notifications/${id}`, browserAdminPath()),
   ajaxPiAudit: () => adminUrl("ajax/pi/audit", browserAdminPath()),
   ajaxPiAuditRollback: (id: string) =>
     adminUrl(`ajax/pi/audit/${id}/rollback`, browserAdminPath()),

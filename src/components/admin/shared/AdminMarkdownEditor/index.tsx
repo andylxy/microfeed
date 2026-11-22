@@ -207,28 +207,21 @@ export default function AdminMarkdownEditor({
       className="admin-markdown-editor w-full min-w-0 max-w-full overflow-hidden"
       ref={containerRef}
     >
-      <EditorFormatToolbar onAction={onToolbarAction} />
-      {markers.length > 0 && (
-        <div
-          className="mb-2 flex flex-wrap gap-1 rounded-[10px] border bg-muted/40 p-1.5"
-          role="toolbar"
-          aria-label={t("shared.annotationMarkerToolbar")}
-        >
-          {markers.map((marker) => (
-            <button
-              aria-label={marker.title}
-              className="rounded px-2 py-1 text-xs text-muted-foreground hover:bg-background hover:text-foreground"
-              key={marker.code}
-              onClick={() => onMarkerClick(marker.code)}
-              onMouseDown={(event) => event.preventDefault()}
-              title={marker.title}
-              type="button"
-            >
-              {marker.title}
-            </button>
-          ))}
-        </div>
-      )}
+      <EditorFormatToolbar onAction={onToolbarAction}>
+        {markers.length > 0 && markers.map((marker) => (
+          <button
+            aria-label={marker.title}
+            className="rounded px-2 py-1 text-xs text-muted-foreground hover:bg-background hover:text-foreground"
+            key={marker.code}
+            onClick={() => onMarkerClick(marker.code)}
+            onMouseDown={(event) => event.preventDefault()}
+            title={marker.title}
+            type="button"
+          >
+            {marker.title}
+          </button>
+        ))}
+      </EditorFormatToolbar>
       <AdminCodeEditor
         ariaLabel={ariaLabel ?? t("shared.markdownSourceAria")}
         code={value}
