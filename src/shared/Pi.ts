@@ -696,6 +696,18 @@ export const piCompletionCriteriaSchema = z.discriminatedUnion("type", [
 ]);
 
 /**
+ * 执行器只接受可机检判据（ADR-0090 实施期修正）。
+ *
+ * `manual` 在执行器下没有完成路径：后端执行计划按 cron 无人实时驱动，判据不成立时
+ * 这一轮就如实结束，不再生成待确认提议。留着一个永远等不到人的「人工判据」，
+ * 只会让规则看着正常、实际永不收口。
+ */
+export const piExecutorCompletionCriteriaSchema = z.discriminatedUnion("type", [
+  z.object({type: z.literal("duePassed")}),
+  z.object({type: z.literal("checklistComplete")}),
+]);
+
+/**
  * 任务模板校验（ADR-0090 D3）。`autoCompletable` 必填且无缺省——G4 要求模板
  * 显式表态「建出来的任务能不能被自动标 done」，不做隐式猜测。
  */
@@ -715,7 +727,7 @@ const piRuleExecutorCreateFields = {
   linkedTaskId: z.string().trim().min(1).max(64).nullable().optional(),
   /** template 模式：到点按模板建任务（ADR-0090）；`null` / 缺省 = 不用模板。 */
   template: piTaskTemplateSchema.nullable().optional(),
-  completionCriteria: piCompletionCriteriaSchema.optional(),
+  completionCriteria: piExecutorCompletionCriteriaSchema.optional(),
 };
 
 export const piRuleCreateSchema = z.object({
@@ -737,7 +749,7 @@ export const piRuleUpdateSchema = z.object({
   enabled: z.boolean().optional(),
   linkedTaskId: z.string().trim().min(1).max(64).nullable().optional(),
   template: piTaskTemplateSchema.nullable().optional(),
-  completionCriteria: piCompletionCriteriaSchema.nullable().optional(),
+  completionCriteria: piExecutorCompletionCriteriaSchema.nullable().optional(),
 });
 
 /**

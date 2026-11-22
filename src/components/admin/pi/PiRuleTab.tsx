@@ -123,7 +123,7 @@ const PRIORITY_LABELS: Record<PiTaskPriority, string> = {
   urgent: "pi.tasks.priorityUrgent",
 };
 
-/** 判据三态（ADR-0090 D1）：全是确定性判据，没有「AI 自评」这一档。 */
+/** 判据三态（ADR-0090 D1）：全是确定性判据，没有「AI 自评」这一档。manual 只剩历史规则会用。 */
 const CRITERIA_LABELS: Record<PiCompletionCriteria["type"], string> = {
   manual: "pi.rules.criteriaManual",
   duePassed: "pi.rules.criteriaDuePassed",
@@ -577,7 +577,14 @@ export function PiRuleTab() {
                   type="button"
                   role="radio"
                   aria-checked={active}
-                  onClick={() => setForm((current) => ({...current, kind}))}
+                  onClick={() => setForm((current) => ({
+                    ...current,
+                    kind,
+                    // 执行器没有 manual 判据（后端 schema 会拒）：切过来时把缺省值归一到可机检项。
+                    completionCriteriaType: kind === "executor" && current.completionCriteriaType === "manual"
+                      ? "duePassed"
+                      : current.completionCriteriaType,
+                  }))}
                   className={`flex flex-col gap-1 rounded-xl border p-3 text-left transition ${
                     active ? "border-primary bg-primary/5 ring-1 ring-primary/30" : "hover:bg-muted/40"
                   }`}
@@ -602,7 +609,7 @@ export function PiRuleTab() {
             />
           </label>
 
-          {/* 执行器专属（ADR-0089 / ADR-0090）：目标来源二选一 + 模板字段 + 判据三选一。 */}
+          {/* 执行器专属（ADR-0089 / ADR-0090）：目标来源二选一 + 模板字段 + 判据二选一。 */}
           {form.kind === "executor" ? (
             <div className="grid gap-3 rounded-xl border border-input/60 bg-muted/20 p-3">
               <div className="grid gap-1 text-xs">
@@ -740,7 +747,7 @@ export function PiRuleTab() {
                   }))}
                   className="h-9 rounded-lg border border-input bg-transparent px-2 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/30"
                 >
-                  {(["manual", "duePassed", "checklistComplete"] as const).map((type) => (
+                  {(["duePassed", "checklistComplete"] as const).map((type) => (
                     <option key={type} value={type}>{t(CRITERIA_LABELS[type])}</option>
                   ))}
                 </select>

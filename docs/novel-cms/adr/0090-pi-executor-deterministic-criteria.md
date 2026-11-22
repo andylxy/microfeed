@@ -1,8 +1,8 @@
 # ADR-0090: Pi 执行器 Phase 2——模板建任务、确定性判据 DSL 与自动闭环
 
-ADR-0089 落地了 `executor` 规则（Phase 1）：规则到点认领**一条已存在任务**，挂工具白名单跑真工具循环，干完活只能 `proposeTaskComplete` 提议完成、等人确认——因为当时刻意没有引入判据 DSL（`{type:"manual"}` 是唯一取值），避免一步到位做出「AI 自评完成」这种伪 (b)。本决策补上 Phase 2 的三块：**规则按模板自动建任务**、**确定性判据 DSL**、**判据成立且任务允许时真正自动标 done**；顺带补 Phase 1 遗留的任务级 `auto_completable` 编辑入口。
+ADR-0089 落地了 `executor` 规则（Phase 1）：规则到点认领**一条已存在任务**，挂工具白名单跑真工具循环，干完活只能 `proposeTaskComplete` 提议完成、等人确认——因为当时刻意没有引入判据 DSL（`{type:"manual"}` 是唯一取值），避免一步到位做出「AI 自评完成」这种伪 (b)。本决策补上 Phase 2 的三块：**规则按模板自动建任务**、**确定性判据 DSL**、**判据成立且任务允许时真正自动标 done**；顺带补 Phase 1 遗留的任务级 `auto_completable` 编辑入口。判据上线后 Phase 1 的 HITL 兜底被撤掉：执行器不再持有提议工具，判据不成立就本轮不闭环（D4 实施期修正）。
 
-- 状态：Accepted（2026-11-22 用户拍板：判据取三种 / 幂等键落 `ext3` + 唯一索引 / 预判成立即跳过 agent；Phase 2 已实现）
+- 状态：Accepted（2026-11-22 用户拍板：判据取三种取值、执行器只接受其中两种可机检的 / 幂等键落 `ext3` + 唯一索引 / 预判成立即跳过 agent；Phase 2 已实现）
 - 关联：ADR-0089（执行器 Phase 1，本决策是它的第二期）、ADR-0084（任务三态 `todo/in_progress/done`）、ADR-0088（时间格式两域，判据比较必须走 `toInstant`）、ADR-0077（`pi_*` 全 `T19`）、ADR-0080（删除即物理删 + 审计四镜像）
 - 依据：ADR-0089 的 D3 明确「真正的机器判据（`{type:"subtasksAllDone"}` 等确定性纯函数）留给 Phase 2 单独审」；本轮实现前先核对 `pi_task` 真实字段（`migrations/0205_schema_pi_tasks_rules.sql:33`），确认**无子任务/父子关系字段**，故 D1 的判据集合按真实字段重定。
 
@@ -14,7 +14,7 @@ ADR-0089 落地了 `executor` 规则（Phase 1）：规则到点认领**一条�
 
 | 判据 | 成立条件 | 依据字段 |
 |---|---|---|
-| `{type:"manual"}` | **恒不成立**（永远走 HITL 人确认） | — |
+| `{type:"manual"}` | **恒不成立**（Phase 1 靠它走 HITL 人确认；Phase 2 后执行器已不接受该值，只剩历史规则） | — |
 | `{type:"duePassed"}` | `task.dueAt` 非空 **且** `toInstant(now) >= toInstant(dueAt)` | `pi_task.due_at` |
 | `{type:"checklistComplete"}` | `description` 中至少 1 个 Markdown 复选框（`- [ ]` / `- [x]`）**且全部已勾选** | `pi_task.description` |
 
@@ -90,16 +90,19 @@ type PiExecutorTarget =
           duePassed 这类判据与 agent 干什么毫无关系）
 4. 预判不成立 → 跑 executorRunner（工具循环，agent 干活）
 5. 后判：再评估一次（checklist 可能刚被 agent 通过 writeTaskUpdate 勾完）
-        → 成立则自动标 done；仍不成立 → 本轮不自动闭环
+        → 成立则自动标 done；仍不成立 → 本轮不自动闭环，也不生成待确认提议
 ```
 
-**HITL 提议由 agent 在工具循环里发起，系统不代发**：`proposeTaskComplete` 是 agent 自己的工具，它干完活（或判断需要人确认）时调用，写 `pi_pending_action` 等人确认。系统侧只做「判据成立时自动标 done」这一件事——让系统在判据不成立时替 agent 提议完成，等于让机器单方面宣布「活干完了」，这正是 D1 要避开的假闭环。因此第 5 步仍不成立时，代码只把 agent 的产出写进 `run.result`；HITL 是否可达取决于 agent 有没有调 `proposeTaskComplete`，系统提示词对三种判据都给了明确指引（`manual` / `checklistComplete` 卡住时都要提议）。
+**判据是唯一出口，判据不成立就本轮不闭环**（实施期修正，2026-11-22）：执行器是 cron 驱动的后端执行计划，没有实时在场的人；任务本身（标题、清单项、截止时间）已经是人预先确认过的意图载体，再叠一层「完成确认」只是把自动化变回人工队列。因此第 5 步仍不成立时，代码只把 agent 的产出写进 `run.result`，并明写「本轮未标完成，等下一轮判据成立再闭环」，**不产生任何 `pi_pending_action`**。
 
 两个通道缺一不可：只有预判会漏掉「agent 干完活才满足」的判据（`checklistComplete` 典型）；只有后判会白烧一次 AI 调用（`duePassed` 典型）。
 
-**执行器工具白名单同步扩一项 `writeTaskUpdate`**（`src/server/pi/tools.ts:901`）：Phase 1 的白名单是 `timeNow` / `taskList` / `writeTask` / `taskCompleteProposal`，其中 `writeTask` 只 INSERT、`taskCompleteProposal` 只生成待确认提议，**没有任何工具能改一条已存在任务的内容**。`checklistComplete` 的后判通道因此不可达——agent 根本没法把 `- [ ]` 勾成 `- [x]`，判据永远不成立。故新增 `writeTaskUpdate`（改 `title` / `description` / `dueAt` / `priority`，**不给 `status`**，且 `status <> 'done'` 守卫 + `updated_at = ?` 审计 guard），白名单变为五项：`timeNow` / `taskList` / `writeTask` / `writeTaskUpdate` / `taskCompleteProposal`。仍不给 `writeTaskComplete`，HITL 硬闸不放。这是 code-review 抓出的「判据与通道不匹配」问题，写进文档以免后人再把后判当成可达。
+**执行器工具白名单四项**（`src/server/pi/tools.ts`）：`timeNow` / `taskList` / `writeTask` / `writeTaskUpdate`。
 
-**`manual` 恒不成立**是安全核心：即使任务开了 `autoCompletable=true`，判据为 `manual` 时也只能走 HITL。这保证了 Phase 1 已交付的「人确认」路径在 Phase 2 不会被开关误升级为全自动。
+- 加 `writeTaskUpdate` 的理由：`writeTask` 只 INSERT，**没有任何工具能改一条已存在任务的内容**，`checklistComplete` 的后判通道因此不可达——agent 根本没法把 `- [ ]` 勾成 `- [x]`，判据永远不成立。该工具改 `title` / `description` / `dueAt` / `priority`，**不给 `status`**，且带 `status <> 'done'` 守卫 + `updated_at = ?` 审计 guard。
+- **实施期修正（2026-11-22）去掉 `proposeTaskComplete`**：初版白名单是五项（多一个提议工具），前提是「执行器干不完时开一张人工确认工单」。判据 DSL 上线后这条前提不再成立——判据能机检就不需要人点头，判据不能机检则执行器压根不该接这条规则。故执行器既不持有标 done 的工具，也不持有提议完成的工具；`proposeTaskComplete` 保留在全量工具集（对话场景）。
+
+**`manual` 已从执行器判据中移除**（`piExecutorCompletionCriteriaSchema` 只接受 `duePassed` / `checklistComplete`，创建与更新在 schema 层即 400）：留一个永远等不到人的判据，只会让规则看着正常、实际永不收口。执行器的安全核心随之变为「没有可机检判据就不会自动闭环」，而不依赖任何人工兜底路径。
 
 ### D5 自动标 done 走 `source='rule'` 审计，与人工确认分流
 
@@ -118,7 +121,7 @@ Phase 1 里 `sourceRuleId` / `autoCompletable` 只有 `store.createTask` 的签�
 - `store.updateTask` 支持写 `ext2`（不动 `ext1` 来源，来源是事实记录，不给用户改）；
 - 任务列表行加开关，仅在人可编辑的范围内切换。
 
-安全问题由 D1/D4 兜底：只开开关而不配机检判据，仍走 HITL。
+安全问题由 D1/D4 兜底：只开开关而判据不成立，任务不会被标 done。
 
 ## 不做的事（边界）
 
@@ -131,5 +134,5 @@ Phase 1 里 `sourceRuleId` / `autoCompletable` 只有 `store.createTask` 的签�
 ## 后果
 
 - **正面**：Pi 自动化从「提醒器」真正升级为「执行器」；`duePassed` 类任务零 AI 成本自动闭环；`checklistComplete` 给出人可理解的确定性完成口径；模板建任务解决「每次都手工建同样的任务」；审计区分自动/人工来源。
-- **代价**：`pi_task` 多一条唯一索引（写路径多一次索引维护）；判据增加三种形态的分支与前端选择器；模板表单比 Phase 1 的「选一条任务」复杂。
-- **风险**：`checklistComplete` 依赖用户按 Markdown 格式写 `description`，格式写错 → 判据恒不成立 → 退化为 HITL（fail-closed，方向安全但可能让人困惑，需在表单加提示文案）；`duePassed` 语义是「到期即算完成」，对「到期仍需人工验工」的任务是错的语义，故选它必须由用户显式选择，缺省仍是 `manual`。
+- **代价**：`pi_task` 多一条唯一索引（写路径多一次索引维护）；判据增加两种可机检形态（另留 `manual` 兼容历史规则）及其前端选择器；模板表单比 Phase 1 的「选一条任务」复杂。
+- **风险**：`checklistComplete` 依赖用户按 Markdown 格式写 `description`，格式写错 → 判据恒不成立 → 该任务永不自动闭环（fail-closed，方向安全但可能让人困惑，需在表单加提示文案）；`duePassed` 语义是「到期即算完成」，对「到期仍需人工验工」的任务是错的语义，故选它必须由用户显式选择。执行器判据缺省为 `duePassed`（`manual` 已不可选）。

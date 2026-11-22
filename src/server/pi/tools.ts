@@ -716,19 +716,19 @@ function writeTaskCompleteTool(context: PiToolContext) {
 /**
  * writeTaskUpdate：改一条已存在任务的内容字段（标题 / 说明 / 截止 / 优先级）。
  *
- * 为什么必须有它（ADR-0090 D4 的立论基础）：执行器白名单里 `writeTask` 只会**新建**、
- * `proposeTaskComplete` 只会**提议完成**，两者都动不了目标任务本身。少了这个工具，
- * `checklistComplete` 判据的「后判」永远等不到 `description` 被勾选——那条通道是死的。
+ * 为什么必须有它（ADR-0090 D4 的立论基础）：执行器白名单里 `writeTask` 只会**新建**，
+ * 动不了目标任务本身。少了这个工具，`checklistComplete` 判据的「后判」永远等不到
+ * `description` 被勾选——那条通道是死的。
  *
- * **刻意只给内容字段、不给 status**：完成任务仍只能走 `proposeTaskComplete`
- * （HITL 硬闸，ADR-0089），防止执行器绕过人确认自行闭环。
+ * **刻意只给内容字段、不给 status**：完成由判据判定（ADR-0090 D4），执行器不持有任何
+ * 能改状态的工具。
  */
 function writeTaskUpdateTool(context: PiToolContext) {
   const {db, ownerUserId} = context;
   return defineTool({
     name: "writeTaskUpdate",
     description:
-      "更新一条已存在任务的标题 / 说明 / 截止时间 / 优先级（自动记审计）。不能改状态：要完成请用 proposeTaskComplete。",
+      "更新一条已存在任务的标题 / 说明 / 截止时间 / 优先级（自动记审计）。不能改状态：完成由系统按判据判定。",
     parameters: obj({
       id: str({description: "pi_task.id", minLength: 1, maxLength: 11}),
       title: opt(str({description: "新标题", minLength: 1, maxLength: 200})),
@@ -849,10 +849,12 @@ function ruleProposalTool(context: PiToolContext) {
 }
 
 /**
- * proposeTaskComplete（ADR-0089）：执行器干完活后「提议」把目标任务标 done，
- * 不直接写库——生成一条待确认动作，人确认才真正标 done。这是无人监督 cron 写库的安全闸。
+ * proposeTaskComplete（ADR-0089）：对话里 agent 干完活后「提议」把目标任务标 done，
+ * 不直接写库——生成一条待确认动作，人确认才真正标 done。
  *
  * 与 writeTaskComplete（直接落库）的关键区别：本工具走 HITL，人在「规则待确认」点头才生效。
+ * 执行器白名单不含本工具：后端执行计划按判据闭环，判据不成立就本轮不闭环，
+ * 不开人工确认工单（ADR-0090 实施期修正）。
  */
 function taskCompleteProposalTool(context: PiToolContext) {
   const {db, ownerUserId} = context;
@@ -894,12 +896,15 @@ function taskCompleteProposalTool(context: PiToolContext) {
  * 执行器 agent 的工具白名单装配（ADR-0089 / ADR-0090）。
  *
  * 执行器规则只管任务域：读任务（taskList）+ 新建任务（writeTask）+ 更新任务内容
- * （writeTaskUpdate）+ 提议完成（proposeTaskComplete）+ 时间（timeNow）。
- * **不给 writeTaskComplete**（直接标 done）——HITL 是硬闸，完成一律走待确认提议。
+ * （writeTaskUpdate）+ 时间（timeNow）。
+ *
+ * **既不标 done 也不提议完成**：完成由系统按判据判定（ADR-0090 D4）。后端执行计划
+ * 按 cron 无人实时驱动，判据不成立时这一轮就如实结束、等下一轮，不开人工确认工单——
+ * 任务本身就是人预先确认过的意图载体，再叠一层完成确认只是把自动化变回人工队列。
  * **writeTaskUpdate 必须给**：否则执行器改不动目标任务，`checklistComplete` 判据的
  * 「后判」通道永远等不到 description 被勾选，那条路是死的（ADR-0090 D4）。
- * 越权工具（writeFact / writeNote / proposeRuleChange / catalog* / factSearch / noteSearch）
- * 一律不给——无人监督跑，最小权限。
+ * 越权工具（writeFact / writeNote / proposeRuleChange / proposeTaskComplete / catalog* /
+ * factSearch / noteSearch）一律不给——无人监督跑，最小权限。
  *
  * 与对话 DO 用的全量集（installPiTools）各走各的装配，不互相污染。复用既有工具定义
  * （禁造轮子）：任务读写沿用 writeTaskTool / writeTaskUpdateTool，落库 + 审计 + 用量
@@ -911,10 +916,6 @@ export function executorToolset(context: PiToolContext) {
     taskListTool(context),
     writeTaskTool(context),
     writeTaskUpdateTool(context),
-    // 不给 writeTaskComplete（直接标 done）：HITL 是硬闸。执行器 agent 一旦持有
-    // 直接落 done 的工具，就能绕过 proposeTaskComplete 自行闭环，等于架空人确认。完成一律走
-    // taskCompleteProposalTool 生成待确认提议，人点头才真正标 done（ADR-0089 HITL 安全边界）。
-    taskCompleteProposalTool(context),
   ];
 }
 

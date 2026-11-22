@@ -88,7 +88,7 @@ export function defaultFormState(): RuleFormState {
     everyMinutes: 60,
     linkedTaskId: "",
     targetMode: "claim",
-    completionCriteriaType: "manual",
+    completionCriteriaType: "duePassed",
     templateTitle: "",
     templateDescription: "",
     templatePriority: "low",
@@ -118,7 +118,12 @@ export function formStateFromRule(rule: {
     linkedTaskId: rule.linkedTaskId ?? "",
     // 有模板就是 template 模式；老规则只有 linkedTaskId，回填成 claim（不逼迫用户重配）。
     targetMode: template !== null ? "template" : "claim",
-    completionCriteriaType: rule.completionCriteria?.type ?? "manual",
+    // 执行器只接受可机检判据（后端 schema 会拒 manual）：历史 manual 规则在表单里归一到
+    // duePassed，保存时即完成纠正；不归一的话下拉选不到该项、提交也过不了校验。
+    completionCriteriaType: rule.completionCriteria?.type === undefined
+      || rule.completionCriteria.type === "manual"
+      ? "duePassed"
+      : rule.completionCriteria.type,
     templateTitle: template?.title ?? "",
     templateDescription: template?.description ?? "",
     templatePriority: template?.priority ?? "low",

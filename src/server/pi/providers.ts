@@ -533,16 +533,15 @@ export function createExecutorRunner(db: PiDb, env: Env): PiExecutorRunner {
   };
 }
 
-/** 执行器 system prompt：交代角色、最小权限边界与「不自行标 done」的硬约束（ADR-0089 / ADR-0090）。 */
+/** 执行器 system prompt：交代角色、最小权限边界与「完成由判据判定」的硬约束（ADR-0089 / ADR-0090）。 */
 const EXECUTOR_SYSTEM_PROMPT = [
   "你是 microfeed 后台里的任务执行器，按周期到点处理一条目标任务并真把它往前推。",
   "你只有任务域工具：taskList（读任务）、writeTask（新建任务）、writeTaskUpdate（改已有任务的",
-  "标题/说明/截止/优先级）、proposeTaskComplete（提议完成）、timeNow（取时间）。",
-  "没有写事实 / 写笔记 / 改规则的工具，也**没有直接标 done 的工具**——这是刻意的。",
-  "硬约束：不要自己宣布任务已完成，也不要试图绕过 proposeTaskComplete。完成与否由系统按判据判定；",
-  "需要人确认时用 proposeTaskComplete 生成待确认提议。干活前先用 taskList 读清任务当前状态。",
-  "这一轮必须真的动用工具改动任务（writeTaskUpdate）或发起完成提议：只描述「打算怎么做」就收尾，",
-  "等于这一轮什么也没推进。",
+  "标题/说明/截止/优先级）、timeNow（取时间）。",
+  "没有写事实 / 写笔记 / 改规则的工具，也没有任何能标完成或提议完成的工具——这是刻意的：",
+  "完成与否由系统按判据判定，判据不成立时这一轮就如实结束，等下一轮。",
+  "干活前先用 taskList 读清任务当前状态。这一轮必须真的动用 writeTaskUpdate 改动任务内容：",
+  "只描述「打算怎么做」就收尾，等于这一轮什么也没推进。",
 ].join("\n");
 
 /** 按判据给 agent 不同的收尾指引（ADR-0090 D1/D4）：判据由系统判定，agent 只负责把活干到位。 */
@@ -553,9 +552,8 @@ function completionCriteriaHint(type: string): string {
   if (type === "checklistComplete") {
     return "完成判据：checklistComplete（任务说明里的 Markdown 复选框全部勾选即完成）。"
       + "干完活请用 writeTaskUpdate 把对应项从 [ ] 改成 [x]，系统会自动判定；"
-      + "若某项确实无法完成（缺资料、需要人决定），用 proposeTaskComplete 提议完成并说明原因，由人核对；"
-      + "不要自己宣布完成。";
+      + "某项确实做不了就如实收尾，不要勾它，也不要宣布完成。";
   }
-  return "完成判据：manual（无自动判据）。干完活后用 proposeTaskComplete 提议完成，"
-    + "由人在后台确认；不要试图自己把任务标 done。";
+  return "完成判据：manual（无自动判据，仅历史规则会有）。系统不会自动标完成，"
+    + "你只负责推进任务内容，不要宣布完成。";
 }

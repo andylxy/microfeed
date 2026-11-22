@@ -1214,9 +1214,10 @@ export async function createRule(
   const kind: PiRuleKind = input.kind ?? "reminder";
   // agent_prompt 默认关闭：它是唯一会调 AI 的规则类型，误开会产生 token 消耗。
   const enabled = input.enabled ?? kind !== "agent_prompt";
-  // 执行器完成判据缺省 manual（HITL 人确认）——这是安全默认，Phase 2 的真机检判据须用户显式选。
+  // 执行器完成判据缺省 duePassed：执行器没有「无判据」态（`manual` 已被 schema 拒），
+  // 到点即算完成；是否真自动标 done 仍由任务 ext2 的总闸单独把关。
   const completionCriteria = kind === "executor"
-    ? (input.completionCriteria ?? {type: "manual"})
+    ? (input.completionCriteria ?? {type: "duePassed"})
     : null;
   // 目标双形态互斥（ADR-0090 D3）：template 优先；handler 层已拦「同时给两者」。
   const taskTemplate = kind === "executor" ? (input.template ?? null) : null;

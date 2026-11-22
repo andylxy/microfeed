@@ -144,6 +144,27 @@ Phase 2 就补这四处。
 - 观察（非缺陷）：任务页手动完成**不写** `pi_action_log`，`source='user'` 目前只覆盖待确认页确认与审计回滚 —— 与既有审计设计一致（只记 agent 写入、规则自动闭环、人工确认、回滚），本轮未改动。
 - E2E 数据按用户要求保留：规则 3 条、任务 5 条（`Zu_SxLT8Lpf` / `XxkR-Wk3nut` / `3rAlGtvw6Ud` / `P7lIwNDRuf2` / `Y6tTpth2dBV`）、提议 2 条（`YyDUbFc_ZQV` pending、`bApqymJaWsx` cancelled）。
 
+### 实施期修正（2026-11-22 第三轮）：撤掉执行器的 HITL 提议
+
+用户裁定：**「HITL 提议不需要，这是后端执行计划，不是对话」**——任务本身就是人预先确认过的意图载体，再叠一层完成确认只是把自动化变回人工队列。三个拍板点：`manual` 判据在执行器**禁用** / 库内历史 pending 提议**保留**待人手动处理 / G1-b 闸门**删除**。
+
+- 代码改动：
+  - `src/shared/Pi.ts`：新增 `piExecutorCompletionCriteriaSchema`（只收 `duePassed` / `checklistComplete`），执行器 create/update 字段改用它 → 传 `manual` 在 schema 层 400。
+  - `src/server/pi/tools.ts`：`executorToolset` 去掉 `taskCompleteProposalTool`，白名单 5→4（`timeNow` / `taskList` / `writeTask` / `writeTaskUpdate`）；`writeTaskUpdate` 描述与 `proposeTaskComplete` 注释改口径。
+  - `src/server/pi/providers.ts`：`EXECUTOR_SYSTEM_PROMPT` 去掉「用 `proposeTaskComplete` 提议」，改为「判据不成立就如实结束」；`completionCriteriaHint` 三支同步。
+  - `src/server/pi/scheduling.ts`：删 G1-b 闸门与 `hasPendingTaskComplete` 调用；判据不成立时文案改「本轮未标完成，等下一轮」；**顺手修一处文案矛盾**——判据成立但任务没开自动完成时，原先把两者混成「判据未成立（checklist:all-done(2)）」，现在拆成两句。
+  - `src/server/pi/pending-actions.ts`：删 `hasPendingTaskComplete`（19 行）；`proposeTaskComplete` / `confirmTaskComplete` 保留给对话。
+  - `src/server/pi/store.ts`：执行器判据缺省 `manual` → `duePassed`。
+  - `src/components/admin/pi/PiRuleTab.tsx` + `ruleScheduleForm.ts`：判据下拉只留两项、默认 `duePassed`、切到执行器时把 `manual` 归一到 `duePassed`。
+  - 测试 `tests/unit/pi-rule-executor.test.ts`：「runner 提议完成 → 落待确认」改成「判据不成立 → 不标完成、不产生提议」；`autoCompletable` 那组改成 fireRule 视角。`npx tsc --noEmit` 0 error。
+- 真机验证（Playwright，实例 `ctwh-881019-xyz`）：
+  - 规则表单切「执行器」→ 判据下拉只有「过了截止时间即完成 / 清单全部勾选即完成」，默认 `duePassed`。
+  - `POST /admin/ajax/pi/rules` 带 `completionCriteria:{type:"manual"}` → **400** `Pi 助手输入不合法…`。
+  - 新建任务 `23IW9ehdSik`（清单含一项外部依赖）+ 规则 `wR1SA9ZssTU`（`checklistComplete`，认领该任务）→ 立即执行：run `ok`，结尾 `判据已成立（checklist:all-done(2)），但任务未开自动完成，本轮未标完成；开启「允许自动完成」后才会闭环。`；`pi_pending_action` 仍 2 条（1 待处理），**未新增提议**。
+  - 打开该任务「允许自动完成」再执行：`判据已成立（checklist:all-done(2)），跳过 agent 并自动标完成。`，任务 `done`、`ext2='1'`，审计 `ruleAutoComplete` / `source='rule'`。
+- **本轮发现的新风险（未处理，待决策）**：第一轮执行时 agent 明确写了「等第三方回函…外部依赖，暂时拿不到」，**仍把该项从 `[ ]` 改成 `[x]`**。撤掉 HITL 后，`checklistComplete` + `autoCompletable=true` 的实际闭环依据就是 agent 自己勾的框，等价于 ADR-0090 D1 明令不做的「AI 自评」。三个可选方向：执行器的 `writeTaskUpdate` 不给 `description`（清单只能人勾，规则到点收口）/ 执行器判据只留 `duePassed` / 维持现状并在表单加提示。
+- 数据保留：新增 `pi_task.23IW9ehdSik` 与 `pi_rule.wR1SA9ZssTU` 均已 `done` 闭环，按约定留在库里。
+
 ## 已知仓库缺口（本轮发现，不在本 plan 范围）
 
 `src/shared/DateTime.ts` 在工作树里是**未跟踪**文件（`?? src/shared/DateTime.ts`），但 commit `421078f` 已提交的 `src/components/admin/pi/piFormat.ts`、`src/components/admin/pi/PiRuleHistoryDialog.tsx` 等文件在 import 它 —— 即 `421078f` 单独 checkout 出来编译不过。该文件属并行的「时间格式统一」任务（`docs/novel-cms/adr/0088-unified-time-format.md`、`docs/plan/2026-11-22-time-format-unification.md`、`migrations/0212_*` 均未提交），故本轮**未**擅自带入，只登记在此。补齐时机 = 时间格式统一任务提交时一并落库。

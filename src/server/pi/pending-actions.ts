@@ -4,8 +4,9 @@
  * 两种工具走这条路，都不自动落库，先写 `pi_pending_action`，人确认后才写目标表：
  * - `proposeRuleChange`（ADR-0077）：改 `pi_rule` 会影响后续所有定时行为，
  *   面大于单条记忆，先提议后确认。
- * - `proposeTaskComplete`（ADR-0089）：执行器无人监督跑，干完活只能「提议」把
- *   目标任务标 done，人确认才真正写 `pi_task`。这是无人监督 cron 写库的安全闸。
+ * - `proposeTaskComplete`（ADR-0089）：对话里 agent 干完活只能「提议」把
+ *   目标任务标 done，人确认才真正写 `pi_task`。规则执行器不走这条路——后端执行计划
+ *   按判据闭环，判据不成立就本轮不闭环（ADR-0090 实施期修正）。
  *
  * 三条硬约束（两 tool 共用）：
  * 1. **互斥**——同一目标已有未决 pending（`pending` 且未过期）时返回 409 `ruleConflict`，
@@ -321,7 +322,7 @@ export interface PiProposeTaskCompleteInput {
 /**
  * 提议把目标任务标 done（不写 `pi_task`，ADR-0089）。
  *
- * 执行器无人监督跑，干完活只能提议；人确认才真正标 done。目标已有未决 pending
+ * 对话里 agent 干完活只能提议；人确认才真正标 done。目标已有未决 pending
  * → 409 `ruleConflict`。`target_version` 取提议者看到的那一版 `updatedAt`。
  */
 export async function proposeTaskComplete(
@@ -355,27 +356,6 @@ export async function proposeTaskComplete(
     targetId: input.targetId, targetVersion: 0, payload, preview: input.preview ?? "",
     status: "pending", expiresAt, resolvedAt: null, result: null, createdAt: now,
   };
-}
-
-/**
- * 目标任务上是否已有未决的完成提议（互斥查询的只读版，ADR-0090 G1-b 闸门用）。
- *
- * 有待确认的提议意味着「活已经干完、等人点头」，执行器本轮再跑一遍只会：
- * ① 白烧一次 AI 工具循环；② agent 再次 `proposeTaskComplete` 撞互斥 409，
- * 把整轮 run 记成 failed。所以到点先查这一条，命中就跳过。
- */
-export async function hasPendingTaskComplete(
-  db: PiDb,
-  ownerUserId: string,
-  targetId: string,
-  now: Date,
-): Promise<boolean> {
-  // d1scan:ignore NOT EXISTS 走 pi_pending_action_owner (owner_user_id, status) 左前缀，未决行数 ≤1。
-  const row = await db.prepare(
-    "SELECT 1 AS hit FROM pi_pending_action WHERE owner_user_id = ? AND target_id IS ? " +
-      "AND tool = ? AND status = 'pending' AND expires_at > ? LIMIT 1",
-  ).bind(ownerUserId, targetId, PI_TASK_COMPLETE_TOOL, toIso(now)).first();
-  return row !== null && row !== undefined;
 }
 
 export interface PiConfirmResult {

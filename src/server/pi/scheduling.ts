@@ -50,7 +50,6 @@ import {
   type PiDigestTask,
 } from "./store";
 import {completeTaskByRule, ensureTemplateTask} from "./executor-task";
-import {hasPendingTaskComplete} from "./pending-actions";
 export type {PiSchedule};
 
 const MINUTE_MS = 60_000;
@@ -72,9 +71,9 @@ export type PiAgentPromptRunner = (rule: PiRule, ownerUserId: string) => Promise
  * 能读任务、调写任务工具干活。签名的 `taskId` 是**调用方已解析出的目标任务 id**
  * （claim 模式取规则绑定任务、template 模式取本期建/复用的任务），由 fireRule 保证非空。
  *
- * 返回 agent 干活摘要文本，与 agent_prompt 同样落 run.result。执行器**不自行标 done**：
- * 完成由 fireRule 按判据判定（判据成立且任务允许自动完成才自动标）或由 agent 调
- * proposeTaskComplete 生成待确认提议、人在待确认页点头才真正标 done。
+ * 返回 agent 干活摘要文本，与 agent_prompt 同样落 run.result。执行器**不自行标 done**，
+ * 也没有提议完成的工具：完成由 fireRule 按判据判定（判据成立且任务允许自动完成才自动标），
+ * 判据不成立就本轮不闭环，等下一轮（ADR-0090 实施期修正）。
  */
 export type PiExecutorRunner = (
   rule: PiRule,
@@ -300,11 +299,11 @@ export async function fireRule(
   // 只回收窗口外的残留（崩溃留下的 running 行），否则它会永久挂着。
   await reclaimStaleRunningRuns(db, rule.id);
 
-  // 执行器目标解析 + G1-a/G1-b 规则游标收敛闸门（ADR-0089 D6 / ADR-0090 D3/D4）：
+  // 执行器目标解析 + G1-a 规则游标收敛闸门（ADR-0089 D6 / ADR-0090 D3/D4）：
   // claim 模式取规则绑定的任务，template 模式取本期建/复用的任务（幂等，同期只一条）。
-  // 三种情况都算「本轮无活可干」——不跑 agent、不写 run、不增 run_count，
+  // 两种情况都算「本轮无活可干」——不跑 agent、不写 run、不增 run_count，
   // 只把 next_run_at 照常推进保持心跳：
-  //   ① 目标不存在（模板为空 / 任务已删）；② 目标已 done；③ 目标上已有未决完成提议（G1-b）。
+  //   ① 目标不存在（模板为空 / 任务已删）；② 目标已 done。
   // 这直接终结「反复报同一件已办完的事」的原始痛点。
   // 闸门必须在 startRun 之前短路返回，否则会留下一条 running/ok 执行记录。
   // 无目标走 skip 而非 failed：表单允许「不指定（执行时自行查找任务）」，这种规则
@@ -324,11 +323,7 @@ export async function fireRule(
     }
     if (executorResolveError === null) {
       const idle = executorTask === null || executorTask.status === "done";
-      // G1-b：目标上已有未决的完成提议 → 人在待确认页还没点头，本轮没有可推进的活。
-      // 不跑 agent 有两个原因：白烧一次工具循环；agent 再次提议会撞互斥 409，把整轮记成 failed。
-      const awaitingHuman = executorTask !== null && executorTask.status !== "done"
-        && await hasPendingTaskComplete(db, ownerUserId, executorTask.id, now);
-      if (idle || awaitingHuman) {
+      if (idle) {
         const nextRun = schedule === null ? null : computeNextRun(rule.scheduleSpec, rule.timezone, now);
         const nextRunIso = nextRun ? toIso(nextRun) : null;
         if (nextRunIso !== null) await skipRule(db, rule.id, nextRunIso);
@@ -368,7 +363,7 @@ export async function fireRule(
       // 1) 预判成立 + 任务允许自动完成 → 直接闭环，不跑 agent（省一次完整 AI 工具循环；
       //    duePassed 这类判据与 agent 干什么无关，跑也是白跑）。
       // 2) 预判不成立 → 跑 agent，跑完再判一次（agent 用 writeTaskUpdate 勾选清单后判据可能成立）。
-      // manual 判据恒不成立，两条路都走不进去，仍由 agent 的 proposeTaskComplete 走 HITL。
+      // 判据是唯一出口：没有判据成立，这一轮就不闭环，不开人工确认工单（ADR-0090 实施期修正）。
       const target = executorTask;
       if (target === null) throw new Error("executor target not resolved by the gate");
       const criteria = rule.completionCriteria;
@@ -392,12 +387,20 @@ export async function fireRule(
             ? `${agentResult}\n\n判据成立（${postEval.reason}），已自动标完成。`
             : agentResult;
         } else {
-          // 判据不成立 + 任务不允许自动完成时，系统不代 agent 提完成提议（那是假闭环），
-          // 但执行记录必须把「这一轮没有闭环」说清楚，否则日志看着像成功干完了活。
-          const why = fresh === null
-            ? "任务已不存在"
-            : `${postEval?.reason ?? "判据未评估"}${fresh.autoCompletable ? "" : "，任务未开自动完成"}`;
-          result = `${agentResult}\n\n判据未成立（${why}），本轮未标完成；若需要人确认，由 agent 用 proposeTaskComplete 发起。`;
+          // 两种「没闭环」要分开说：判据本身不成立，与判据成立但任务没开自动完成。
+          // 混成一句会写出「判据未成立（checklist:all-done(2)）」这种自相矛盾的执行记录。
+          let outcome: string;
+          if (fresh === null) {
+            outcome = "任务已不存在，本轮未标完成";
+          } else if (postEval === null) {
+            outcome = "判据未评估，本轮未标完成";
+          } else if (postEval.satisfied) {
+            outcome = `判据已成立（${postEval.reason}），但任务未开自动完成，本轮未标完成；`
+              + "开启「允许自动完成」后才会闭环";
+          } else {
+            outcome = `判据未成立（${postEval.reason}），本轮未标完成，等下一轮判据成立再闭环`;
+          }
+          result = `${agentResult}\n\n${outcome}。`;
         }
       }
     } else if (rule.kind === "digest") {

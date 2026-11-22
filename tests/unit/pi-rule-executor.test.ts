@@ -3,17 +3,17 @@
  *
  * 覆盖工单的四条断言，按项目红线**只写不跑**（门禁由 `.microfeed-gate-subset` 手动触发）：
  * 1. 触发分支：目标任务已 done → G1-a 闸门 skip、不写 run、游标照推；未完成 → 跑 runner
- *    并走完成提议。
+ *    并写 ok run；判据不成立时本轮不闭环，也不生成待确认提议（ADR-0090 实施期修正）。
  * 2. 待确认动作双类型路由：`proposeRuleChange` 写 pi_rule、`proposeTaskComplete` 标 pi_task
- *    done，payload 指纹（expected.status/completedAt）被改过则 409。
- * 3. 自动完成开关：任务 ext2（auto_completable）是安全总闸，缺省 false = 只能提议。
+ *    done，payload 指纹（expected.status/completedAt）被改过则 409。任务完成提议保留给对话，
+ *    执行器不再产生它。
+ * 3. 自动完成开关：任务 ext2（auto_completable）是安全总闸，缺省 false = 判据成立也不自动标 done。
  * 4. ext 列映射：执行器规则 ext1/ext2（关联任务 / 完成判据）与任务 ext1/ext2（来源 / 开关）
  *    落库读回一致。
  */
 
 import {describe, expect, it} from "vitest";
 
-import {PI_TASK_COMPLETE_TOOL} from "@/shared/Pi";
 import {
   confirmPendingAction,
   proposeRuleChange,
@@ -21,7 +21,7 @@ import {
 } from "@/server/pi/pending-actions";
 import {createRule, createTask, getRule, getTask, listRuleRuns} from "@/server/pi/store";
 import {fireRule} from "@/server/pi/scheduling";
-import type {PiRule} from "@/shared/Pi";
+import type {PiCompletionCriteria, PiRule} from "@/shared/Pi";
 import {expectPiError} from "./support/pi-errors";
 import {emptyPiDatabase, type PiSqliteDb} from "./support/pi-sqlite-db";
 
@@ -40,6 +40,7 @@ async function seedExecutorRule(
   db: PiSqliteDb,
   taskId: string | null,
   spec = "every:60",
+  criteria: PiCompletionCriteria = {type: "checklistComplete"},
 ): Promise<{ruleId: string}> {
   const ruleId = nextId("r");
   await createRule(db, OWNER, ruleId, {
@@ -51,7 +52,7 @@ async function seedExecutorRule(
     enabled: true,
     nextRunAt: toIsoText(NOW),
     linkedTaskId: taskId,
-    completionCriteria: {type: "manual"},
+    completionCriteria: criteria,
   });
   return {ruleId};
 }
@@ -74,17 +75,12 @@ function toIsoText(date: Date): string {
   return date.toISOString().replace("T", " ").slice(0, 19);
 }
 
-/** 未完成任务时 runner 干活并提议完成；返回 agent 摘要。 */
-const proposeRunner = (db: PiSqliteDb) =>
-  async (_rule: PiRule, ownerUserId: string, linkedTaskId: string): Promise<string> => {
-    const task = await getTask(db, ownerUserId, linkedTaskId);
-    await proposeTaskComplete(db, ownerUserId, nextId("p"), {
-      targetId: linkedTaskId,
-      expected: {status: task?.status ?? "todo", completedAt: task?.completedAt ?? null},
-      preview: "干完了，提议标记完成",
-    });
-    return `已处理任务 ${linkedTaskId}`;
-  };
+/** 执行器 runner：只干活（改任务内容），不碰完成状态；返回 agent 摘要。 */
+const workRunner = async (
+  _rule: PiRule,
+  _ownerUserId: string,
+  linkedTaskId: string,
+): Promise<string> => `已处理任务 ${linkedTaskId}`;
 
 describe("fireRule executor 触发分支（G1-a 闸门）", () => {
   it("目标任务已 done → skip：不跑 runner、不写 run，游标照推", async () => {
@@ -114,7 +110,7 @@ describe("fireRule executor 触发分支（G1-a 闸门）", () => {
     const taskId = await seedTask(db, "todo");
     const {ruleId} = await seedExecutorRule(db, taskId);
 
-    const result = await fireRule(db, (await getRule(db, OWNER, ruleId))!, OWNER, NOW, nextId("run"), undefined, proposeRunner(db));
+    const result = await fireRule(db, (await getRule(db, OWNER, ruleId))!, OWNER, NOW, nextId("run"), undefined, workRunner);
 
     expect(result.status).toBe("ok");
     const runs = await listRuleRuns(db, ruleId);
@@ -122,22 +118,23 @@ describe("fireRule executor 触发分支（G1-a 闸门）", () => {
     expect(runs[0]?.result).toContain("已处理任务");
   });
 
-  it("未完成时 runner 提议完成 → 落一条 proposeTaskComplete 待确认，任务本身不被标 done", async () => {
+  it("判据不成立 → 本轮不标完成，也不生成待确认提议（执行器不走 HITL）", async () => {
     const db = emptyPiDatabase();
     const taskId = await seedTask(db, "in_progress");
     const {ruleId} = await seedExecutorRule(db, taskId);
 
-    await fireRule(db, (await getRule(db, OWNER, ruleId))!, OWNER, NOW, nextId("run"), undefined, proposeRunner(db));
+    const result = await fireRule(db, (await getRule(db, OWNER, ruleId))!, OWNER, NOW, nextId("run"), undefined, workRunner);
 
+    expect(result.status).toBe("ok");
+    // 执行器白名单没有提议工具：后端执行计划不开人工确认工单。
     const pending = db.database.prepare(
-      "SELECT tool, target_id, status FROM pi_pending_action WHERE owner_user_id = ?",
-    ).all() as unknown as {tool: string; target_id: string; status: string}[];
-    expect(pending).toHaveLength(1);
-    expect(pending[0]?.tool).toBe(PI_TASK_COMPLETE_TOOL);
-    expect(pending[0]?.target_id).toBe(taskId);
-    expect(pending[0]?.status).toBe("pending");
-    // 执行器不自行标 done：任务仍是 in_progress。
+      "SELECT tool FROM pi_pending_action WHERE owner_user_id = ?",
+    ).all() as unknown as {tool: string}[];
+    expect(pending).toHaveLength(0);
+    // checklistComplete 判据不成立（说明里没有复选框）：任务状态原样，run 里写明本轮未闭环。
     expect((await getTask(db, OWNER, taskId))?.status).toBe("in_progress");
+    const runs = await listRuleRuns(db, ruleId);
+    expect(runs[0]?.result).toContain("判据未成立");
   });
 });
 
@@ -206,20 +203,21 @@ describe("待确认动作双类型路由（confirm 按 tool 路由）", () => {
 });
 
 describe("自动完成开关（任务 ext2 = 安全总闸）", () => {
-  it("缺省建任务 autoCompletable=false：执行器只能提议，确认才标 done", async () => {
+  it("autoCompletable=false：判据成立也不自动标 done，run 里写明未开自动完成", async () => {
     const db = emptyPiDatabase();
     const taskId = await seedTask(db, "todo", false);
-    const task = await getTask(db, OWNER, taskId);
-    expect(task?.autoCompletable).toBe(false);
+    expect((await getTask(db, OWNER, taskId))?.autoCompletable).toBe(false);
+    // 截止时间放到过去，duePassed 预判必然成立。
+    db.database.prepare("UPDATE pi_task SET due_at = '2026-11-16 00:00:00' WHERE id = ?").run(taskId);
+    const {ruleId} = await seedExecutorRule(db, taskId, "every:60", {type: "duePassed"});
 
-    // 开关关闭时确认提议仍标 done——Phase 1 诚实降级：manual 判据一律走 HITL，
-    // autoCompletable 记录的是任务维许可，真正落 done 由人确认触发（见 proposeRunner 流程）。
-    await proposeTaskComplete(db, OWNER, "p3", {
-      targetId: taskId,
-      expected: {status: "todo", completedAt: null},
-    });
-    await confirmPendingAction(db, OWNER, "p3");
-    expect((await getTask(db, OWNER, taskId))?.status).toBe("done");
+    const result = await fireRule(db, (await getRule(db, OWNER, ruleId))!, OWNER, NOW, nextId("run"), undefined, workRunner);
+
+    expect(result.status).toBe("ok");
+    // 判据成立但开关关闭：系统不代标 done。
+    expect((await getTask(db, OWNER, taskId))?.status).toBe("todo");
+    const runs = await listRuleRuns(db, ruleId);
+    expect(runs[0]?.result).toContain("任务未开自动完成");
   });
 });
 
@@ -232,13 +230,13 @@ describe("ext 列映射（执行器规则与任务来源/开关）", () => {
     const rule = await getRule(db, OWNER, ruleId);
     expect(rule?.kind).toBe("executor");
     expect(rule?.linkedTaskId).toBe(taskId);
-    expect(rule?.completionCriteria).toEqual({type: "manual"});
-    // ext 列真实落库：ext1 = {"taskId":...}、ext2 = {"type":"manual"}。
+    expect(rule?.completionCriteria).toEqual({type: "checklistComplete"});
+    // ext 列真实落库：ext1 = {"taskId":...}、ext2 = {"type":"checklistComplete"}。
     const row = db.database.prepare(
       "SELECT ext1, ext2 FROM pi_rule WHERE id = ?",
     ).get(ruleId) as {ext1: string; ext2: string};
     expect(JSON.parse(row.ext1)).toEqual({taskId});
-    expect(JSON.parse(row.ext2)).toEqual({type: "manual"});
+    expect(JSON.parse(row.ext2)).toEqual({type: "checklistComplete"});
   });
 
   it("非执行器规则 linkedTaskId/completionCriteria 为 null（互不污染）", async () => {
