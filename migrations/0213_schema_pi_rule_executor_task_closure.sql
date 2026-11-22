@@ -1,0 +1,38 @@
+-- 0213_schema_pi_rule_executor_task_closure.sql
+--
+-- ADR-0089：Pi 规则执行器——规则到点执行任务并闭环状态。
+--
+-- ## 状态
+-- 纯语义登记迁移，无 DDL 变更、无数据改写。0205 已为 pi_task / pi_rule 预留
+-- ext1~ext10，本迁移只把其中两列的新语义写进注释，供后来者与 ADR 对账。
+--
+-- ## ext 列语义登记（ADR-0089）
+-- pi_rule：
+--   kind 新增枚举值 'executor'（TEXT 列无 CHECK 约束，新增值不需改表）。
+--   ext1 = 关联目标任务模板/目标 JSON（Phase 1 形态 { "taskId": "<pi_task.id>" }，
+--         规则认领一条已存在任务，1:1；Phase 2 扩展为按模板自动建任务）。
+--   ext2 = 完成判据 JSON（Phase 1 形态 { "type": "manual" }，走 HITL 人确认；
+--         Phase 2 扩展可机检判据 DSL）。
+-- pi_task：
+--   ext1 = 来源规则 id（任务由哪条规则创建/认领，可追溯；人手建为 NULL）。
+--   ext2 = 允许自动完成开关（'1' = 允许，缺省/其它 = 不允许）。
+--         安全总闸：缺省不允许，执行器干完活只能提议完成，人确认才真正标 done。
+--
+-- ## 两个开关正交（ADR-0089）
+-- pi_task.ext2（auto_completable）是任务维安全闸，pi_rule.ext2（completionCriteria）
+-- 是规则维逻辑判据。执行器标 done 前两者须同时满足；任一不满足回退人手动/HITL。
+--
+-- ## pending_action 泛化（ADR-0089）
+-- pi_pending_action.tool 新增第二种取值 proposeTaskComplete（既有 proposeRuleChange 不变）：
+--   target_id 指向 pi_task.id，payload 存任务完成指纹。
+--   0205 已建 pi_pending_action_status(status, expires_at) 与
+--   pi_pending_action_owner(owner_user_id, status) 两个索引，覆盖提议互斥查
+--   （owner + target_id + status）与 TTL 过期扫描；confirm 走 id 主键点查。
+--   本迁移不新增索引（现有索引已覆盖新取值的查询形态）。
+--
+-- ## 幂等
+-- 本迁移无写操作，重复执行无副作用。
+--
+-- ## rollback:
+--   无。本迁移只登记注释语义，不改表结构、不写数据，无需回滚。
+--   若要撤销 ADR-0089 语义，由后续迁移显式清理 ext 列取值（届时另出方案）。

@@ -1,8 +1,8 @@
 /**
- * Pi 助手工具层（ADR-0077 D3）：13 只读 + 5 自动写 + 1 规则特例，共 19 个工具。
+ * Pi 助手工具层（ADR-0077 D3）：14 只读（含 timeNow）+ 5 自动写 + 1 规则特例，共 20 个工具。
  *
  * 三条硬约束：
- * 1. **账号隔离靠闭包**——`ownerUserId` 由 DO 在装配时传入并固化，19 个工具的参数
+ * 1. **账号隔离靠闭包**——`ownerUserId` 由 DO 在装配时传入并固化，20 个工具的参数
  *    schema 里**没有** ownerUserId 字段，模型无法通过参数越权读写别的账号。
  * 2. **只查 7 张内容表 + `pi_*` 业务表**，不碰 `items` / `channels` / `ext_category` /
  *    `ext_book_stats` / `ext_book_status`（对照 `check-front-site-decoupling.ts:76-103` 的
@@ -22,6 +22,8 @@
 import {defineExtension, defineTool, section} from "@earendil-works/pi-durable";
 import type {Registry} from "@earendil-works/pi-durable";
 import {bool, int, obj, oneOf, opt, str} from "@earendil-works/pi-schema";
+import {DAY_KEY_LENGTH} from "@/shared/DateTime";
+import {PI_TIMEZONE, tzOffsetMinutes} from "@/shared/PiSchedule";
 import {randomShortUUID} from "@/shared/StringUtils";
 import {normalizeDueAt} from "@/shared/PiDueAt";
 import {toFtsPhrase} from "@/shared/ItemSearchSql";
@@ -36,17 +38,22 @@ import {
   piTaskPriorityFromDb,
 } from "@/shared/Pi";
 import type {PiDb, PiDbPreparedStatement} from "./types";
-import {nowIso, prepareUsage} from "./store";
+import {asText, nullableText, nowIso, prepareUsage, toIso} from "./store";
 import {prepareActionLog, resolveFlag, snapshotRow} from "./action-log";
-import {fieldsFromRuleRow, proposeRuleChange as proposeRuleChangeAction} from "./pending-actions";
+import {
+  fieldsFromRuleRow,
+  proposeRuleChange as proposeRuleChangeAction,
+  proposeTaskComplete as proposeTaskCompleteAction,
+} from "./pending-actions";
 import {PI_ERRORS} from "./errors";
 import {AppError} from "@/shared/errors";
 
 /** 扩展名：registry 内唯一；`HarnessSettings.extensions` 缺省时「已安装即选中」。 */
 export const PI_TOOL_EXTENSION = "pi.tools";
 
-/** 19 个工具的名单（测试与文档的单一真源）。 */
+/** 21 个工具的名单（测试与文档的单一真源）。ADR-0089 新增 proposeTaskComplete。 */
 export const PI_TOOL_NAMES = [
+  "timeNow",
   "catalogSearchBooks",
   "catalogGetBook",
   "catalogListChapters",
@@ -66,6 +73,7 @@ export const PI_TOOL_NAMES = [
   "writeTask",
   "writeTaskComplete",
   "proposeRuleChange",
+  "proposeTaskComplete",
 ] as const;
 
 const LIST_LIMIT = 20;
@@ -296,85 +304,10 @@ function catalogTools(context: PiToolContext) {
 
 // ── 只读：记忆 / 笔记 / 任务 / 规则（6 个业务读）────────────────
 
-function businessReadTools(context: PiToolContext) {
+/** taskList：独立 builder，供 businessReadTools 与执行器白名单复用（ADR-0089）。 */
+function taskListTool(context: PiToolContext) {
   const {db, ownerUserId} = context;
-
-  const factSearch = defineTool({
-    name: "factSearch",
-    description: "在自己的长期记忆里检索事实（只返回 active，含待确认与历史需另查）。",
-    parameters: obj({
-      query: str({description: "关键词（逐字分词后短语匹配）", minLength: 1, maxLength: 100}),
-    }),
-    replay: "safe",
-    execute: async (args) => {
-      const phrase = toFtsPhrase(args.query);
-      // d1scan:ignore pi_fact_fts 是 FTS5 虚表（MATCH 走倒排索引），JOIN 侧按主键回表。
-      const rows = await all(db,
-        "SELECT f.id, f.content, f.category, f.status, f.valid_from FROM pi_fact_fts s " +
-          "JOIN pi_fact f ON f.id = s.fact_id " +
-          "WHERE pi_fact_fts MATCH ? AND f.owner_user_id = ? AND f.status = 'active' " +
-          "ORDER BY rank LIMIT 8",
-        [phrase, ownerUserId]);
-      return {output: text(JSON.stringify(rows)), details: {count: rows.length}};
-    },
-  });
-
-  const factGet = defineTool({
-    name: "factGet",
-    description: "按 id 取一条记忆事实的完整内容与状态。",
-    parameters: obj({id: str({description: "pi_fact.id", minLength: 1, maxLength: 11})}),
-    replay: "safe",
-    execute: async (args) => {
-      // d1scan:ignore 主键 (owner_user_id, id) 点查，单行。
-      const row = await db.prepare(
-        "SELECT * FROM pi_fact WHERE owner_user_id = ? AND id = ?",
-      ).bind(ownerUserId, args.id).first();
-      return {
-        output: text(row ? JSON.stringify(row) : "未找到该事实。"),
-        details: {found: row !== null},
-      };
-    },
-  });
-
-  const noteSearch = defineTool({
-    name: "noteSearch",
-    description: "在自己的笔记里检索（逐字分词短语匹配）。",
-    parameters: obj({
-      query: str({description: "关键词", minLength: 1, maxLength: 100}),
-    }),
-    replay: "safe",
-    execute: async (args) => {
-      const phrase = toFtsPhrase(args.query);
-      // d1scan:ignore pi_note_fts 是 FTS5 虚表（MATCH 走倒排索引），JOIN 侧按主键回表。
-      const rows = await all(db,
-        "SELECT n.id, n.title, n.project_key, n.updated_at FROM pi_note_fts s " +
-          "JOIN pi_note n ON n.id = s.note_id " +
-          "WHERE pi_note_fts MATCH ? AND n.owner_user_id = ? " +
-          "ORDER BY rank LIMIT 8",
-        [phrase, ownerUserId]);
-      return {output: text(JSON.stringify(rows)), details: {count: rows.length}};
-    },
-  });
-
-  const noteGet = defineTool({
-    name: "noteGet",
-    description: "按 id 取一篇笔记的正文。",
-    parameters: obj({id: str({description: "pi_note.id", minLength: 1, maxLength: 11})}),
-    replay: "safe",
-    execute: async (args) => {
-      // d1scan:ignore 主键 (owner_user_id, id) 点查，单行。
-      const row = await db.prepare(
-        "SELECT id, title, content, project_key, updated_at FROM pi_note " +
-          "WHERE owner_user_id = ? AND id = ?",
-      ).bind(ownerUserId, args.id).first();
-      return {
-        output: text(row ? JSON.stringify({...row, content: clampText(row.content as string)}) : "未找到该笔记。"),
-        details: {found: row !== null},
-      };
-    },
-  });
-
-  const taskList = defineTool({
+  return defineTool({
     name: "taskList",
     description: "列出自己的任务（默认只列未完成，按到期时间升序）。",
     parameters: obj({
@@ -404,8 +337,12 @@ function businessReadTools(context: PiToolContext) {
       return {output: text(JSON.stringify(entries)), details: {count: entries.length}};
     },
   });
+}
 
-  const ruleList = defineTool({
+/** ruleList：独立 builder（ADR-0089）。 */
+function ruleListTool(context: PiToolContext) {
+  const {db, ownerUserId} = context;
+  return defineTool({
     name: "ruleList",
     description: "列出自己的提醒规则（默认只列启用的，含排期与上次触发时间）。",
     parameters: obj({
@@ -429,16 +366,116 @@ function businessReadTools(context: PiToolContext) {
       return {output: text(JSON.stringify(rows)), details: {count: rows.length}};
     },
   });
+}
 
-  return [factSearch, factGet, noteSearch, noteGet, taskList, ruleList];
+function businessReadTools(context: PiToolContext) {
+  return [
+    factSearchTool(context),
+    factGetTool(context),
+    noteSearchTool(context),
+    noteGetTool(context),
+    taskListTool(context),
+    ruleListTool(context),
+  ];
+}
+
+/** factSearch：独立 builder（ADR-0089）。 */
+function factSearchTool(context: PiToolContext) {
+  const {db, ownerUserId} = context;
+  return defineTool({
+    name: "factSearch",
+    description: "在自己的长期记忆里检索事实（只返回 active，含待确认与历史需另查）。",
+    parameters: obj({
+      query: str({description: "关键词（逐字分词后短语匹配）", minLength: 1, maxLength: 100}),
+    }),
+    replay: "safe",
+    execute: async (args) => {
+      const phrase = toFtsPhrase(args.query);
+      // d1scan:ignore pi_fact_fts 是 FTS5 虚表（MATCH 走倒排索引），JOIN 侧按主键回表。
+      const rows = await all(db,
+        "SELECT f.id, f.content, f.category, f.status, f.valid_from FROM pi_fact_fts s " +
+          "JOIN pi_fact f ON f.id = s.fact_id " +
+          "WHERE pi_fact_fts MATCH ? AND f.owner_user_id = ? AND f.status = 'active' " +
+          "ORDER BY rank LIMIT 8",
+        [phrase, ownerUserId]);
+      return {output: text(JSON.stringify(rows)), details: {count: rows.length}};
+    },
+  });
+}
+
+/** factGet：独立 builder（ADR-0089）。 */
+function factGetTool(context: PiToolContext) {
+  const {db, ownerUserId} = context;
+  return defineTool({
+    name: "factGet",
+    description: "按 id 取一条记忆事实的完整内容与状态。",
+    parameters: obj({id: str({description: "pi_fact.id", minLength: 1, maxLength: 11})}),
+    replay: "safe",
+    execute: async (args) => {
+      // d1scan:ignore 主键 (owner_user_id, id) 点查，单行。
+      const row = await db.prepare(
+        "SELECT * FROM pi_fact WHERE owner_user_id = ? AND id = ?",
+      ).bind(ownerUserId, args.id).first();
+      return {
+        output: text(row ? JSON.stringify(row) : "未找到该事实。"),
+        details: {found: row !== null},
+      };
+    },
+  });
+}
+
+/** noteSearch：独立 builder（ADR-0089）。 */
+function noteSearchTool(context: PiToolContext) {
+  const {db, ownerUserId} = context;
+  return defineTool({
+    name: "noteSearch",
+    description: "在自己的笔记里检索（逐字分词短语匹配）。",
+    parameters: obj({
+      query: str({description: "关键词", minLength: 1, maxLength: 100}),
+    }),
+    replay: "safe",
+    execute: async (args) => {
+      const phrase = toFtsPhrase(args.query);
+      // d1scan:ignore pi_note_fts 是 FTS5 虚表（MATCH 走倒排索引），JOIN 侧按主键回表。
+      const rows = await all(db,
+        "SELECT n.id, n.title, n.project_key, n.updated_at FROM pi_note_fts s " +
+          "JOIN pi_note n ON n.id = s.note_id " +
+          "WHERE pi_note_fts MATCH ? AND n.owner_user_id = ? " +
+          "ORDER BY rank LIMIT 8",
+        [phrase, ownerUserId]);
+      return {output: text(JSON.stringify(rows)), details: {count: rows.length}};
+    },
+  });
+}
+
+/** noteGet：独立 builder（ADR-0089）。 */
+function noteGetTool(context: PiToolContext) {
+  const {db, ownerUserId} = context;
+  return defineTool({
+    name: "noteGet",
+    description: "按 id 取一篇笔记的正文。",
+    parameters: obj({id: str({description: "pi_note.id", minLength: 1, maxLength: 11})}),
+    replay: "safe",
+    execute: async (args) => {
+      // d1scan:ignore 主键 (owner_user_id, id) 点查，单行。
+      const row = await db.prepare(
+        "SELECT id, title, content, project_key, updated_at FROM pi_note " +
+          "WHERE owner_user_id = ? AND id = ?",
+      ).bind(ownerUserId, args.id).first();
+      return {
+        output: text(row ? JSON.stringify({...row, content: clampText(row.content as string)}) : "未找到该笔记。"),
+        details: {found: row !== null},
+      };
+    },
+  });
 }
 
 // ── 自动写：5 个 ─────────────────────────────────────────────
 
-function writeTools(context: PiToolContext) {
+/** writeFact：独立 builder，供 writeTools 与执行器白名单复用（ADR-0089）。 */
+function writeFactTool(context: PiToolContext) {
   const {db, ownerUserId} = context;
-
-  const writeFact = defineTool({
+  return defineTool({
     name: "writeFact",
     description: "把一条值得长期记住的事实写进记忆（自动记审计日志，可在后台回滚）。",
     parameters: obj({
@@ -470,8 +507,12 @@ function writeTools(context: PiToolContext) {
       return {output: text(`已记住（id=${id}）。`), details: {id}};
     },
   });
+}
 
-  const writeFactCorrect = defineTool({
+/** writeFactCorrect：独立 builder，供 writeTools 与执行器白名单复用（ADR-0089）。 */
+function writeFactCorrectTool(context: PiToolContext) {
+  const {db, ownerUserId} = context;
+  return defineTool({
     name: "writeFactCorrect",
     description: "纠正一条已有事实：新建一条 active 事实并把旧行转为历史（自动记审计，flag=supersede）。",
     parameters: obj({
@@ -532,8 +573,12 @@ function writeTools(context: PiToolContext) {
       return {output: text(`已纠正（新 id=${id}，旧 id=${args.factId} 转历史）。`), details: {id}};
     },
   });
+}
 
-  const writeNote = defineTool({
+/** writeNote：独立 builder（ADR-0089）。 */
+function writeNoteTool(context: PiToolContext) {
+  const {db, ownerUserId} = context;
+  return defineTool({
     name: "writeNote",
     description: "新建一篇笔记（自动记审计日志）。",
     parameters: obj({
@@ -563,8 +608,12 @@ function writeTools(context: PiToolContext) {
       return {output: text(`已建笔记（id=${id}）。`), details: {id}};
     },
   });
+}
 
-  const writeTask = defineTool({
+/** writeTask：独立 builder，执行器白名单复用（ADR-0089）。 */
+function writeTaskTool(context: PiToolContext) {
+  const {db, ownerUserId} = context;
+  return defineTool({
     name: "writeTask",
     description: "新建一条任务（自动记审计日志）。",
     parameters: obj({
@@ -614,8 +663,12 @@ function writeTools(context: PiToolContext) {
       return {output: text(`已建任务（id=${id}）。`), details: {id}};
     },
   });
+}
 
-  const writeTaskComplete = defineTool({
+/** writeTaskComplete：独立 builder，执行器白名单复用（ADR-0089）。 */
+function writeTaskCompleteTool(context: PiToolContext) {
+  const {db, ownerUserId} = context;
+  return defineTool({
     name: "writeTaskComplete",
     description: "把一条任务标记完成（自动记审计日志；已完成的再调一次不重复写）。",
     parameters: obj({id: str({description: "pi_task.id", minLength: 1, maxLength: 11})}),
@@ -650,11 +703,9 @@ function writeTools(context: PiToolContext) {
       };
     },
   });
-
-  return [writeFact, writeFactCorrect, writeNote, writeTask, writeTaskComplete];
 }
 
-// ── 规则特例：1 个 ────────────────────────────────────────────
+// ── 规则/任务特例：待确认动作工具 ──────────────────────────────
 
 function ruleProposalTool(context: PiToolContext) {
   const {db, ownerUserId} = context;
@@ -702,7 +753,7 @@ function ruleProposalTool(context: PiToolContext) {
             kind,
             message: args.message ?? "",
             scheduleSpec: args.scheduleSpec ?? "",
-            timezone: args.timezone ?? "Asia/Shanghai",
+            timezone: args.timezone ?? PI_TIMEZONE,
             enabled: args.enabled !== false,
           },
         expected: current ? fieldsFromRuleRow(current) : null,
@@ -722,21 +773,133 @@ function ruleProposalTool(context: PiToolContext) {
   });
 }
 
+/**
+ * proposeTaskComplete（ADR-0089）：执行器干完活后「提议」把目标任务标 done，
+ * 不直接写库——生成一条待确认动作，人确认才真正标 done。这是无人监督 cron 写库的安全闸。
+ *
+ * 与 writeTaskComplete（直接落库）的关键区别：本工具走 HITL，人在「规则待确认」点头才生效。
+ */
+function taskCompleteProposalTool(context: PiToolContext) {
+  const {db, ownerUserId} = context;
+  return defineTool({
+    name: "proposeTaskComplete",
+    description:
+      "提议把一条任务标记完成。不会立即写库：生成一条待确认动作，由人在后台「规则待确认」里确认后才真正标 done（TTL 14 天）。",
+    parameters: obj({
+      targetId: str({description: "pi_task.id", minLength: 1, maxLength: 11}),
+      expectedStatus: opt(oneOf(PI_TASK_STATUSES, {
+        description: "提议者看到的目标任务状态（todo / in_progress / done），用于确认时校验防串味",
+      })),
+      preview: opt(str({description: "给确认人看的一句话说明", maxLength: 2000})),
+    }),
+    execute: async (args) => {
+      // 读目标任务当前状态做指纹：confirm 时比对，防「提议之后任务被人改过」串味。
+      const row = await db.prepare(
+        "SELECT status, completed_at FROM pi_task WHERE owner_user_id = ? AND id = ?",
+      ).bind(ownerUserId, args.targetId).first();
+      if (!row) throw new AppError(PI_ERRORS.notFound, 404);
+      const status = asText(row.status);
+      if (status !== "todo" && status !== "in_progress" && status !== "done") {
+        throw new AppError(PI_ERRORS.invalidInput, 400);
+      }
+      const action = await proposeTaskCompleteAction(db, ownerUserId, randomShortUUID(), {
+        targetId: args.targetId,
+        expected: {status, completedAt: nullableText(row.completed_at)},
+        preview: args.preview ?? "",
+      });
+      return {
+        output: text(`已生成任务完成提议（id=${action.id}），确认后标 done，14 天内有效。`),
+        details: {id: action.id, targetId: args.targetId},
+      };
+    },
+  });
+}
+
+/**
+ * 执行器 agent 的工具白名单装配（ADR-0089）。
+ *
+ * 执行器规则只管任务域：给读任务（taskList）+ 写任务（writeTask）+
+ * 提议完成（proposeTaskComplete）+ 时间（timeNow）。**不给 writeTaskComplete**（直接标 done）
+ * ——HITL 是硬闸，完成一律走待确认提议。越权工具（writeFact / writeNote /
+ * proposeRuleChange / catalog* / factSearch / noteSearch）一律不给——无人监督跑，最小权限。
+ *
+ * 与对话 DO 用的全量集（installPiTools）各走各的装配，不互相污染。复用既有工具定义
+ * （禁造轮子）：任务读写沿用 writeTaskTool，落库 + 审计 + 用量逻辑与对话工具完全一致。
+ */
+export function executorToolset(context: PiToolContext) {
+  return [
+    ...timeTools(),
+    taskListTool(context),
+    writeTaskTool(context),
+    // 不给 writeTaskComplete（直接标 done）：HITL 是硬闸不是软提示。执行器 agent 一旦持有
+    // 直接落 done 的工具，就能绕过 proposeTaskComplete 自行闭环，等于架空人确认。完成一律走
+    // taskCompleteProposalTool 生成待确认提议，人点头才真正标 done（ADR-0089 HITL 安全边界）。
+    taskCompleteProposalTool(context),
+  ];
+}
+
+const MINUTE_MS = 60_000;
+
+/** 无参工具（timeNow）不需要 db / owner，故不接 context；与 context 系工具分开装。 */
+function timeTools() {
+  const timeNow = defineTool({
+    name: "timeNow",
+    description: "获取当前时间。返回 " + PI_TIMEZONE + " 本地时间、UTC 时间与今天日期。",
+    parameters: obj({}),
+    replay: "safe",
+    execute: async () => {
+      const offsetMinutes = tzOffsetMinutes(PI_TIMEZONE) ?? 0;
+      const now = new Date();
+      const utc = toIso(now);
+      // workerd 只给 UTC；UTC 毫秒加上时区偏移再用 UTC 字段格式化，即得当地墙上时间。
+      const local = toIso(new Date(now.getTime() + offsetMinutes * MINUTE_MS));
+      const sign = offsetMinutes < 0 ? "-" : "+";
+      const offsetHours = offsetMinutes / 60;
+      return {
+        output: text(JSON.stringify({
+          utc,
+          local,
+          timezone: PI_TIMEZONE,
+          utcOffset: `${sign}${offsetHours}`,
+          todayLocal: local.slice(0, DAY_KEY_LENGTH),
+        })),
+        details: {utc, local, timezone: PI_TIMEZONE},
+      };
+    },
+  });
+  return [timeNow];
+}
+
 // ── system prompt 段 ─────────────────────────────────────────
 
 const SYSTEM_PROMPT = [
-  "你是 microfeed 后台里的个人助手，持有 19 个工具。",
+  "你是 microfeed 后台里的个人助手，持有 20 个工具。",
   "读数据：catalogSearchBooks / catalogGetBook / catalogListChapters / catalogGetReceipt /",
   "catalogGetFang / catalogGetFangBody / catalogGetYao 查书目与中医内容；",
   "factSearch / factGet / noteSearch / noteGet / taskList / ruleList 查用户自己的记忆、笔记、任务与提醒。",
+  `timeNow 取当前时间（${PI_TIMEZONE} 本地时间 + UTC + 今天日期）。`,
   "写数据：writeFact / writeFactCorrect / writeNote / writeTask / writeTaskComplete 直接落库，",
   "每次都会写审计日志，用户可在后台「审计日志」里回滚——所以只在确有长期价值时写，不要重复写同一条。",
   "改提醒规则只能用 proposeRuleChange，它只生成待确认动作，不会立即生效；告诉用户去「规则待确认」确认。",
   "检索中文用短关键词（2-4 字），工具内部逐字分词做短语匹配；查卷章正文必须给 chapterId。",
+  `凡是涉及时间——写 writeTask 的 dueAt、定 once 提醒的时刻、理解「今天 / 明天 / 早上8点」——`,
+  `都必须先调 timeNow 拿到今天日期与 ${PI_TIMEZONE} 偏移，不要凭记忆猜日期。`,
+  `落库时间一律存 UTC：${PI_TIMEZONE} 本地时间减 8 小时即 UTC（例：${PI_TIMEZONE} 2026-11-23 08:00 = UTC 2026-11-23 00:00）。`,
 ].join("\n");
 
+/** 组装 5 个自动写工具——DO 对话全量集沿用（ADR-0089 拆分为独立 builder 后在此聚合）。 */
+function writeTools(context: PiToolContext) {
+  return [
+    writeFactTool(context),
+    writeFactCorrectTool(context),
+    writeNoteTool(context),
+    writeTaskTool(context),
+    writeTaskCompleteTool(context),
+  ];
+}
+
 /**
- * 装配 19 个工具 + 1 段 system prompt 到 registry。
+ * 装配 21 个工具 + 1 段 system prompt 到 registry。
  *
  * `ownerUserId` 由 DO 在首次 RPC 时传入并固化进闭包；同一 DO 实例上二次传入不同账号
  * 由 `PiAssistant.claimOwner()` 拒掉，工具层只负责「拿到的账号就是唯一账号」。
@@ -751,10 +914,12 @@ export function installPiTools(
   registry.install(defineExtension({
     name: PI_TOOL_EXTENSION,
     tools: [
+      ...timeTools(),
       ...catalogTools(context),
       ...businessReadTools(context),
       ...writeTools(context),
       ruleProposalTool(context),
+      taskCompleteProposalTool(context),
     ],
     sections: [section("pi-system", () => SYSTEM_PROMPT)],
   }));

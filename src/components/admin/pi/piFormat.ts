@@ -9,7 +9,8 @@
  * 但左栏任务徽章与预览任务勾选仍要用这两个纯函数，故落到这份共享工具里。
  */
 
-import {formatAdminDateTime} from "@/client/admin-date-format";
+import {formatAdminDbDateTime} from "@/client/admin-date-format";
+import {toInstant} from "@/shared/DateTime";
 
 // ── 笔记任务清单纯函数（ADR-0086，原 PiWriterEditor）─────────────
 
@@ -81,12 +82,13 @@ export async function readErrorMessage(res: Response, fallback: string): Promise
 }
 
 /**
- * 后端写库时间是 UTC 秒精度的 `YYYY-MM-DD HH:MM:SS`，`new Date()` 会按本地时区
- * 解释它（差一个时区偏移）。补 `T` + `Z` 明确标注 UTC，再交给后台统一格式化。
+ * 后端写库时间是 UTC（`T19` 或 ISO），`new Date()` 直接喂 `T19` 会按本地时区解释
+ * （差一个时区偏移）。解析统一走 `formatAdminDbDateTime`：它认得两种写法、补 `T`+`Z`
+ * 标注 UTC，再交给后台统一格式化。
  */
 export function formatPiTime(value: string | null): string {
   if (!value) return "—";
-  return formatAdminDateTime(`${value.replace(" ", "T")}Z`) || value;
+  return formatAdminDbDateTime(value) || value;
 }
 
 /** 相对时间文案包：由调用方按当前管理语言传，本文件不 import i18n。 */
@@ -118,16 +120,14 @@ export function piRelativeLabels(t: (key: string) => string): RelativeTimeLabels
 /**
  * 相对时间（talorys 风格的「3 分钟前」）。
  *
- * 后端时间是 UTC 秒精度 `YYYY-MM-DD HH:MM:SS` 或 ISO；统一补 `T`+`Z` 后按
- * 毫秒差分档。<60 秒显示「刚刚」，超过 30 天退回绝对时间（相对值失去意义）。
- * 纯函数，可测。
+ * 后端时间是 UTC 的 `T19` 或 ISO；解析走 `toInstant`（两种写法都认），再按毫秒
+ * 差分档。<60 秒显示「刚刚」，超过 30 天退回绝对时间（相对值失去意义）。纯函数，可测。
  */
 export function formatPiRelative(value: string | null, labels: RelativeTimeLabels): string {
   if (!value) return "—";
-  const iso = value.includes("T") ? value : `${value.replace(" ", "T")}Z`;
-  const time = new Date(iso).getTime();
-  if (!Number.isFinite(time)) return value;
-  const seconds = Math.max(0, Math.floor((Date.now() - time) / 1000));
+  const instant = toInstant(value);
+  if (instant === null) return value;
+  const seconds = Math.max(0, Math.floor((Date.now() - Date.parse(instant)) / 1000));
   if (seconds < 60) return labels.justNow;
 
   let amount: number;

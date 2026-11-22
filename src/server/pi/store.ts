@@ -25,6 +25,7 @@ import type {
 } from "./types";
 import type {
   PiAiApiType,
+  PiCompletionCriteria,
   PiFactReviewAction,
   PiFactStatus,
   PiNotificationStatus,
@@ -50,6 +51,8 @@ import {
   piTaskPriorityFromDb,
 } from "@/shared/Pi";
 import {PI_FACT_FTS_TABLE, PI_NOTE_FTS_TABLE, toFtsPhrase} from "@/shared/ItemSearchSql";
+import {PI_TIMEZONE} from "@/shared/PiSchedule";
+import {nowIso, toDayKey, toIso} from "@/shared/DateTime";
 
 /** 行解码共用的两个取值函数：`action-log` / `pending-actions` 也 import 这里。 */
 export function asText(value: unknown): string {
@@ -62,15 +65,10 @@ export function nullableText(value: unknown): string | null {
   return s === "" ? null : s;
 }
 
-/** 全模块唯一的写库时间格式：`YYYY-MM-DD HH:MM:SS`（UTC 秒精度）。
- *  scheduling / pending-actions / handlers 都 import 这里，不各自再写一份。 */
-export function toIso(date: Date): string {
-  return date.toISOString().replace("T", " ").slice(0, 19);
-}
-
-export function nowIso(): string {
-  return toIso(new Date());
-}
+/** 写库时间格式（`T19`，ADR-0088）定义在 `@/shared/DateTime`，这里 re-export
+ *  以便 `action-log` / `pending-actions` / `PiAssistant` / `tools` 的既有
+ *  `from "./store"` 引用路径不变。 */
+export {nowIso, toIso};
 
 function rowToSession(row: Record<string, unknown>): PiSessionAdmin {
   return {
@@ -507,6 +505,66 @@ function serializeNoteTags(tags: string[] | undefined): string {
   return JSON.stringify(tags.slice(0, PI_NOTE_TAGS_MAX));
 }
 
+// ── ADR-0089 执行器 ext 列映射（T05）────────────────────────
+// pi_rule.ext1 = 关联目标任务 { taskId }（Phase 1 认领已存在任务，1:1）。
+// pi_rule.ext2 = 完成判据 { type: "manual" }。
+// pi_task.ext1 = 来源规则 id（可追溯；人手建为空）。
+// pi_task.ext2 = 自动完成开关（'1' = 允许，缺省/其它 = 不允许——安全总闸）。
+// 缺列 / 坏 JSON / 越界一律回落安全值，绝不因脏数据让规则或任务读不出来。
+
+/** 规则 ext1 → linkedTaskId；未绑定 / 坏 JSON / 空 id 回落 null。 */
+function parseLinkedTaskId(raw: unknown): string | null {
+  if (typeof raw !== "string" || raw === "") return null;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed === null || typeof parsed !== "object") return null;
+    const taskId = (parsed as {taskId?: unknown}).taskId;
+    return typeof taskId === "string" && taskId !== "" ? taskId : null;
+  } catch {
+    return null;
+  }
+}
+
+/** linkedTaskId 序列化进规则 ext1；null 存空串（与「未绑定」一致，便于排查）。 */
+function serializeLinkedTaskId(linkedTaskId: string | null | undefined): string {
+  if (!linkedTaskId) return "";
+  return JSON.stringify({taskId: linkedTaskId});
+}
+
+/** 规则 ext2 → completionCriteria；Phase 1 只有 manual，坏 JSON / 未知 type 回落 null。 */
+function parseCompletionCriteria(raw: unknown): PiCompletionCriteria | null {
+  if (typeof raw !== "string" || raw === "") return null;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed === null || typeof parsed !== "object") return null;
+    return (parsed as {type?: unknown}).type === "manual" ? {type: "manual"} : null;
+  } catch {
+    return null;
+  }
+}
+
+/** completionCriteria 序列化进规则 ext2；null 存空串。 */
+function serializeCompletionCriteria(criteria: PiCompletionCriteria | null | undefined): string {
+  if (!criteria) return "";
+  return JSON.stringify(criteria);
+}
+
+/** 任务 ext1 → sourceRuleId；人手建（空串 / 坏值）回落 null。 */
+function parseTaskSourceRuleId(raw: unknown): string | null {
+  if (typeof raw !== "string" || raw === "") return null;
+  return raw;
+}
+
+/** 任务 ext2 → autoCompletable；只有显式 '1' 才允许（缺省 = 不允许，安全总闸）。 */
+function parseAutoCompletable(raw: unknown): boolean {
+  return typeof raw === "string" && raw === "1";
+}
+
+/** autoCompletable 序列化进任务 ext2；false 存空串。 */
+function serializeAutoCompletable(autoCompletable: boolean): string {
+  return autoCompletable ? "1" : "";
+}
+
 function rowToNote(row: Record<string, unknown>): PiNote {
   return {
     id: asText(row.id),
@@ -813,6 +871,11 @@ function rowToTask(row: Record<string, unknown>): PiTask {
     completedAt: nullableText(row.completed_at),
     createdAt: asText(row.created_at),
     updatedAt: asText(row.updated_at),
+    // ADR-0089（T05）：任务 ext1 = 来源规则 id、ext2 = 自动完成开关。
+    // 缺省回落「无来源、不允许自动完成」——人手建任务与执行器无关，且执行器
+    // 未经任务开 auto_completable 不得自动标 done（安全总闸）。
+    sourceRuleId: parseTaskSourceRuleId(row.ext1),
+    autoCompletable: parseAutoCompletable(row.ext2),
   };
 }
 
@@ -869,9 +932,13 @@ export async function createTask(
   db: PiDb,
   ownerUserId: string,
   id: string,
-  input: {title: string; description?: string; priority?: PiTaskPriority; dueAt?: string | null; projectKey?: string},
+  input: {title: string; description?: string; priority?: PiTaskPriority; dueAt?: string | null; projectKey?: string; sourceRuleId?: string | null; autoCompletable?: boolean},
 ): Promise<PiTask> {
   const now = nowIso();
+  // ADR-0089（T05）：任务 ext1 = 来源规则 id、ext2 = 自动完成开关。
+  // 人手建缺省无来源、不允许自动完成（安全总闸）；执行器建任务路径（Phase 2）会显式传这两项。
+  const sourceRuleId = input.sourceRuleId ?? null;
+  const autoCompletable = input.autoCompletable ?? false;
   const task: PiTask = {
     id,
     title: input.title,
@@ -883,12 +950,14 @@ export async function createTask(
     completedAt: null,
     createdAt: now,
     updatedAt: now,
+    sourceRuleId,
+    autoCompletable,
   };
   await db.prepare(
-    "INSERT INTO pi_task (id, owner_user_id, title, description, status, priority, due_at, project_key, created_at, updated_at) VALUES (?, ?, ?, ?, 'todo', ?, ?, ?, ?, ?)",
+    "INSERT INTO pi_task (id, owner_user_id, title, description, status, priority, due_at, project_key, ext1, ext2, created_at, updated_at) VALUES (?, ?, ?, ?, 'todo', ?, ?, ?, ?, ?, ?, ?)",
   ).bind(
     id, ownerUserId, task.title, task.description, PI_TASK_PRIORITY_VALUE[task.priority],
-    task.dueAt, task.projectKey, now, now,
+    task.dueAt, task.projectKey, sourceRuleId ?? "", serializeAutoCompletable(autoCompletable), now, now,
   ).run();
   return task;
 }
@@ -961,7 +1030,9 @@ function rowToRule(row: Record<string, unknown>): PiRule {
   return {
     id: asText(row.id),
     name: asText(row.name),
-    kind: kind === "digest" || kind === "agent_prompt" ? kind : "reminder",
+    kind: kind === "digest" || kind === "agent_prompt" || kind === "executor"
+      ? kind
+      : "reminder",
     message: asText(row.message),
     scheduleSpec: asText(row.schedule_spec),
     timezone: asText(row.timezone),
@@ -973,6 +1044,10 @@ function rowToRule(row: Record<string, unknown>): PiRule {
       const value = nullableText(row.last_status);
       return value === "ok" || value === "failed" ? value : null;
     })(),
+    // ADR-0089（T05）：执行器规则的关联任务与完成判据走 ext 列真实映射。
+    // ext1 装关联目标任务 { taskId }、ext2 装完成判据 { type }；非执行器规则两者皆空。
+    linkedTaskId: parseLinkedTaskId(row.ext1),
+    completionCriteria: parseCompletionCriteria(row.ext2),
     createdAt: asText(row.created_at),
     updatedAt: asText(row.updated_at),
   };
@@ -1022,32 +1097,42 @@ export async function createRule(
   input: {
     name: string; kind?: PiRuleKind; message?: string; scheduleSpec: string;
     timezone?: string; enabled?: boolean; nextRunAt?: string | null;
+    linkedTaskId?: string | null; completionCriteria?: PiCompletionCriteria | null;
   },
 ): Promise<PiRule> {
   const now = nowIso();
   const kind: PiRuleKind = input.kind ?? "reminder";
   // agent_prompt 默认关闭：它是唯一会调 AI 的规则类型，误开会产生 token 消耗。
   const enabled = input.enabled ?? kind !== "agent_prompt";
+  // 执行器完成判据缺省 manual（HITL 人确认）——这是 Phase 1 唯一判据形态，也是安全默认。
+  const completionCriteria = kind === "executor"
+    ? (input.completionCriteria ?? {type: "manual"})
+    : null;
+  const linkedTaskId = kind === "executor" ? (input.linkedTaskId ?? null) : null;
   const rule: PiRule = {
     id,
     name: input.name,
     kind,
     message: input.message ?? "",
     scheduleSpec: input.scheduleSpec,
-    timezone: input.timezone ?? "Asia/Shanghai",
+    timezone: input.timezone ?? PI_TIMEZONE,
     enabled,
     nextRunAt: input.nextRunAt ?? null,
     lastRunAt: null,
     runCount: 0,
     lastStatus: null,
+    linkedTaskId,
+    completionCriteria,
     createdAt: now,
     updatedAt: now,
   };
   await db.prepare(
-    "INSERT INTO pi_rule (id, owner_user_id, name, kind, message, schedule_spec, timezone, enabled, next_run_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    "INSERT INTO pi_rule (id, owner_user_id, name, kind, message, schedule_spec, timezone, enabled, next_run_at, ext1, ext2, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
   ).bind(
     id, ownerUserId, rule.name, rule.kind, rule.message, rule.scheduleSpec,
-    rule.timezone, rule.enabled ? 1 : 0, rule.nextRunAt, now, now,
+    rule.timezone, rule.enabled ? 1 : 0, rule.nextRunAt,
+    serializeLinkedTaskId(rule.linkedTaskId), serializeCompletionCriteria(rule.completionCriteria),
+    now, now,
   ).run();
   return rule;
 }
@@ -1059,6 +1144,7 @@ export async function updateRule(
   patch: {
     name?: string; kind?: PiRuleKind; message?: string; scheduleSpec?: string;
     timezone?: string; enabled?: boolean; nextRunAt?: string | null;
+    linkedTaskId?: string | null; completionCriteria?: PiCompletionCriteria | null;
   },
 ): Promise<PiRule | null> {
   const current = await getRule(db, ownerUserId, id);
@@ -1070,12 +1156,24 @@ export async function updateRule(
   const timezone = patch.timezone === undefined ? current.timezone : patch.timezone;
   const enabled = patch.enabled === undefined ? current.enabled : patch.enabled;
   const nextRunAt = patch.nextRunAt === undefined ? current.nextRunAt : patch.nextRunAt;
+  // 执行器改绑目标任务 / 完成判据（ADR-0089，T05）。未传则保持原值；判据仅在 executor 下有意义。
+  const linkedTaskId = patch.linkedTaskId === undefined
+    ? current.linkedTaskId
+    : patch.linkedTaskId;
+  const completionCriteria = patch.completionCriteria === undefined
+    ? current.completionCriteria
+    : (kind === "executor" ? patch.completionCriteria : null);
   const now = nowIso();
   await db.prepare(
-    "UPDATE pi_rule SET name = ?, kind = ?, message = ?, schedule_spec = ?, timezone = ?, enabled = ?, next_run_at = ?, updated_at = ? WHERE owner_user_id = ? AND id = ?",
-  ).bind(name, kind, message, scheduleSpec, timezone, enabled ? 1 : 0, nextRunAt, now, ownerUserId, id).run();
+    "UPDATE pi_rule SET name = ?, kind = ?, message = ?, schedule_spec = ?, timezone = ?, enabled = ?, next_run_at = ?, ext1 = ?, ext2 = ?, updated_at = ? WHERE owner_user_id = ? AND id = ?",
+  ).bind(
+    name, kind, message, scheduleSpec, timezone, enabled ? 1 : 0, nextRunAt,
+    serializeLinkedTaskId(linkedTaskId), serializeCompletionCriteria(completionCriteria),
+    now, ownerUserId, id,
+  ).run();
   return {
-    ...current, name, kind, message, scheduleSpec, timezone, enabled, nextRunAt, updatedAt: now,
+    ...current, name, kind, message, scheduleSpec, timezone, enabled, nextRunAt,
+    linkedTaskId, completionCriteria, updatedAt: now,
   };
 }
 
@@ -1546,7 +1644,7 @@ export async function countOpenTasks(db: PiDb, ownerUserId: string): Promise<num
 
 /** UTC 日界（免费额度 00:00 UTC 重置 = 北京 08:00）；禁用本地日界，会错 8 小时。 */
 export function utcDay(at: Date = new Date()): string {
-  return at.toISOString().slice(0, 10);
+  return toDayKey(at);
 }
 
 export interface PiUsageDelta {

@@ -1,7 +1,7 @@
 import {runWebhookScheduledMaintenance} from "@/server/webhooks/events";
 import type {PiDb} from "@/server/pi/types";
 import {scanDueRules} from "@/server/pi/scheduling";
-import {createAgentPromptRunner} from "@/server/pi/providers";
+import {createAgentPromptRunner, createExecutorRunner} from "@/server/pi/providers";
 import {pruneNotifications, pruneRuleRuns} from "@/server/pi/store";
 import {pruneActionLogs} from "@/server/pi/action-log";
 import {expirePendingActions} from "@/server/pi/pending-actions";
@@ -33,8 +33,13 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 /**
  * 清理有保留期的审计 / 日志表，外加过期会话。
  *
- * `auth_session.expiresAt`、`ext_app_login_log.login_at` 都是 ISO 字符串，按字典序
- * 比较等价于按时间比较；`ext_api_access_log.created_at_ms` 是毫秒数。
+ * 时间比较分两种写法，按列的格式稳定性选：
+ * - `auth_session.expiresAt` 由 better-auth 写（ISO 8601，但框架版本变动可能换成
+ *   `YYYY-MM-DD HH:MM:SS[.SSS]`），所以用 `unixepoch()` 把两边都解析成秒再比——
+ *   字符串字典序在空格（`0x20`）与 `T`（`0x54`）之间分岔，格式一变就整片误删。
+ * - `ext_app_login_log.login_at` / `ext_user_devices.last_seen_at` 是本项目写入且
+ *   实测 100% ISO（113 / 115 行），字典序等价于时间序，保留直接比较以走索引。
+ * - `ext_api_access_log.created_at_ms` 是毫秒数。
  */
 export async function pruneRetainedLogs(
   db: D1Database,
@@ -48,9 +53,9 @@ export async function pruneRetainedLogs(
     now - LOG_RETENTION_DAYS.revokedDevice * DAY_MS,
   ).toISOString();
   await db.batch([
-    db.prepare("DELETE FROM auth_session WHERE expiresAt <= ?").bind(
-      new Date(now).toISOString(),
-    ),
+    db.prepare(
+      'DELETE FROM auth_session WHERE unixepoch("expiresAt") <= unixepoch(?)',
+    ).bind(new Date(now).toISOString()),
     db.prepare(
       "DELETE FROM ext_api_access_log WHERE created_at_ms < ?",
     ).bind(apiCutoff),
@@ -115,8 +120,12 @@ async function runPiRuleMaintenance(
   const db = runtimeEnv.FEED_DB as unknown as PiDb;
   // agent_prompt 规则在这里接上 AI（D7）：runner 按规则所属账号取启用的 provider，
   // 失败按 isRetryable 切下一家；未接时这类规则会记 failed——T06 起不再发生。
+  // executor 规则（ADR-0089）同一入口接上有工具循环的执行器 runner：两者并列传参，
+  // 各走各的分支，互不污染；无执行器规则时 executor runner 不被调用，行为与现状一致。
   await scanDueRules(
-    db, new Date(scheduledTime), () => randomShortUUID(), createAgentPromptRunner(db, runtimeEnv),
+    db, new Date(scheduledTime), () => randomShortUUID(),
+    createAgentPromptRunner(db, runtimeEnv),
+    createExecutorRunner(db, runtimeEnv),
   );
   if (isDailyMaintenanceDue(scheduledTime)) {
     await pruneRuleRuns(db);

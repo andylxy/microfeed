@@ -30,6 +30,8 @@ export interface RuleFormState {
   weekdays: number[];
   dayOfMonth: number;
   everyMinutes: number;
+  /** 执行器规则认领的目标任务 id（ADR-0089）；非执行器规则忽略。 */
+  linkedTaskId: string;
 }
 
 /** `datetime-local` 值（浏览器本地时间）→ 该时刻的 ISO8601。 */
@@ -61,12 +63,14 @@ export function defaultFormState(): RuleFormState {
     weekdays: [1],
     dayOfMonth: 1,
     everyMinutes: 60,
+    linkedTaskId: "",
   };
 }
 
 /** 既有规则 → 表单初值；spec 无法解析时回落成「每天 09:00」。 */
 export function formStateFromRule(rule: {
   kind: PiRuleKind; name: string; message: string; scheduleSpec: string; timezone: string;
+  linkedTaskId?: string | null;
 }): RuleFormState {
   const base = defaultFormState();
   const parsed = parseSchedule(rule.scheduleSpec);
@@ -76,6 +80,7 @@ export function formStateFromRule(rule: {
     name: rule.name,
     message: rule.message,
     timezone: rule.timezone,
+    linkedTaskId: rule.linkedTaskId ?? "",
   };
   if (!parsed) return state;
   if (parsed.kind === "once") {

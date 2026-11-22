@@ -2,8 +2,8 @@
  * 工具层装配（T05b）。
  *
  * 钉住三件只能靠装配一次才看得见的事：
- * 1. 装进去的正好 19 个工具，名单与 `PI_TOOL_NAMES` 完全一致（少一个 = 模型少一条路）；
- * 2. 19 个工具的**参数 schema 里没有 `ownerUserId`**——账号只能来自闭包，
+ * 1. 装进去的正好 20 个工具，名单与 `PI_TOOL_NAMES` 完全一致（少一个 = 模型少一条路）；
+ * 2. 20 个工具的**参数 schema 里没有 `ownerUserId`**——账号只能来自闭包，
  *    模型无法通过参数读写别的账号；
  * 3. 空账号直接拒，不会以空 owner 装配出一个「能跑但查不到数据」的工具集。
  */
@@ -28,11 +28,11 @@ function install() {
 }
 
 describe("installPiTools", () => {
-  it("装 19 个工具，名字集合与 PI_TOOL_NAMES 一致", () => {
+  it("装 20 个工具，名字集合与 PI_TOOL_NAMES 一致", () => {
     const snapshot = install();
     const names = snapshot.tools().map(({tool}) => tool.name);
 
-    expect(names).toHaveLength(19);
+    expect(names).toHaveLength(20);
     expect([...names].sort()).toEqual([...PI_TOOL_NAMES].sort());
     expect(snapshot.installed().map((extension) => extension.name)).toEqual([PI_TOOL_EXTENSION]);
     expect(snapshot.sections()).toHaveLength(1);

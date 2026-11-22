@@ -47,6 +47,7 @@ const KIND_GLYPH: Record<PiRuleKind, {icon: typeof Bell; labelKey: string}> = {
   reminder: {icon: Bell, labelKey: "pi.rules.kindReminder"},
   digest: {icon: CalendarClock, labelKey: "pi.rules.kindDigest"},
   agent_prompt: {icon: Sparkles, labelKey: "pi.rules.kindAgentPrompt"},
+  executor: {icon: CheckCheck, labelKey: "pi.rules.kindExecutor"},
 };
 
 export default function NotificationCenter({

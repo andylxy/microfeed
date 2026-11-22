@@ -17,9 +17,10 @@ import {
 } from "@/components/ui/alert-dialog";
 import {Badge, type BadgeTone} from "@/components/ui/badge";
 import {Button} from "@/components/ui/button";
-import {CalendarDays, Check, CheckCircle2, Circle, CircleAlert, CircleDot, Flag, LoaderCircleIcon, Pencil, Plus, Trash2} from "lucide-react";
+import {CalendarDays, Check, CheckCircle2, Circle, CircleAlert, CircleDot, Flag, LoaderCircleIcon, Pencil, Plus, Trash2, Workflow} from "lucide-react";
 
 import {showToast} from "@/client/ToastUtils";
+import {toEpochMs, toInstant} from "@/shared/DateTime";
 import {useTranslation} from "@/client/i18n";
 import AdminDialog from "@/components/admin/shared/AdminDialog";
 import AdminSelect, {type AdminSelectOption} from "@/components/admin/shared/AdminSelect";
@@ -77,9 +78,11 @@ function localDateText(date: Date): string {
   return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
 }
 
-/** 后端 UTC 串 `YYYY-MM-DD HH:MM:SS` 转本地日期时间 `YYYY-MM-DD HH:MM`，所有页签共用。 */
+/** 后端 UTC 串（`T19` 或 ISO）转本地日期时间 `YYYY-MM-DD HH:MM`，所有页签共用。 */
 function formatDue(dueAt: string): string {
-  const date = new Date(dueAt.replace(" ", "T") + "Z");
+  const instant = toInstant(dueAt);
+  if (instant === null) return dueAt;
+  const date = new Date(instant);
   return `${localDateText(date)} ${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
 }
 
@@ -276,8 +279,8 @@ export function PiTaskTab({canDeleteTask = false}: {canDeleteTask?: boolean}) {
     : filter === "upcoming" ? t("pi.tasks.emptyUpcoming") : t("pi.tasks.emptyCompleted");
 
   const renderTask = (task: PiTask) => {
-    const overdue = task.status !== "done" && task.dueAt !== null &&
-      new Date(task.dueAt.replace(" ", "T") + "Z").getTime() < Date.now();
+    const dueMs = toEpochMs(task.dueAt);
+    const overdue = task.status !== "done" && dueMs !== null && dueMs < Date.now();
     const highPriority = (task.priority === "high" || task.priority === "urgent") && task.status !== "done";
     // 行尾删除按钮：仅超管可见，未完成与已完成两分支共用同一渲染，避免重复。
     const deleteButton = canDeleteTask ? (
@@ -321,6 +324,13 @@ export function PiTaskTab({canDeleteTask = false}: {canDeleteTask?: boolean}) {
             ) : null}
             {task.projectKey ? <span>{task.projectKey}</span> : null}
             {task.description ? <span className="max-w-[16rem] truncate">{task.description}</span> : null}
+            {/* 来源规则标识（ADR-0089）：由规则创建/认领的任务显示来源，可追溯到自动化。 */}
+            {task.sourceRuleId ? (
+              <span className="inline-flex items-center gap-1">
+                <Workflow className="size-3" />
+                {t("pi.tasks.sourceRule", {id: task.sourceRuleId})}
+              </span>
+            ) : null}
           </span>
         </Button>
         {highPriority ? (

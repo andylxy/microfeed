@@ -1,0 +1,33 @@
+# ADR-0089: Pi 规则执行器——已知任务域自动执行并闭环，未知域保持只读
+
+Pi 自动化（`pi_rule`）现有的三种规则（`reminder` / `digest` / `agent_prompt`）**全部只读**：`fireRule`（`src/server/pi/scheduling.ts:260`）对 `reminder` 只回显固定文案、对 `digest` 只做只读聚合、对 `agent_prompt` 只做一次**无工具的裸 LLM 调用**（`src/server/pi/providers.ts:397`），三者都不碰 `pi_task`。结果是「每天摘要反复报同一件没标 done 的任务」——自动化只会提醒，不会执行、不会闭环。本决策新增一种**执行器规则**，让规则到点真的去执行一个**已知**任务并在满足条件时闭环其状态，同时用 HITL 闸门兜住「无人监督写库」的风险。
+
+- 状态：Proposed（2026-11-22 立项，随 `docs/plan/2026-11-22-pi-rule-executor-task-closure.md` 同批交审，**未实现**）
+- 关联：ADR-0077（Pi 模块、`pi_*` 全 `T19`、账号 owner 隔离）、ADR-0079（`pi_ai_provider` 全站配置）、ADR-0080（删除即物理删 + 审计四镜像）、ADR-0084（任务三态 `todo/in_progress/done`）
+- 依据：用户 2026-11-22 对话拍板（(b) 明确可机检判据 + auto_completable 开关 + 含规则自动建任务 + 先出文档后做）
+
+## 决策
+
+1. **D1 新增第四种规则 kind `executor`，不改造 `agent_prompt`**：
+   - 用户明确划界：**digest / executor 面对已知、固定的任务域** → 适合自动执行 + 闭环；**agent_prompt 面对未知、开放的域** → 保持「跑一次出文本、人来看」，不自动闭环。
+   - 因此**不**给 `agent_prompt` 接工具（那会让它从「出文本」变成「能写库」，正是用户要避免的概念混淆）。新增独立 `executor` kind，挂**工具白名单**（`taskList` / `taskGet` / `writeTask` / `writeTaskComplete` / `timeNow`），跑真正的工具循环。越权工具（`writeFact` / `writeNote` / `proposeRuleChange`）不给——无人监督跑，最小权限。
+2. **D2 规则到点执行「已知」任务，1:1 认领起步**：`executor` 规则通过 `pi_rule.ext1`（JSON）指向一条**已存在**的目标任务（Phase 1）。规则↔任务现状**无外键、无关联字段**，这是缺口；Phase 1 用 1:1 认领最简形态补上，Phase 2 再扩展为「按模板自动建任务」（`ext1.template`）。
+3. **D3 完成分两级，Phase 1 诚实降级为 HITL**：用户选 (b)「明确可机检的条件」。但 Phase 1 **先不做判据 DSL**——若现在就上，唯一能快速落地的是「AI 自评完成」，那是伪 (b)（模型主观判断，会误判，假闭环比不自动化更糟）。故 Phase 1 交付的是**人确认（HITL）**：执行器干完活 → `propose` 任务完成 → 写 `pi_pending_action` → 人在待确认页确认才真正标 done。真正的机器判据（`{type:"subtasksAllDone"}` 等确定性纯函数）留给 Phase 2 单独审。**这个降级是刻意的、写进本文档待审，不掩盖。**
+4. **D4 `auto_completable` 开关 + pending_action 泛化到第二种 tool**：
+   - `pi_task.ext2` = `auto_completable` 开关，**缺省 = 不允许**自动标 done。不是所有任务都该被系统闭环，给显式开关。
+   - `pi_pending_action` 现在 `tool` 硬绑 `PI_RULE_ACTION_TOOL`（只服务 `proposeRuleChange`，目标表 `pi_rule`）。D4 把它**泛化**：新增 `PI_TASK_COMPLETE_TOOL`，`target_id` 指向 `pi_task.id`，`confirm` 分支按 `tool` 路由到「标任务 done」。复用既有 propose/confirm/互斥/版本守卫/TTL/审计四镜像全套，不新建并行机制。
+5. **D5 审计留痕区分来源**：任务被自动闭环时，`prepareActionLog` 的 `source` 标 `rule`（区别于人手的 `user`）——可追溯「这条 done 是规则提议、人确认的」，满足「自动化来源可追溯」。
+6. **D6 任务 done 后退出自动化视野，规则游标随之收敛**：executor 规则到点触发时，`fireRule` **开头先查目标任务状态**——若已 `done` 则本轮 **skip**（不跑 agent、不写 run，`next_run_at` 照常推进保持心跳）。这是把原始痛点（done 之前天天重复报/重复跑）在执行器侧根治的关键：done 任务**既不进 digest（`listDigestTasks` 已只取 todo/in_progress）、也不再被执行器碰**，自动化视野自然收敛。Phase 1 不自动关规则（`enabled` 保持，避免误关用户想复用的执行器）；用户若本意是一次性做完，可在任务 done 后手动停用规则。
+
+## 不做的事（边界）
+
+- **不给 `agent_prompt` 接工具**：它是未知域，保持只读出文本（D1）。
+- **Phase 1 不做「AI 自评自动标 done」**：那是伪 (b)，假闭环风险（D3）。
+- **Phase 1 不做「规则自动建任务」**：那是 Phase 2（用户要求包含，但与执行器闭环分两期，见 plan 分期交付）。
+- **不加新权限码 / 新页面**：执行器是规则页既有资源的新写入方，沿用 `pi-rules:manage` / `pi-tasks:manage`；待确认页已存在，只多显示一种 action 类型。
+
+## 后果
+
+- **正面**：Pi 自动化从「提醒器」升级为「执行器」，已知任务可被规则到点执行并闭环，摘要不再反复报同一件没标 done 的事；HITL 兜住写库风险；审计可追溯来源。
+- **代价**：执行器跑真工具循环 = 每次 cron 命中是一次多步 agent run（有上游 AI 调用成本 + D1 子请求），需在 `scanDueRules` 沿用既有单轮预算（`PI_RULE_AGENT_PROMPT_PER_TICK` 同类上限）防突发；`pi_pending_action` 泛化增加一条分支复杂度；Phase 1 的「人确认」对用户仍是手动一步（真全自动要等 Phase 2 判据 DSL）。
+- **风险**：无人监督 agent 写库，即使有工具白名单 + auto_completable 开关 + HITL，仍需 Phase 2 判据 DSL 设计严谨（判据不严会假闭环）。故 Phase 2 判据 DSL **单独出方案再审**，不随本 ADR 一次到位。

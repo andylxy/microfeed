@@ -237,10 +237,42 @@ export interface PiTask {
   completedAt: string | null;
   createdAt: string;
   updatedAt: string;
+  /**
+   * 来源规则 id（ADR-0089，存 `pi_task.ext1`）：任务由哪条规则创建/认领，可追溯。
+   * 人手建的任务为 null。
+   */
+  sourceRuleId: string | null;
+  /**
+   * 允许被自动标 done（ADR-0089，存 `pi_task.ext2`，`"1"` = 允许）。
+   * 安全总闸：缺省 false = 执行器干完活只能提议完成，人确认才真正标 done。
+   */
+  autoCompletable: boolean;
 }
 
 // ── 提醒规则（pi_rule / pi_rule_run）──────────────────────────
-export type PiRuleKind = "reminder" | "digest" | "agent_prompt";
+/**
+ * 规则类型（ADR-0089 新增 `executor`）：
+ * - `reminder` / `digest` / `agent_prompt` 全程只读，不写任务；
+ * - `executor` 是执行器：到点针对一条目标任务真干活（有工具循环），干完走待确认提议。
+ */
+export type PiRuleKind = "reminder" | "digest" | "agent_prompt" | "executor";
+
+/**
+ * 执行器完成判据（ADR-0089，存 `pi_rule.ext2` 的 JSON）。
+ *
+ * Phase 1 只有 `manual`——无自动判据，执行器干完活后提议完成（走 HITL，人确认）。
+ * 这是诚实降级：用户选的是「明确可机检条件」，真正的机检判据 DSL 留给 Phase 2，
+ * 每加一种判据形态都是一个确定性纯函数，届时单独出方案审。
+ */
+export type PiCompletionCriteria = {type: "manual"};
+
+/** 执行器规则 ext 列语义（ADR-0089）：`ext1` 装关联目标任务，`ext2` 装完成判据。 */
+export interface PiExecutorRuleExt {
+  /** Phase 1 认领一条已存在任务（1:1）；缺省 = 尚未绑定目标任务。 */
+  linkedTaskId: string | null;
+  /** Phase 1 仅 `manual`。 */
+  completionCriteria: PiCompletionCriteria;
+}
 
 export interface PiRule {
   id: string;
@@ -256,6 +288,16 @@ export interface PiRule {
   /** 上一次执行的结局（`ok` / `failed` / `null` 表示从未执行）。
    *  用途：连续失败只在首次发通知，避免每分钟失败的规则刷屏（D07）。 */
   lastStatus: PiRuleLastStatus;
+  /**
+   * 执行器规则（kind=executor）关联的目标任务 id（存 ext1，ADR-0089）。
+   * Phase 1 认领一条已存在任务（1:1）。非执行器规则恒 null。
+   */
+  linkedTaskId: string | null;
+  /**
+   * 执行器完成判据（存 ext2，ADR-0089）。Phase 1 仅 `manual`（走 HITL 人确认）。
+   * 非执行器规则恒 null。
+   */
+  completionCriteria: PiCompletionCriteria | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -592,7 +634,28 @@ export const piTaskUpdateSchema = z.object({
 });
 
 // ── 规则 schema ───────────────────────────────────────────────
-export const PI_RULE_KINDS = ["reminder", "digest", "agent_prompt"] as const;
+/** 规则类型枚举（ADR-0089 新增 `executor`）。 */
+export const PI_RULE_KINDS = [
+  "reminder",
+  "digest",
+  "agent_prompt",
+  "executor",
+] as const;
+
+/**
+ * 执行器完成判据的请求体校验：Phase 1 只收 `manual`（HITL 人确认）。
+ * Phase 2 的机检判据形态届时在此扩展，每加一种都是一个确定性纯函数。
+ */
+export const piCompletionCriteriaSchema = z.object({
+  type: z.literal("manual"),
+});
+
+/** 执行器规则专属字段（create 用）。仅在 kind=executor 时由 handler 消费。 */
+const piRuleExecutorCreateFields = {
+  /** Phase 1 认领一条已存在任务（1:1）；缺省 = 尚未绑定。 */
+  linkedTaskId: z.string().trim().min(1).max(64).optional(),
+  completionCriteria: piCompletionCriteriaSchema.optional(),
+};
 
 export const piRuleCreateSchema = z.object({
   name: z.string().trim().min(1).max(200),
@@ -601,6 +664,7 @@ export const piRuleCreateSchema = z.object({
   scheduleSpec: z.string().trim().min(1).max(200),
   timezone: z.string().trim().max(64).optional(),
   enabled: z.boolean().optional(),
+  ...piRuleExecutorCreateFields,
 });
 
 export const piRuleUpdateSchema = z.object({
@@ -610,6 +674,8 @@ export const piRuleUpdateSchema = z.object({
   scheduleSpec: z.string().trim().min(1).max(200).optional(),
   timezone: z.string().trim().max(64).optional(),
   enabled: z.boolean().optional(),
+  linkedTaskId: z.string().trim().min(1).max(64).nullable().optional(),
+  completionCriteria: piCompletionCriteriaSchema.nullable().optional(),
 });
 
 /**
@@ -670,6 +736,12 @@ export const PI_PENDING_ACTION_STATUSES = [
 /** 唯一允许走「人工确认」的写操作工具名（方案 §6 规则特例）。 */
 export const PI_RULE_ACTION_TOOL = "proposeRuleChange";
 
+/**
+ * 第二种走「人工确认」的工具名（ADR-0089）：执行器干完活后提议把目标任务标 done。
+ * `pi_pending_action.tool` 用它路由 confirm 分支——规则提议写 pi_rule，任务完成提议标 pi_task done。
+ */
+export const PI_TASK_COMPLETE_TOOL = "proposeTaskComplete";
+
 export const PI_RULE_PROPOSAL_OPS = ["create", "update", "delete"] as const;
 
 export type PiRuleProposalOp = (typeof PI_RULE_PROPOSAL_OPS)[number];
@@ -692,6 +764,18 @@ export interface PiRuleProposal {
   fields: Omit<PiRuleProposalFields, "updatedAt"> | null;
   /** update/delete 时提议者看到的那一版；op=create 时 null。 */
   expected: PiRuleProposalFields | null;
+}
+
+/**
+ * 任务完成提议的 payload 形状（ADR-0089，存 `pi_pending_action.payload`）。
+ *
+ * confirm 时用它校验目标任务仍是提议时看到的状态，防「提议之后任务被人改过」串味。
+ * op 恒为 complete（Phase 1 只提议完成，不提议重开/改状态）。
+ */
+export interface PiTaskCompleteProposal {
+  op: "complete";
+  /** 提议者看到的目标任务状态，confirm 时比对。 */
+  expected: {status: PiTaskStatus; completedAt: string | null};
 }
 
 export interface PiPendingAction {

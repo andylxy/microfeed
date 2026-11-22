@@ -13,6 +13,7 @@ import {ChevronDown, History} from "lucide-react";
 
 import {formatAdminDbDateTime} from "@/client/admin-date-format";
 import {showToast} from "@/client/ToastUtils";
+import {toEpochMs} from "@/shared/DateTime";
 import {useTranslation} from "@/client/i18n";
 import AdminDialog from "@/components/admin/shared/AdminDialog";
 import {Badge} from "@/components/ui/badge";
@@ -26,12 +27,12 @@ interface RunsPage {
   hasMore: boolean;
 }
 
-/** 耗时：两端都是 `YYYY-MM-DD HH:MM:SS`（UTC），秒差即耗时。 */
+/** 耗时：两端都是 UTC（`T19` 或 ISO），毫秒差即耗时。 */
 function durationText(startedAt: string, finishedAt: string | null): string | null {
   if (!finishedAt) return null;
-  const start = Date.parse(`${startedAt.replace(" ", "T")}Z`);
-  const end = Date.parse(`${finishedAt.replace(" ", "T")}Z`);
-  if (Number.isNaN(start) || Number.isNaN(end)) return null;
+  const start = toEpochMs(startedAt);
+  const end = toEpochMs(finishedAt);
+  if (start === null || end === null) return null;
   const seconds = Math.max(0, Math.round((end - start) / 1000));
   if (seconds < 60) return `${seconds}s`;
   return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;

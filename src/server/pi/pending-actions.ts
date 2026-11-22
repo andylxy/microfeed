@@ -1,17 +1,22 @@
 /**
- * 规则变更的人工确认闸门（ADR-0077 D3 的补偿机制 ②）。
+ * 人工确认闸门（ADR-0077 D3 的补偿机制 ② + ADR-0089 泛化到第二种 tool）。
  *
- * 只有 `proposeRuleChange` 一个工具走这条路：改 `pi_rule` 会影响后续所有定时行为，
- * 面大于单条记忆，所以不自动落库，先写 `pi_pending_action`，人确认后才写 `pi_rule`。
+ * 两种工具走这条路，都不自动落库，先写 `pi_pending_action`，人确认后才写目标表：
+ * - `proposeRuleChange`（ADR-0077）：改 `pi_rule` 会影响后续所有定时行为，
+ *   面大于单条记忆，先提议后确认。
+ * - `proposeTaskComplete`（ADR-0089）：执行器无人监督跑，干完活只能「提议」把
+ *   目标任务标 done，人确认才真正写 `pi_task`。这是无人监督 cron 写库的安全闸。
  *
- * 三条硬约束：
- * 1. **互斥**——同一目标规则已有未决 pending（`pending` 且未过期）时返回 409 `ruleConflict`，
+ * 三条硬约束（两 tool 共用）：
+ * 1. **互斥**——同一目标已有未决 pending（`pending` 且未过期）时返回 409 `ruleConflict`，
  *    防多份待确认叠加。
  * 2. **版本比对**——`target_version`（epoch 秒）做数值快检，`payload.expected` 指纹做权威判定；
  *    「读之后被人改过」必然对不上，返回 409 `pendingActionVersion`，不静默覆盖。
- * 3. **exactly-once**——认领（`status='pending' AND expires_at > now`）与规则写入、
+ * 3. **exactly-once**——认领（`status='pending' AND expires_at > now`）与目标写入、
  *    审计日志、用量在同一 `db.batch`，且后三者 WHERE 里带「本次认领时间戳」子查询，
  *    重复调用只回放首次结果。
+ *
+ * confirm 按 `pi_pending_action.tool` 路由：规则提议写 `pi_rule`，任务完成提议标 `pi_task` done。
  *
  * TTL = `PI_PENDING_ACTION_TTL_MS`（14 天）；过期由 cron 置 `failed`。
  */
@@ -23,12 +28,15 @@ import {
   PI_RULE_ACTION_TOOL,
   PI_RULE_KINDS,
   PI_RULE_PROPOSAL_OPS,
+  PI_TASK_COMPLETE_TOOL,
   type PiPendingAction,
   type PiPendingActionStatus,
   type PiRuleKind,
   type PiRuleProposal,
   type PiRuleProposalFields,
   type PiRuleProposalOp,
+  type PiTaskCompleteProposal,
+  type PiTaskStatus,
 } from "@/shared/Pi";
 import type {PiDb, PiDbPreparedStatement} from "./types";
 import {asText, nullableText, nowIso, prepareUsage, toIso} from "./store";
@@ -168,6 +176,45 @@ export function parseRuleProposal(payload: string): PiRuleProposal {
   };
 }
 
+// ── 任务完成提议（ADR-0089）────────────────────────────────────
+
+/** `pi_task.updated_at`（UTC 秒精度）→ epoch 秒；解析失败按 0，让比对必然失败。 */
+export function taskVersion(updatedAt: string | null): number {
+  if (!updatedAt) return 0;
+  const ms = Date.parse(`${updatedAt.replace(" ", "T")}Z`);
+  return Number.isFinite(ms) ? Math.floor(ms / 1000) : 0;
+}
+
+/**
+ * 校验任务完成提议载荷（模型/执行器输出的工具入参，不可信）。
+ * Phase 1 只有 `op: "complete"` 一种；expected 带提议者看到的状态与完成时间做指纹。
+ */
+export function parseTaskCompleteProposal(payload: string): PiTaskCompleteProposal {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(payload);
+  } catch {
+    throw new AppError(PI_ERRORS.invalidInput, 400);
+  }
+  if (typeof raw !== "object" || raw === null) throw new AppError(PI_ERRORS.invalidInput, 400);
+  const record = raw as Record<string, unknown>;
+  if (record.op !== "complete") throw new AppError(PI_ERRORS.invalidInput, 400);
+  const expected = record.expected;
+  if (typeof expected !== "object" || expected === null) {
+    throw new AppError(PI_ERRORS.invalidInput, 400);
+  }
+  const exp = expected as Record<string, unknown>;
+  const status = exp.status;
+  const completedAt = exp.completedAt;
+  if (status !== "todo" && status !== "in_progress" && status !== "done") {
+    throw new AppError(PI_ERRORS.invalidInput, 400);
+  }
+  if (completedAt !== null && typeof completedAt !== "string") {
+    throw new AppError(PI_ERRORS.invalidInput, 400);
+  }
+  return {op: "complete", expected: {status, completedAt}};
+}
+
 // d1scan:ignore 主键 id 点查（owner_user_id 账号隔离前缀），单行。
 async function readRuleRow(
   db: PiDb,
@@ -256,6 +303,54 @@ export async function proposeRuleChange(
   };
 }
 
+export interface PiProposeTaskCompleteInput {
+  conversationId?: string | null;
+  /** 目标任务 id。 */
+  targetId: string;
+  /** 提议者看到的目标任务状态与完成时间，做 confirm 指纹。 */
+  expected: {status: PiTaskStatus; completedAt: string | null};
+  preview?: string;
+}
+
+/**
+ * 提议把目标任务标 done（不写 `pi_task`，ADR-0089）。
+ *
+ * 执行器无人监督跑，干完活只能提议；人确认才真正标 done。目标已有未决 pending
+ * → 409 `ruleConflict`。`target_version` 取提议者看到的那一版 `updatedAt`。
+ */
+export async function proposeTaskComplete(
+  db: PiDb,
+  ownerUserId: string,
+  id: string,
+  input: PiProposeTaskCompleteInput,
+): Promise<PiPendingAction> {
+  const now = nowIso();
+  const expiresAt = toIso(new Date(Date.parse(`${now.replace(" ", "T")}Z`) + PI_PENDING_ACTION_TTL_MS));
+  const payload = JSON.stringify({
+    op: "complete",
+    expected: input.expected,
+  } satisfies PiTaskCompleteProposal);
+  // 互斥条件写进 INSERT 自身：同一目标任务已有未决提议则不再叠加。
+  // d1scan:ignore NOT EXISTS 走 pi_pending_action_owner (owner_user_id, status) 左前缀，未决行数 ≤1。
+  const inserted = await db.prepare(
+    "INSERT INTO pi_pending_action (id, owner_user_id, conversation_id, tool, target_id, target_version, payload, preview, status, expires_at, created_at, updated_at) " +
+      "SELECT ?, ?, ?, ?, ?, 0, ?, ?, 'pending', ?, ?, ? " +
+      "WHERE NOT EXISTS (SELECT 1 FROM pi_pending_action WHERE owner_user_id = ? AND target_id IS ? AND status = 'pending' AND expires_at > ?)",
+  ).bind(
+    id, ownerUserId, input.conversationId ?? null, PI_TASK_COMPLETE_TOOL, input.targetId,
+    payload, input.preview ?? "", expiresAt, now, now,
+    ownerUserId, input.targetId, now,
+  ).run();
+  if ((inserted.meta?.changes ?? 0) === 0) {
+    throw new AppError(PI_ERRORS.ruleConflict, 409);
+  }
+  return {
+    id, conversationId: input.conversationId ?? null, tool: PI_TASK_COMPLETE_TOOL,
+    targetId: input.targetId, targetVersion: 0, payload, preview: input.preview ?? "",
+    status: "pending", expiresAt, resolvedAt: null, result: null, createdAt: now,
+  };
+}
+
 export interface PiConfirmResult {
   action: PiPendingAction;
   ruleId: string;
@@ -264,10 +359,11 @@ export interface PiConfirmResult {
 }
 
 /**
- * 确认一条规则变更：单 `db.batch` 内 认领 + 写 `pi_rule` + 审计 + 用量。
+ * 确认一条待确认动作（ADR-0077 规则变更 + ADR-0089 任务完成，按 `tool` 路由）：
+ * 单 `db.batch` 内 认领 + 写目标表 + 审计 + 用量。
  *
- * 已确认/已取消/已过期的一律不再写库：已确认回放 `result` 里的 ruleId，
- * 已过期抛 409 `pendingActionExpired`，已取消/失败抛 409 `pendingActionVersion`。
+ * 已确认/已取消/已过期的一律不再写库：已确认回放 `result`，已过期抛 409
+ * `pendingActionExpired`，已取消/失败抛 409 `pendingActionVersion`。
  */
 export async function confirmPendingAction(
   db: PiDb,
@@ -277,6 +373,11 @@ export async function confirmPendingAction(
 ): Promise<PiConfirmResult> {
   const action = await getPendingAction(db, ownerUserId, id);
   if (!action) throw new AppError(PI_ERRORS.notFound, 404);
+
+  // 按 tool 路由：任务完成提议走标 done 分支，其余走规则变更分支。
+  if (action.tool === PI_TASK_COMPLETE_TOOL) {
+    return confirmTaskComplete(db, ownerUserId, action);
+  }
 
   if (action.status === "confirmed") {
     const first = action.result ? (JSON.parse(action.result) as {ruleId?: string}) : {};
@@ -411,7 +512,96 @@ export async function confirmPendingAction(
   };
 }
 
-/** 取消：只动 pending 行，不写 `pi_rule`。重复调用回放首次结果。 */
+/**
+ * 确认任务完成提议（ADR-0089）：单 `db.batch` 内 认领 + 标 `pi_task` done + 审计 + 用量。
+ *
+ * payload.expected 指纹（提议者看到的状态 + completed_at）写进认领 WHERE，与认领同事务
+ * 求值——「提议之后任务被人改过」必然对不上，抛 409 `pendingActionVersion`，不静默覆盖。
+ * 标 done 走 `status='done' AND completed_at IS NULL` 双条件：幂等且不覆盖首次完成时间。
+ * 审计 `source='user'`（人确认），区别于执行器提议（`rule`），可追溯「规则提议、人确认」。
+ */
+async function confirmTaskComplete(
+  db: PiDb,
+  ownerUserId: string,
+  action: PiPendingAction,
+): Promise<PiConfirmResult> {
+  const id = action.id;
+  const taskId = action.targetId ?? "";
+  if (!taskId) throw new AppError(PI_ERRORS.invalidInput, 400);
+
+  if (action.status === "confirmed") {
+    return {action, ruleId: taskId, replayed: true};
+  }
+  if (action.status !== "pending") throw new AppError(PI_ERRORS.pendingActionVersion, 409);
+
+  const now = nowIso();
+  if (action.expiresAt <= now) {
+    await db.prepare(
+      "UPDATE pi_pending_action SET status = 'failed', resolved_at = ?, result = 'expired', updated_at = ? WHERE owner_user_id = ? AND id = ? AND status = 'pending'",
+    ).bind(now, now, ownerUserId, id).run();
+    throw new AppError(PI_ERRORS.pendingActionExpired, 409);
+  }
+
+  const proposal = parseTaskCompleteProposal(action.payload);
+  // d1scan:ignore 主键 id 点查，单行。
+  const fullRow = await db.prepare(
+    "SELECT * FROM pi_task WHERE owner_user_id = ? AND id = ?",
+  ).bind(ownerUserId, taskId).first();
+  if (!fullRow) throw new AppError(PI_ERRORS.notFound, 404);
+
+  const resultJson = JSON.stringify({taskId, op: "complete", claim: randomShortUUID()});
+  const claimGuard =
+    "EXISTS (SELECT 1 FROM pi_pending_action WHERE id = ? AND owner_user_id = ? AND result = ?)";
+  const guard = {sql: claimGuard, binds: [id, ownerUserId, resultJson]};
+
+  // 提议者看到的那一版必须仍是当前版本（状态 + 完成时间逐列比对），与认领同事务求值。
+  let claimSql =
+    "UPDATE pi_pending_action SET status = 'confirmed', resolved_at = ?, result = ?, updated_at = ? " +
+    "WHERE owner_user_id = ? AND id = ? AND status = 'pending' AND expires_at > ?" +
+    " AND EXISTS (SELECT 1 FROM pi_task WHERE owner_user_id = ? AND id = ? AND status IS ? AND completed_at IS ?)";
+  const claimBinds: unknown[] = [
+    now, resultJson, now, ownerUserId, id, now,
+    ownerUserId, taskId, proposal.expected.status, proposal.expected.completedAt,
+  ];
+
+  const statements: PiDbPreparedStatement[] = [db.prepare(claimSql).bind(...claimBinds)];
+  // 标 done：completed_at IS NULL 保证幂等且不覆盖首次完成时间；认领凭证串联防并发。
+  statements.push(db.prepare(
+    "UPDATE pi_task SET status = 'done', completed_at = ?, updated_at = ? " +
+      `WHERE owner_user_id = ? AND id = ? AND completed_at IS NULL AND ${claimGuard}`,
+  ).bind(now, now, ownerUserId, taskId, id, ownerUserId, resultJson));
+  statements.push(prepareActionLog(db, {
+    ownerUserId,
+    tool: PI_TASK_COMPLETE_TOOL,
+    targetTable: "pi_task",
+    targetId: taskId,
+    beforeJson: snapshotFullRow(fullRow),
+    afterJson: snapshotRow("pi_task", {
+      status: "done",
+      completed_at: now,
+    }),
+    source: "user",
+    flag: "normal",
+  }, now, randomShortUUID(), guard));
+  statements.push(prepareUsage(db, ownerUserId, {toolCalls: 1}, {guard}));
+
+  const results = await db.batch(statements);
+  if ((results[0]?.meta?.changes ?? 0) === 0) {
+    const fresh = await getPendingAction(db, ownerUserId, id);
+    if (fresh?.status === "confirmed") {
+      return {action: fresh, ruleId: taskId, replayed: true};
+    }
+    throw new AppError(PI_ERRORS.pendingActionVersion, 409);
+  }
+
+  return {
+    action: {...action, status: "confirmed", resolvedAt: now, result: resultJson},
+    ruleId: taskId,
+    replayed: false,
+  };
+}
+
+/** 取消：只动 pending 行，不写目标表。重复调用回放首次结果。 */
 export async function cancelPendingAction(
   db: PiDb,
   ownerUserId: string,

@@ -17,9 +17,16 @@ import {
   createModels,
   createProvider,
   envApiKeyAuth,
+  type AssistantMessage,
+  type Message,
   type Model,
   type MutableModels,
+  type Tool,
+  type ToolCall,
+  type ToolResultMessage,
 } from "@earendil-works/pi-ai";
+import type {ToolExecutionApi, ToolRegistration} from "@earendil-works/pi-durable";
+import type {Context as ToolContext} from "@earendil-works/chord/context";
 import {anthropicMessagesApi} from "@earendil-works/pi-ai/api/anthropic-messages.lazy";
 import {openAICompletionsApi} from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import {CLOUDFLARE_PROVIDER_ID} from "agents/models/pi-ai";
@@ -27,6 +34,7 @@ import {CLOUDFLARE_PROVIDER_ID} from "agents/models/pi-ai";
 import {AppError} from "@/shared/errors";
 import {createPiAI} from "./ai-transport";
 import {
+  PI_MAX_TURNS,
   PI_PROVIDER_FATAL_STATUS,
   PI_PROVIDER_RETRYABLE_STATUS,
   isSafePiProviderUrl,
@@ -43,7 +51,8 @@ import {
   recordAiProviderError,
 } from "./store";
 import type {PiDb} from "./types";
-import type {PiAgentPromptRunner} from "./scheduling";
+import type {PiAgentPromptRunner, PiExecutorRunner} from "./scheduling";
+import {executorToolset} from "./tools";
 
 /**
  * 第三方模型的能力参数没有可靠来源（表里只存 model_id），取保守默认值：
@@ -409,3 +418,126 @@ export function createAgentPromptRunner(db: PiDb, env: Env): PiAgentPromptRunner
     });
   };
 }
+
+/** 执行器工具 execute 只用 args、不碰 api/context（ADR-0089），故这两参传桩即可。 */
+const EXECUTOR_STUB_API = {} as ToolExecutionApi;
+const EXECUTOR_STUB_CONTEXT = {} as ToolContext;
+
+/**
+ * 把一次工具执行的返回包装成回传给模型的 ToolResultMessage（ADR-0089）。
+ *
+ * 本仓工具的 execute 返回 `{output, details}`：`output` 已是 `[{type:"text",...}]`
+ * 形态、直接给模型；异常时 `isError=true`，让模型看到失败并自行调整。
+ */
+function toToolResultMessage(
+  call: ToolCall,
+  result: {output?: ToolResultMessage["content"]; isError?: boolean},
+): ToolResultMessage {
+  return {
+    role: "toolResult",
+    toolCallId: call.id,
+    toolName: call.name,
+    content: result.output ?? textContent("（工具无输出）"),
+    isError: result.isError ?? false,
+    timestamp: Date.now(),
+  };
+}
+
+function textContent(value: string): ToolResultMessage["content"] {
+  return [{type: "text", text: value}];
+}
+
+/**
+ * executor 规则的 AI 调用入口（ADR-0089，T04）。
+ *
+ * 与裸 LLM `createAgentPromptRunner` 并列，**不改裸 LLM 现状**。区别：执行器挂任务域
+ * 工具白名单（`executorToolset`），跑真工具循环——每轮 `models.complete` 把工具定义一并
+ * 传入，收到 `toolCall` 块就在白名单里查到对应工具直接 `execute`（本仓工具 execute 只用
+ * args），把结果包成 `ToolResultMessage` 追加进 messages，循环到模型不再要工具或达
+ * `PI_MAX_TURNS`。执行器跑在 cron worker（无 DO storage），用不了 pi-durable `Harness.open`，
+ * 故工具循环在此手搭，只复用工具定义本身。
+ *
+ * 执行器**不自行标 done**：完成一律由模型调 `proposeTaskComplete` 生成待确认提议
+ * （T03），人在待确认页点头才真正标 done（HITL，Phase 1 诚实降级）。
+ *
+ * `linkedTaskId` 是本条规则认领的目标任务（Phase 1 = 1:1），由调用方（fireRule executor
+ * 分支，T06）保证非空；这里拼进用户消息，让执行 agent 明确「这次针对哪条任务干活」。
+ */
+export function createExecutorRunner(db: PiDb, env: Env): PiExecutorRunner {
+  return async (rule, ownerUserId, linkedTaskId) => {
+    const models = await buildModels(db, env);
+    const targets = await modelTargets(db, env);
+    return callWithFallback({
+      db,
+      models,
+      targets,
+      invoke: async (model) => {
+        const context = {db, ownerUserId};
+        // 工具定义复用既有 ToolRegistration（禁造轮子），装配一次、两处共用：
+        // `tools` 收敛成 pi-ai 的 Tool 形状传给模型（只需 name/description/parameters），
+        // `toolMap` 保留完整注册（含 execute）供循环里按名调用。
+        const registrations = executorToolset(context);
+        const tools: Tool[] = registrations.map(({name, description, parameters}) => ({
+          name,
+          description,
+          parameters,
+        }));
+        const toolMap = new Map<string, ToolRegistration<any>>(
+          registrations.map((tool) => [tool.name, tool]),
+        );
+        const criteria = rule.completionCriteria?.type ?? "manual";
+        const messages: Message[] = [{
+          role: "user",
+          content: [
+            `规则：${rule.name}`,
+            rule.message.trim() === "" ? "" : `本次要做的：${rule.message}`,
+            `目标任务 id：${linkedTaskId}（先用 taskList 找到它、读清当前状态，再决定怎么干）。`,
+            `完成判据：${criteria}（manual = 无自动判据，干完活后用 proposeTaskComplete 提议完成，`,
+            "由人在后台确认，不要自己把任务标 done）。",
+          ].filter(Boolean).join("\n"),
+          timestamp: Date.now(),
+        }];
+        const summary: string[] = [];
+        for (let turn = 0; turn < PI_MAX_TURNS; turn += 1) {
+          const reply: AssistantMessage = await models.complete(model as Model<never>, {
+            systemPrompt: EXECUTOR_SYSTEM_PROMPT,
+            messages,
+            tools,
+          });
+          messages.push(reply);
+          for (const block of reply.content) {
+            if (block.type === "text" && block.text.trim() !== "") summary.push(block.text);
+          }
+          const calls = reply.content.filter((block): block is ToolCall => block.type === "toolCall");
+          if (reply.stopReason !== "toolUse" || calls.length === 0) break;
+          for (const call of calls) {
+            const tool = toolMap.get(call.name);
+            if (!tool) {
+              messages.push({
+                role: "toolResult",
+                toolCallId: call.id,
+                toolName: call.name,
+                content: textContent(`未知工具：${call.name}（不在执行器白名单内）`),
+                isError: true,
+                timestamp: Date.now(),
+              });
+              continue;
+            }
+            const result = await tool.execute(call.arguments, EXECUTOR_STUB_API, EXECUTOR_STUB_CONTEXT);
+            messages.push(toToolResultMessage(call, result));
+          }
+        }
+        return summary.join("\n");
+      },
+    });
+  };
+}
+
+/** 执行器 system prompt：交代角色、最小权限边界与「不自行标 done」的硬约束（ADR-0089）。 */
+const EXECUTOR_SYSTEM_PROMPT = [
+  "你是 microfeed 后台里的任务执行器，按周期到点认领一条目标任务并真把它往前推。",
+  "你只有任务域工具：taskList（读任务）、writeTask / writeTaskComplete（写任务）、",
+  "proposeTaskComplete（提议完成）、timeNow（取时间）。没有写事实 / 写笔记 / 改规则的工具。",
+  "硬约束：绝不要自己把目标任务标 done——要完成一律调 proposeTaskComplete 生成待确认提议，",
+  "由人在后台点头。干活过程先读清任务当前状态，再决定调哪些写工具。",
+].join("\n");

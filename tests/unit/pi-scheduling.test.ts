@@ -142,6 +142,8 @@ describe("shouldRunMissed：错过容忍窗口", () => {
     id: "r1", name: "n", kind: "reminder" as const, message: "",
     scheduleSpec: "daily:09:00", timezone: "UTC", enabled: true,
     lastRunAt: null, lastStatus: null, runCount: 0, createdAt: "", updatedAt: "",
+    // ADR-0089：执行器专属字段，非执行器规则恒 null。
+    linkedTaskId: null, completionCriteria: null,
   };
 
   it("nextRunAt 为空 → 该跑（首次调度）", () => {

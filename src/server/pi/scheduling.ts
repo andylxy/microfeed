@@ -38,6 +38,7 @@ import {
   disableRuleStatement,
   dueRules,
   finishRunStatement,
+  getTask,
   hasFreshRunningRun,
   insertNotificationStatement,
   listDigestTasks,
@@ -60,6 +61,22 @@ const INVALID_SPEC_ERROR = "no valid schedule within 400 days";
 
 /** agent_prompt 规则的 AI 调用入口：规则按 owner 执行；provider 是全站共享配置（ADR-0079）。 */
 export type PiAgentPromptRunner = (rule: PiRule, ownerUserId: string) => Promise<string>;
+
+/**
+ * executor 规则的 AI 调用入口（ADR-0089，T04/T06）。
+ *
+ * 与裸 LLM `PiAgentPromptRunner` 并列：执行器挂任务域工具白名单、跑真工具循环，
+ * 能读任务、调写任务工具干活。规则通过 `linkedTaskId` 认领目标任务（Phase 1 = 1:1），
+ * 故签名多带一个 `linkedTaskId`（非空由调用方保证，见 fireRule executor 分支）。
+ *
+ * 返回 agent 干活摘要文本，与 agent_prompt 同样落 run.result。执行器**不自行标 done**：
+ * 完成一律由模型调 proposeTaskComplete 生成待确认提议，人在待确认页点头才真正标 done。
+ */
+export type PiExecutorRunner = (
+  rule: PiRule,
+  ownerUserId: string,
+  linkedTaskId: string,
+) => Promise<string>;
 
 export interface PiFireResult {
   ruleId: string;
@@ -264,6 +281,7 @@ export async function fireRule(
   now: Date,
   runId: string,
   runner?: PiAgentPromptRunner,
+  executorRunner?: PiExecutorRunner,
 ): Promise<PiFireResult> {
   const nowIsoText = toIso(now);
   const schedule = parseSchedule(rule.scheduleSpec);
@@ -277,6 +295,23 @@ export async function fireRule(
   }
   // 只回收窗口外的残留（崩溃留下的 running 行），否则它会永久挂着。
   await reclaimStaleRunningRuns(db, rule.id);
+
+  // G1-a 规则游标收敛闸门（ADR-0089，executor 专属）：认领的目标任务已 done，或压根没认领任务
+  // （linkedTaskId=null，表单「不指定」），都算「本轮无活可干」——不跑 agent、不写 run、不增
+  // run_count，只把 next_run_at 照常推进保持心跳。这直接终结「反复报同一件已办完的事」的原始痛点。
+  // 闸门必须在 startRun 之前短路返回，否则会留下一条 running/ok 执行记录。
+  // linkedTaskId=null 走 skip 而非 failed：表单允许「不指定（执行时自行查找任务）」，这种规则
+  // 每次到点没有硬目标，记 failed 会刷屏，skip 才与文案承诺一致。
+  if (rule.kind === "executor") {
+    const target = rule.linkedTaskId === null ? null : await getTask(db, ownerUserId, rule.linkedTaskId);
+    const idle = target === null || target.status === "done";
+    if (idle) {
+      const nextRun = schedule === null ? null : computeNextRun(rule.scheduleSpec, rule.timezone, now);
+      const nextRunIso = nextRun ? toIso(nextRun) : null;
+      if (nextRunIso !== null) await skipRule(db, rule.id, nextRunIso);
+      return {ruleId: rule.id, status: "skipped", nextRunAt: nextRunIso};
+    }
+  }
 
   if (schedule === null) {
     await startRun(db, runId, rule.id);
@@ -302,6 +337,14 @@ export async function fireRule(
         throw new Error("agent prompt runner not wired by the caller");
       }
       result = await runner(rule, ownerUserId);
+    } else if (rule.kind === "executor") {
+      // 执行器分支（ADR-0089）：认领目标任务（Phase 1 = 1:1）后跑有工具循环的 runner。
+      // 上面 G1-a 闸门已挡掉 done 任务，走到这里任务未完成。executorRunner 未接线时记
+      // failed（与 agent_prompt 的 runner 缺失同策略），不静默当 reminder。
+      if (!executorRunner || rule.linkedTaskId === null) {
+        throw new Error("executor runner not wired by the caller");
+      }
+      result = await executorRunner(rule, ownerUserId, rule.linkedTaskId);
     } else if (rule.kind === "digest") {
       const digest = await buildDigest(db, rule, ownerUserId, now);
       // 序列化成带 pi.digest.v1 标记的 JSON，前端 parseDigestNotification 据此走元素化渲染；
@@ -361,6 +404,7 @@ export async function scanDueRules(
   now: Date,
   newRunId: () => string,
   runner?: PiAgentPromptRunner,
+  executorRunner?: PiExecutorRunner,
   limit = PI_RULE_DUE_LIMIT,
 ): Promise<PiFireResult[]> {
   const due = await dueRules(db, toIso(now), limit);
@@ -398,7 +442,7 @@ export async function scanDueRules(
         }
         agentPrompts += 1;
       }
-      results.push(await fireRule(db, rule, rule.ownerUserId, now, newRunId(), runner));
+      results.push(await fireRule(db, rule, rule.ownerUserId, now, newRunId(), runner, executorRunner));
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       results.push({

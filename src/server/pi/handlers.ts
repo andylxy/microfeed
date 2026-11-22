@@ -118,7 +118,7 @@ import {
   type PiConfirmResult,
 } from "./pending-actions";
 import {fireRule, type PiAgentPromptRunner, type PiFireResult} from "./scheduling";
-import {computeNextRun, parseSchedule, tzOffsetMinutes} from "@/shared/PiSchedule";
+import {computeNextRun, parseSchedule, tzOffsetMinutes, PI_TIMEZONE} from "@/shared/PiSchedule";
 import {renderFactSections, selectRelevantFacts} from "./recall";
 import {PI_ERRORS} from "./errors";
 
@@ -647,7 +647,7 @@ export async function createPiRuleHandler(
   const parsed = piRuleCreateSchema.safeParse(body);
   if (!parsed.success) throw new AppError(PI_ERRORS.invalidInput, 400);
   const kind = parsed.data.kind ?? "reminder";
-  const timezone = parsed.data.timezone ?? "Asia/Shanghai";
+  const timezone = parsed.data.timezone ?? PI_TIMEZONE;
   if (kind === "digest" && tzOffsetMinutes(timezone) === null) {
     throw new AppError(PI_ERRORS.invalidInput, 400);
   }

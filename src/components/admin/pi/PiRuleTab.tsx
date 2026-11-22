@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 
 import {formatAdminDateTime, formatAdminDbDateTime} from "@/client/admin-date-format";
+import {toInstant} from "@/shared/DateTime";
 import {showToast} from "@/client/ToastUtils";
 import {useTranslation} from "@/client/i18n";
 import AdminDialog from "@/components/admin/shared/AdminDialog";
@@ -31,7 +32,7 @@ import {Input} from "@/components/ui/input";
 import {PageHeader} from "@/components/ui/page-header";
 import {Textarea} from "@/components/ui/textarea";
 import {ADMIN_URLS, pad2} from "@/shared/StringUtils";
-import type {PiRule, PiRuleKind, PiRuleRun} from "@/shared/Pi";
+import type {PiRule, PiRuleKind, PiRuleRun, PiTask} from "@/shared/Pi";
 import {PI_NOTIFICATION_HIGH_FREQUENCY_MINUTES} from "@/shared/Pi";
 import {PI_SCHEDULE_WEEKDAY_PRESETS, nextRuns, parseSchedule} from "@/shared/PiSchedule";
 import PiRuleHistoryDialog from "./PiRuleHistoryDialog";
@@ -54,28 +55,37 @@ interface RunsResponse {
   hasMore: boolean;
 }
 
+/** 执行器关联任务下拉的数据源（复用任务列表接口，只取未完成任务）。 */
+interface TasksResponse {
+  entries: PiTask[];
+}
+
 const KIND_LABELS: Record<PiRuleKind, string> = {
   reminder: "pi.rules.kindReminder",
   digest: "pi.rules.kindDigest",
   agent_prompt: "pi.rules.kindAgentPrompt",
+  executor: "pi.rules.kindExecutor",
 };
 
 const KIND_HINTS: Record<PiRuleKind, string> = {
   reminder: "pi.rules.kindReminderHint",
   digest: "pi.rules.kindDigestHint",
   agent_prompt: "pi.rules.kindAgentPromptHint",
+  executor: "pi.rules.kindExecutorHint",
 };
 
 const KIND_TONE: Record<PiRuleKind, BadgeTone> = {
   reminder: "accent",
   digest: "success",
   agent_prompt: "warning",
+  executor: "neutral",
 };
 
 const KIND_ICON: Record<PiRuleKind, typeof Bell> = {
   reminder: Bell,
   digest: ListChecks,
   agent_prompt: Bot,
+  executor: Check,
 };
 
 const REPEAT_LABELS: Record<RuleRepeat, string> = {
@@ -115,11 +125,10 @@ const RUN_FILTER_LABELS: Record<"all" | "ok" | "failed", string> = {
   failed: "pi.rules.runFailed",
 };
 
-/** 后端时间串（`YYYY-MM-DD HH:MM:SS` UTC）→ Date；解析失败返回 null。 */
+/** 后端时间串（`T19` 或 ISO，都是 UTC）→ Date；解析失败返回 null。 */
 function parseDbTime(value: string | null): Date | null {
-  if (!value) return null;
-  const ms = Date.parse(`${value.replace(" ", "T")}Z`);
-  return Number.isNaN(ms) ? null : new Date(ms);
+  const instant = toInstant(value);
+  return instant === null ? null : new Date(instant);
 }
 
 /** 后端时间串 → 浏览器本地时间；空值显示破折号。 */
@@ -150,7 +159,7 @@ function describeSchedule(spec: string, t: Translate): string {
   if (!schedule) return spec;
   if (schedule.kind === "every") return t("pi.rules.scheduleEvery", {count: schedule.minutes});
   if (schedule.kind === "once") {
-    return t("pi.rules.scheduleOnce", {time: formatLocal(schedule.at.replace("T", " ").slice(0, 19))});
+    return t("pi.rules.scheduleOnce", {time: formatLocal(schedule.at)});
   }
   const time = `${pad2(schedule.hour)}:${pad2(schedule.minute)}`;
   if (schedule.kind === "daily") return t("pi.rules.scheduleDaily", {time});
@@ -176,6 +185,8 @@ export function PiRuleTab() {
   /** 最近执行筛选，参照 talorys Automations 的 RunFilterTabs。 */
   type RunFilter = "all" | "ok" | "failed";
   const [runFilter, setRunFilter] = useState<RunFilter>("all");
+  /** 执行器关联任务下拉的候选（打开弹窗且 kind=executor 时按需拉一次未完成任务）。 */
+  const [taskOptions, setTaskOptions] = useState<PiTask[]>([]);
 
   const load = useCallback(async () => {
     try {
@@ -193,6 +204,21 @@ export function PiRuleTab() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  /** 执行器规则要选关联任务，弹窗打开且 kind=executor 时拉一次未完成任务做候选。 */
+  const loadTaskOptions = useCallback(async () => {
+    try {
+      const res = await fetch(`${ADMIN_URLS.ajaxPiTasks()}?status=open&limit=200`, {cache: "no-store"});
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      setTaskOptions((await res.json() as TasksResponse).entries ?? []);
+    } catch {
+      setTaskOptions([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (dialogOpen && form.kind === "executor") void loadTaskOptions();
+  }, [dialogOpen, form.kind, loadTaskOptions]);
 
   const openNew = useCallback(() => {
     setEditingId("");
@@ -236,12 +262,20 @@ export function PiRuleTab() {
 
   const saveRule = useCallback(async () => {
     if (!canSave || spec === null) return;
+    // 执行器规则额外带关联任务与完成判据（ADR-0089）；Phase 1 判据固定 manual（走 HITL 人确认）。
+    // 非执行器规则不传这两项，后端按非执行器落 NULL，互不污染。
     const payload = {
       kind: form.kind,
       name: form.name.trim(),
       scheduleSpec: spec,
       message: form.message.trim(),
       timezone: form.timezone,
+      ...(form.kind === "executor"
+        ? {
+          linkedTaskId: form.linkedTaskId.trim() === "" ? null : form.linkedTaskId.trim(),
+          completionCriteria: {type: "manual"} as const,
+        }
+        : {}),
     };
     try {
       const res = editingId
@@ -506,6 +540,26 @@ export function PiRuleTab() {
               placeholder={t("pi.rules.namePlaceholder")}
             />
           </label>
+
+          {/* 执行器专属：认领一条目标任务（Phase 1 = 1:1），完成判据 Phase 1 固定 manual（HITL 人确认）。 */}
+          {form.kind === "executor" ? (
+            <label className="grid gap-1 text-xs">
+              <span className="text-muted-foreground">{t("pi.rules.linkedTaskLabel")}</span>
+              <select
+                value={form.linkedTaskId}
+                onChange={(event) => setForm((current) => ({...current, linkedTaskId: event.target.value}))}
+                className="h-9 rounded-lg border border-input bg-transparent px-2 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/30"
+              >
+                <option value="">{t("pi.rules.linkedTaskNone")}</option>
+                {taskOptions.map((task) => (
+                  <option key={task.id} value={task.id}>{task.title}</option>
+                ))}
+              </select>
+              <span className="text-[11px] leading-4 text-muted-foreground">
+                {t("pi.rules.linkedTaskHint")}
+              </span>
+            </label>
+          ) : null}
 
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="grid gap-1 text-xs">

@@ -1,9 +1,12 @@
 /**
- * Pi 助手 · 规则待确认 tab（ADR-0077 T05）：只服务 `proposeRuleChange` 一个工具。
+ * Pi 助手 · 规则待确认 tab（ADR-0077 T05 / ADR-0089 泛化）。
  *
- * 规则变更会影响后续所有定时行为，所以 agent 不能直接落库：先写 `pi_pending_action`，
- * 人工在这里确认。确认时后端要求「规则当前行 = 提议者看到的那一版」（含 `updated_at`），
- * 提议之后规则被改过就返回 409 `pendingActionVersion`；前端只提示、不自动重试。
+ * `pi_pending_action` 现在承载两种工具，confirm 按各自后端路由走：
+ * - `proposeRuleChange`：规则变更会影响后续所有定时行为，agent 不能直接落库，人工在这里确认。
+ *   确认时后端要求「规则当前行 = 提议者看到的那一版」（含 `updated_at`），提议之后规则被改过
+ *   就返回 409 `pendingActionVersion`；前端只提示、不自动重试。
+ * - `proposeTaskComplete`（ADR-0089）：执行器干完活提议把目标任务标 done，人确认才真正落库；
+ *   确认时后端比对「任务当前状态 = 提议者看到的那一版」防串味。
  */
 
 import {useCallback, useEffect, useState} from "react";
@@ -17,16 +20,25 @@ import {Button} from "@/components/ui/button";
 import {EmptyState} from "@/components/ui/empty-state";
 import {PageHeader} from "@/components/ui/page-header";
 import {ADMIN_URLS} from "@/shared/StringUtils";
-import type {PiPendingAction, PiRuleProposal} from "@/shared/Pi";
+import {PI_TASK_COMPLETE_TOOL, type PiPendingAction, type PiRuleProposal, type PiTaskCompleteProposal} from "@/shared/Pi";
 import {formatPiTime, readErrorMessage} from "./piFormat";
 
 interface ActionsResponse {
   entries: PiPendingAction[];
 }
 
-/** payload 是待确认提议的 JSON；解析失败只影响预览文案，不影响按钮可用性。 */
-function parsePreview(action: PiPendingAction): string {
+/**
+ * payload 是待确认提议的 JSON；解析失败只影响预览文案，不影响按钮可用性。
+ * 按 tool 分流：规则变更显示「op: name · spec」，任务完成显示人可读的「提议标记完成」文案。
+ */
+function parsePreview(action: PiPendingAction, t: (key: string) => string): string {
+  if (action.preview) return action.preview;
   try {
+    if (action.tool === PI_TASK_COMPLETE_TOOL) {
+      const proposal = JSON.parse(action.payload) as PiTaskCompleteProposal;
+      // 后端已把 targetId 写进 pi_pending_action.target_id，这里只补判据语义。
+      return `${t("pi.actions.taskCompletePreview")} · ${proposal.expected.status}`;
+    }
     const proposal = JSON.parse(action.payload) as PiRuleProposal;
     const fields = proposal.fields;
     if (!fields) return proposal.op;
@@ -113,9 +125,9 @@ export function PiPendingActionsTab() {
                 </span>
               </div>
               <div className="mt-3 rounded-lg bg-muted/60 px-3 py-2">
-                <p className="text-sm font-medium">{entry.preview || parsePreview(entry)}</p>
+                <p className="text-sm font-medium">{parsePreview(entry, t)}</p>
                 {entry.preview ? (
-                  <p className="mt-1 font-mono text-xs text-muted-foreground">{parsePreview(entry)}</p>
+                  <p className="mt-1 font-mono text-xs text-muted-foreground">{entry.preview}</p>
                 ) : null}
               </div>
               <div className="mt-3 flex justify-end gap-2">
