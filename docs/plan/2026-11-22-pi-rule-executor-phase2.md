@@ -115,6 +115,37 @@ Phase 2 就补这四处。
 - 结果：三条确定性判据（`manual` / `duePassed` / `checklistComplete`）+ 模板幂等建任务 + 预判/后判双通道自动闭环 + 任务级开关全部落地；`manual` 判据在 `autoCompletable=true` 之上仍强制 HITL，开关无法绕过人确认。
 - 遗留：门禁 `.microfeed-gate-subset` 由用户手动触发；「同项目下任务全部完成」判据未做（ADR-0090 D1 明确不在本期）；模板仅支持 `{{date}}` 一个占位符；`src/shared/DateTime.ts` 至今未提交（见下方「已知仓库缺口」）。
 
+### 真机联调补记（2026-11-22 第二轮，Playwright MCP + 本地 D1）
+
+- 环境：`http://127.0.0.1:4321/admin`（实例 `ctwh-881019-xyz`），账号 `probe-admin@local.test`，Chromium 无头 1440x900。
+- 七条链路全部实测通过：
+
+| 链路 | 触发 | 结果 |
+|---|---|---|
+| 模板建任务 + `duePassed` 预判 | 规则 `E2E Phase2 模板建任务`（`8Rm8LF-Nwf6`）点「立即执行」 | `判据已成立（duePassed:reached），跳过 agent 并自动标完成。` |
+| 认领 + `checklistComplete` 预判 | 规则 `E2E 认领清单任务`（`XxkR-Wk3nut`） | `判据已成立（checklist:all-done(2))…` |
+| 认领 + 后判（agent 改清单） | 规则 `E2E 清单后判任务`（`3rAlGtvw6Ud`） | agent `writeTaskUpdate` 勾选两项后 `判据成立（checklist:all-done(2)），已自动标完成。` |
+| HITL 提议 → 人确认（409 分支） | 待确认页点第二条「确认」 | toast 由英文变为 `规则在提议后被修改，请重新确认。` |
+| 待确认页「取消」 | 点第一条「取消」 | 卡片 2→1 条；库里 `bApqymJaWsx` 的 `status='cancelled'`、`result='cancelled'`、`resolved_at='2026-11-22 14:16:13'` |
+| 任务页手动「完成」 | 新建 `E2E 手动完成验证` 后点行尾「完成」，浮层再点「完成」 | 今天 2→1、已完成 5→6；任务 `Y6tTpth2dBV` 变 `done` |
+| 审计页「回滚」 | 回滚 `pi_task/Zu_SxLT8Lpf` 的 `ruleAutoComplete`（审计 `Z-3HybB-Xrj`） | 新审计 `KZOKlYLVMnx`（`source='user'`、`flag='rollback'`）；任务回 `todo`、`completed_at` 清空，`ext1/ext2/ext3` 完整保留 |
+
+- 库内证据（只读探针，`file:…?mode=ro`）：
+  - 模板任务 `Zu_SxLT8Lpf`：`ext1='8Rm8LF-Nwf6'`、`ext2='1'`、`ext3='8Rm8LF-Nwf6:2026-11-22'`、`due_at='2026-11-22 00:00:00'`；同 `ext3` 计数 1（幂等生效）。
+  - `ruleAutoComplete` 审计 3 条（`13:51:24` / `13:55:26` / `14:00:36`），`source='rule'`，`after_json` 为整行含 ext 列（回滚可等值比较）。
+  - 人手建任务 `XxkR-Wk3nut` / `P7lIwNDRuf2` 的 `ext3` 为 `NULL`，两条并存（唯一索引不约束 NULL）。
+- 本轮新修（4 项，均来自真机联调暴露）：
+  1. `taskList` 工具 SQL 漏 `description` 列 → agent 拿不到清单内容，`checklistComplete` 后判通道实际不可用；补列 + 1200 字截断。
+  2. 目标上已有未决 `proposeTaskComplete` 时重跑 agent 会二次提议撞 409、整轮 run 记 `failed` → 新增 `hasPendingTaskComplete` + G1-b 闸门改走 skip。
+  3. 自动闭环后同任务的未决提议仍停在 `pending`，人再点确认撞版本冲突 → `completeTaskByRule` 的 `db.batch` 追加取消语句（以本批审计行存在为条件）。
+  4. 中文后台错误 toast 显示英文：`AppError` 构造期就按默认语言翻好 `message`，而 38 个 Pi ajax 路由的 `serviceError(error)` 没传 request → `localizedServiceError` 只能拿 `message` 兜底。共享助手补可选 `request`，Pi 全部路由改为 `serviceError(error, request)`（60 处调用点；仓库内其他 7 个 ajax 模块共 70 余处仍单参，属并行范围，见下方缺口）。
+- commit hash：`8c5d97a`（分支 `feature/pi-ai-module`，54 文件 `213 insertions(+), 150 deletions(-)`）。
+- 未跑门禁：`yarn test` / `.microfeed-gate-subset` 仍由用户手动触发；`npx tsc --noEmit` 本轮实测 `0 error TS`（1 次，60 处调用点批量改动后）。
+- 观察（非缺陷）：任务页手动完成**不写** `pi_action_log`，`source='user'` 目前只覆盖待确认页确认与审计回滚 —— 与既有审计设计一致（只记 agent 写入、规则自动闭环、人工确认、回滚），本轮未改动。
+- E2E 数据按用户要求保留：规则 3 条、任务 5 条（`Zu_SxLT8Lpf` / `XxkR-Wk3nut` / `3rAlGtvw6Ud` / `P7lIwNDRuf2` / `Y6tTpth2dBV`）、提议 2 条（`YyDUbFc_ZQV` pending、`bApqymJaWsx` cancelled）。
+
 ## 已知仓库缺口（本轮发现，不在本 plan 范围）
 
 `src/shared/DateTime.ts` 在工作树里是**未跟踪**文件（`?? src/shared/DateTime.ts`），但 commit `421078f` 已提交的 `src/components/admin/pi/piFormat.ts`、`src/components/admin/pi/PiRuleHistoryDialog.tsx` 等文件在 import 它 —— 即 `421078f` 单独 checkout 出来编译不过。该文件属并行的「时间格式统一」任务（`docs/novel-cms/adr/0088-unified-time-format.md`、`docs/plan/2026-11-22-time-format-unification.md`、`migrations/0212_*` 均未提交），故本轮**未**擅自带入，只登记在此。补齐时机 = 时间格式统一任务提交时一并落库。
+
+**ajax 错误文案的语言缺口（仓库级，本轮只修 Pi）**：`src/pages/[adminPath]/ajax/` 下 9 个模块共 130 余处 `serviceError(error)` 单参调用，`audit` / `book-chapter` / `book-info` / `fang-yao` / `ming-ci` / `review` / `yao-alia` / `zhongyao` 仍有 70 余处未传 request，这些模块的错误 toast 在中文后台同样显示英文。共享助手已支持可选 `request`，迁移只需逐点补参，无签名破坏；本轮按「只改任务范围」只覆盖 Pi 的 60 处。
