@@ -23,6 +23,7 @@ import {
   WebhookRequestError,
   WebhookUnavailableError,
 } from "./validation";
+import {toDayKey} from "@/shared/DateTime";
 
 interface EndpointRow extends Record<string, unknown> {
   consecutive_terminal_failures: number;
@@ -505,7 +506,7 @@ export async function getWebhookDelivery(
 export async function webhookOverview(
   runtimeEnv: Env,
 ): Promise<WebhookOverview> {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = toDayKey(new Date());
   const [counts, usage, settings, failures, alerts] = await Promise.all([
     runtimeEnv.FEED_DB.prepare(`
       SELECT COUNT(*) AS total,

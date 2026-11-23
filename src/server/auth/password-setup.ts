@@ -286,7 +286,7 @@ export async function completeAdminPasswordSetup(
       }),
       database.prepare(
         'DELETE FROM "auth_password_setup" WHERE "id" = ? ' +
-          'AND "purpose" = ? AND "tokenHash" = ? AND "expiresAt" > ?',
+          'AND "purpose" = ? AND "tokenHash" = ? AND unixepoch("expiresAt") > unixepoch(?)',
       ).bind("owner", "initial", tokenHash, now),
       // 授予与建号同批：批次里任何一条失败都会整批回滚，不会留下「auth_user 已建、
       // ext_user_roles 没授予」的越权账号（role = 'admin' 却没有 super_admin）。

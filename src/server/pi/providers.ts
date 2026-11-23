@@ -457,8 +457,10 @@ function textContent(value: string): ToolResultMessage["content"] {
  * `PI_MAX_TURNS`。执行器跑在 cron worker（无 DO storage），用不了 pi-durable `Harness.open`，
  * 故工具循环在此手搭，只复用工具定义本身。
  *
- * 执行器**不自行标 done**：完成由 fireRule 按判据判定（ADR-0090 D4），或由模型调
- * `proposeTaskComplete` 生成待确认提议、人在待确认页点头才真正标 done（HITL）。
+ * 执行器持有 `writeTaskComplete`，可主动把目标任务标 done，也**不产生待确认提议**：它没调时
+ * 由 fireRule 在本轮跑成功（没抛异常）后调 `completeTaskByRule` 兜底标完成（ADR-0091，两条路
+ * 都幂等）。执行器的写面也不含 `description` / `due_at`（都不在 `writeTaskUpdate` 的可写面里），
+ * 这两列归人维护。
  *
  * `taskId` 是本轮已解析出的目标任务 id（claim 模式取规则绑定任务、template 模式取本期
  * 建/复用的任务），由调用方（fireRule）保证非空；这里拼进用户消息，让执行 agent 明确
@@ -486,14 +488,12 @@ export function createExecutorRunner(db: PiDb, env: Env): PiExecutorRunner {
         const toolMap = new Map<string, ToolRegistration<any>>(
           registrations.map((tool) => [tool.name, tool]),
         );
-        const criteria = rule.completionCriteria?.type ?? "manual";
         const messages: Message[] = [{
           role: "user",
           content: [
             `规则：${rule.name}`,
             rule.message.trim() === "" ? "" : `本次要做的：${rule.message}`,
             `目标任务 id：${taskId}（先用 taskList 找到它、读清当前状态，再决定怎么干）。`,
-            completionCriteriaHint(criteria),
           ].filter(Boolean).join("\n"),
           timestamp: Date.now(),
         }];
@@ -533,27 +533,13 @@ export function createExecutorRunner(db: PiDb, env: Env): PiExecutorRunner {
   };
 }
 
-/** 执行器 system prompt：交代角色、最小权限边界与「完成由判据判定」的硬约束（ADR-0089 / ADR-0090）。 */
+/** 执行器 system prompt：交代角色与最小权限边界（ADR-0089 / ADR-0091）。 */
 const EXECUTOR_SYSTEM_PROMPT = [
   "你是 microfeed 后台里的任务执行器，按周期到点处理一条目标任务并真把它往前推。",
   "你只有任务域工具：taskList（读任务）、writeTask（新建任务）、writeTaskUpdate（改已有任务的",
-  "标题/说明/截止/优先级）、timeNow（取时间）。",
-  "没有写事实 / 写笔记 / 改规则的工具，也没有任何能标完成或提议完成的工具——这是刻意的：",
-  "完成与否由系统按判据判定，判据不成立时这一轮就如实结束，等下一轮。",
-  "干活前先用 taskList 读清任务当前状态。这一轮必须真的动用 writeTaskUpdate 改动任务内容：",
-  "只描述「打算怎么做」就收尾，等于这一轮什么也没推进。",
+  "标题/优先级）、timeNow（取时间）。",
+  "也没有写事实 / 写笔记 / 改规则的工具，没有任何能标完成或提议完成的工具：这一轮跑完，",
+  "系统会自动把目标任务标完成，你不用、也不能自己宣布完成。",
+  "干活前先用 taskList 读清任务当前状态。你能做的推进是：把剩下的活拆成具体的新任务",
+  "（writeTask）、修订标题或优先级（writeTaskUpdate）。把这一轮能推进的推进掉就可以收尾。",
 ].join("\n");
-
-/** 按判据给 agent 不同的收尾指引（ADR-0090 D1/D4）：判据由系统判定，agent 只负责把活干到位。 */
-function completionCriteriaHint(type: string): string {
-  if (type === "duePassed") {
-    return "完成判据：duePassed（任务截止时间已过即视为完成，由系统判定，你不用自己标完成）。";
-  }
-  if (type === "checklistComplete") {
-    return "完成判据：checklistComplete（任务说明里的 Markdown 复选框全部勾选即完成）。"
-      + "干完活请用 writeTaskUpdate 把对应项从 [ ] 改成 [x]，系统会自动判定；"
-      + "某项确实做不了就如实收尾，不要勾它，也不要宣布完成。";
-  }
-  return "完成判据：manual（无自动判据，仅历史规则会有）。系统不会自动标完成，"
-    + "你只负责推进任务内容，不要宣布完成。";
-}

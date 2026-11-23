@@ -6,6 +6,8 @@
  * `setSettingsCategory` 委托到这里，SQL 因此仍然只有一处。
  */
 
+import {nowInstant} from "@/shared/DateTime";
+
 /** 按 category 主键点查一行，返回解析后的 JSON；缺行与坏 JSON 一律 null。 */
 export async function readSettingsCategory<T>(
   db: D1Database,
@@ -24,16 +26,21 @@ export async function readSettingsCategory<T>(
 
 /**
  * Upsert 一个 settings 行。`data` 是已经序列化好的 JSON 文本。
- * `updated_at` 在冲突时刷新，仅作观测：SQLite 的 DEFAULT 只在 INSERT 时触发，
- * 需要可审计时间戳的调用方把时间写在 `data` 里面。
+ *
+ * `created_at` / `updated_at` 显式写 ISO 8601（ADR-0088：`settings` 属上游核心表域，
+ * 该域统一 ISO）。此前靠 `DEFAULT CURRENT_TIMESTAMP`，产出 `YYYY-MM-DD HH:MM:SS`，
+ * 与 `api-keys` / `FeedDb` 写的 ISO 混在同一列，导致 `ORDER BY updated_at` 与
+ * `WHERE updated_at >= ?` 失真（迁移 0212 已把存量归一，这里补上写入端）。
+ * `updated_at` 仍只作观测：需要可审计时间戳的调用方把时间写在 `data` 里面。
  */
 export async function writeSettingsCategory(
   db: D1Database,
   category: string,
   data: string,
 ): Promise<void> {
+  const now = nowInstant();
   await db.prepare(
-    "INSERT INTO settings (category, data) VALUES (?, ?) " +
-      "ON CONFLICT(category) DO UPDATE SET data = excluded.data, updated_at = CURRENT_TIMESTAMP",
-  ).bind(category, data).run();
+    "INSERT INTO settings (category, data, created_at, updated_at) VALUES (?, ?, ?, ?) " +
+      "ON CONFLICT(category) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at",
+  ).bind(category, data, now, now).run();
 }

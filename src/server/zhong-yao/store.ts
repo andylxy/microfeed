@@ -18,6 +18,7 @@ import {
   type ZhongYaoAdmin,
   type ZhongYaoInput,
 } from "@/shared/ZhongYao";
+import {nowIso} from "@/shared/DateTime";
 
 function asText(value: unknown): string {
   return typeof value === "string" ? value : value == null ? "" : String(value);
@@ -47,10 +48,6 @@ function parseList(value: unknown): string[] {
   const s = String(value).trim();
   if (s === "" || s === "[]") return [];
   return s.split(ZHONG_YAO_LIST_SPLIT_PATTERN).filter((token) => token !== "");
-}
-
-function nowIso(): string {
-  return new Date().toISOString().replace("T", " ").slice(0, 19);
 }
 
 /** snake_case 行 → 看板形状。`isDeleted` 由 `deleted_at` 派生。 */

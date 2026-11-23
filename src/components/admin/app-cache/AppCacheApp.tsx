@@ -23,6 +23,7 @@ import {
   type AppCacheTtlTier,
 } from "@/shared/AppCacheControl";
 import {ADMIN_URLS} from "@/shared/StringUtils";
+import {toDayKey} from "@/shared/DateTime";
 
 interface BoardResponse {
   control?: AppCacheControl;
@@ -253,7 +254,7 @@ export default function AppCacheApp() {
     Math.ceil((cooldownUntil - nowMs) / 1_000),
   );
   const purgeLocked = purging !== null || cooldownSeconds > 0;
-  const todayKey = new Date(nowMs).toISOString().slice(0, 10);
+  const todayKey = toDayKey(new Date(nowMs));
   const purgedToday = control.purgedOnDay === todayKey ? control.purgedToday : 0;
 
   const numberValue = (value: number): number | "" =>

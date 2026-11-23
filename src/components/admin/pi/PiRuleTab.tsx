@@ -33,7 +33,6 @@ import {PageHeader} from "@/components/ui/page-header";
 import {Textarea} from "@/components/ui/textarea";
 import {ADMIN_URLS, pad2} from "@/shared/StringUtils";
 import type {
-  PiCompletionCriteria,
   PiRule,
   PiRuleKind,
   PiRuleRun,
@@ -100,6 +99,21 @@ const KIND_ICON: Record<PiRuleKind, typeof Bell> = {
   executor: Check,
 };
 
+/** 文案框标签：摘要是通知开场白，提醒是通知正文，AI 生成与执行器是发给 AI 的提示词。 */
+const MESSAGE_LABELS: Record<PiRuleKind, string> = {
+  reminder: "pi.rules.messageLabel",
+  digest: "pi.rules.digestMessageLabel",
+  agent_prompt: "pi.rules.promptLabel",
+  executor: "pi.rules.promptLabel",
+};
+
+const MESSAGE_PLACEHOLDERS: Record<PiRuleKind, string> = {
+  reminder: "pi.rules.messagePlaceholder",
+  digest: "pi.rules.digestMessagePlaceholder",
+  agent_prompt: "pi.rules.promptPlaceholder",
+  executor: "pi.rules.promptPlaceholder",
+};
+
 const REPEAT_LABELS: Record<RuleRepeat, string> = {
   once: "pi.rules.repeatOnce",
   daily: "pi.rules.repeatDaily",
@@ -121,19 +135,6 @@ const PRIORITY_LABELS: Record<PiTaskPriority, string> = {
   medium: "pi.tasks.priorityMedium",
   high: "pi.tasks.priorityHigh",
   urgent: "pi.tasks.priorityUrgent",
-};
-
-/** 判据三态（ADR-0090 D1）：全是确定性判据，没有「AI 自评」这一档。manual 只剩历史规则会用。 */
-const CRITERIA_LABELS: Record<PiCompletionCriteria["type"], string> = {
-  manual: "pi.rules.criteriaManual",
-  duePassed: "pi.rules.criteriaDuePassed",
-  checklistComplete: "pi.rules.criteriaChecklist",
-};
-
-const CRITERIA_HINTS: Record<PiCompletionCriteria["type"], string> = {
-  manual: "pi.rules.criteriaManualHint",
-  duePassed: "pi.rules.criteriaDuePassedHint",
-  checklistComplete: "pi.rules.criteriaChecklistHint",
 };
 
 const WEEKDAY_LABELS = [
@@ -284,7 +285,7 @@ export function PiRuleTab() {
     return nextRuns(spec, form.timezone, new Date(), 3);
   }, [spec, form.timezone]);
 
-  // 模板模式的必填项：标题非空（后端 schema 也要求 period / autoCompletable，前端各有缺省值兜住）。
+  // 模板模式的必填项：标题非空（后端 schema 也要求 period，前端有缺省值兜住）。
   const templateReady = form.kind !== "executor"
     || form.targetMode !== "template"
     || form.templateTitle.trim() !== "";
@@ -306,10 +307,10 @@ export function PiRuleTab() {
 
   const saveRule = useCallback(async () => {
     if (!canSave || spec === null) return;
-    // 执行器规则额外带目标与完成判据（ADR-0089 / ADR-0090）：
+    // 执行器规则额外带目标（ADR-0089 / ADR-0090）：
     // - claim 模式：传 linkedTaskId（认领已有任务），显式带 template:null 以便编辑时从模板切回来；
     // - template 模式：传 template（按模板建任务），显式带 linkedTaskId:null 清掉旧绑定。
-    // 判据三态由用户选；非执行器规则一项都不传，后端按非执行器落 NULL。
+    // 非执行器规则一项都不传，后端按非执行器落 NULL。
     const dueInDaysText = form.templateDueInDays.trim();
     const templateTitle = form.templateTitle.trim();
     const templatePayload = templateTitle === ""
@@ -321,7 +322,6 @@ export function PiRuleTab() {
         ...(form.templateProjectKey.trim() === "" ? {} : {projectKey: form.templateProjectKey.trim()}),
         ...(dueInDaysText === "" ? {} : {dueInDays: Math.trunc(Number(dueInDaysText))}),
         period: form.templatePeriod,
-        autoCompletable: form.templateAutoCompletable,
       };
     const useTemplate = form.targetMode === "template";
     const payload = {
@@ -332,7 +332,6 @@ export function PiRuleTab() {
       timezone: form.timezone,
       ...(form.kind === "executor"
         ? {
-          completionCriteria: {type: form.completionCriteriaType},
           linkedTaskId: useTemplate || form.linkedTaskId.trim() === "" ? null : form.linkedTaskId.trim(),
           template: useTemplate ? templatePayload : null,
         }
@@ -580,10 +579,6 @@ export function PiRuleTab() {
                   onClick={() => setForm((current) => ({
                     ...current,
                     kind,
-                    // 执行器没有 manual 判据（后端 schema 会拒）：切过来时把缺省值归一到可机检项。
-                    completionCriteriaType: kind === "executor" && current.completionCriteriaType === "manual"
-                      ? "duePassed"
-                      : current.completionCriteriaType,
                   }))}
                   className={`flex flex-col gap-1 rounded-xl border p-3 text-left transition ${
                     active ? "border-primary bg-primary/5 ring-1 ring-primary/30" : "hover:bg-muted/40"
@@ -647,7 +642,9 @@ export function PiRuleTab() {
                     ))}
                   </select>
                   <span className="text-[11px] leading-4 text-muted-foreground">
-                    {t("pi.rules.linkedTaskHint")}
+                    {form.linkedTaskId.trim() === ""
+                      ? t("pi.rules.executorBatchHint")
+                      : t("pi.rules.linkedTaskHint")}
                   </span>
                 </label>
               ) : (
@@ -719,42 +716,8 @@ export function PiRuleTab() {
                       onChange={(event) => setForm((current) => ({...current, templateProjectKey: event.target.value}))}
                     />
                   </label>
-                  <label className="flex items-start gap-2 text-xs">
-                    <input
-                      type="checkbox"
-                      checked={form.templateAutoCompletable}
-                      onChange={(event) => setForm((current) => ({
-                        ...current, templateAutoCompletable: event.target.checked,
-                      }))}
-                      className="mt-0.5 size-4 rounded border-input"
-                    />
-                    <span className="grid gap-1">
-                      <span className="text-muted-foreground">{t("pi.rules.templateAutoCompletableLabel")}</span>
-                      <span className="text-[11px] leading-4 text-muted-foreground">
-                        {t("pi.rules.templateAutoCompletableHint")}
-                      </span>
-                    </span>
-                  </label>
                 </div>
               )}
-
-              <label className="grid gap-1 text-xs">
-                <span className="text-muted-foreground">{t("pi.rules.criteriaLabel")}</span>
-                <select
-                  value={form.completionCriteriaType}
-                  onChange={(event) => setForm((current) => ({
-                    ...current, completionCriteriaType: event.target.value as PiCompletionCriteria["type"],
-                  }))}
-                  className="h-9 rounded-lg border border-input bg-transparent px-2 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/30"
-                >
-                  {(["duePassed", "checklistComplete"] as const).map((type) => (
-                    <option key={type} value={type}>{t(CRITERIA_LABELS[type])}</option>
-                  ))}
-                </select>
-                <span className="text-[11px] leading-4 text-muted-foreground">
-                  {t(CRITERIA_HINTS[form.completionCriteriaType])}
-                </span>
-              </label>
             </div>
           ) : null}
 
@@ -899,18 +862,12 @@ export function PiRuleTab() {
           ) : null}
 
           <label className="grid gap-1 text-xs">
-            <span className="text-muted-foreground">
-              {form.kind === "digest" ? t("pi.rules.digestMessageLabel") : t("pi.rules.messageLabel")}
-            </span>
+            <span className="text-muted-foreground">{t(MESSAGE_LABELS[form.kind])}</span>
             <Textarea
               rows={3}
               value={form.message}
               onChange={(event) => setForm((current) => ({...current, message: event.target.value}))}
-              placeholder={
-                form.kind === "digest"
-                  ? t("pi.rules.digestMessagePlaceholder")
-                  : t("pi.rules.messagePlaceholder")
-              }
+              placeholder={t(MESSAGE_PLACEHOLDERS[form.kind])}
             />
           </label>
 

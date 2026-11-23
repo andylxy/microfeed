@@ -76,7 +76,7 @@ export class PiAssistant extends DurableObject<Env> implements LifecycleObject<E
       harness: async ({storage, context, onWake}) => {
         const registry = createRegistry();
         const db = this.env.FEED_DB as unknown as PiDb;
-        // 22 个工具在这里装配：ownerUserId 来自 claimOwner() 固化的闭包，不来自模型参数。
+        // 21 个工具在这里装配：ownerUserId 来自 claimOwner() 固化的闭包，不来自模型参数。
         installPiTools(registry, db, this.ownerUserId);
         // D7：Workers AI 第 1 顺位 + 启用的第三方（全站共享配置，不按账号过滤）。
         const models = await buildModels(db, this.env);

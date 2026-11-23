@@ -14,6 +14,7 @@ import {
   PI_DIGEST_NOTIFICATION_FORMAT,
   PI_DIGEST_OPENING_MAX,
   PI_DIGEST_SECTION_LIMIT,
+  PI_EXECUTOR_BATCH_MAX,
   PI_NOTIFICATION_BODY_MAX,
   PI_RULE_AGENT_PROMPT_PER_TICK,
   PI_RULE_DUE_LIMIT,
@@ -31,7 +32,6 @@ import {
   type PiSchedule,
 } from "@/shared/PiSchedule";
 import {localDayWindowUtc} from "@/shared/PiDueAt";
-import {evaluateCompletionCriteria} from "@/shared/PiCompletionCriteria";
 import {
   advanceRuleStatement,
   countOpenTasks,
@@ -43,6 +43,7 @@ import {
   hasFreshRunningRun,
   insertNotificationStatement,
   listDigestTasks,
+  listDueTasksForExecutor,
   reclaimStaleRunningRuns,
   skipRule,
   startRun,
@@ -71,9 +72,9 @@ export type PiAgentPromptRunner = (rule: PiRule, ownerUserId: string) => Promise
  * 能读任务、调写任务工具干活。签名的 `taskId` 是**调用方已解析出的目标任务 id**
  * （claim 模式取规则绑定任务、template 模式取本期建/复用的任务），由 fireRule 保证非空。
  *
- * 返回 agent 干活摘要文本，与 agent_prompt 同样落 run.result。执行器**不自行标 done**，
- * 也没有提议完成的工具：完成由 fireRule 按判据判定（判据成立且任务允许自动完成才自动标），
- * 判据不成立就本轮不闭环，等下一轮（ADR-0090 实施期修正）。
+ * 返回 agent 干活摘要文本，与 agent_prompt 同样落 run.result。执行器持有 `writeTaskComplete`
+ * 工具，可主动把目标任务标 done；它没调时，本轮跑成功（没抛异常）后由 fireRule 调
+ * `completeTaskByRule` 兜底标完成（ADR-0091，两条路都幂等）。
  */
 export type PiExecutorRunner = (
   rule: PiRule,
@@ -309,20 +310,30 @@ export async function fireRule(
   // 无目标走 skip 而非 failed：表单允许「不指定（执行时自行查找任务）」，这种规则
   // 每次到点没有硬目标，记 failed 会刷屏，skip 才与文案承诺一致。
   let executorTask: PiTask | null = null;
+  /** 批次模式（claim 不指定任务，ADR-0093 D1）：本轮要逐条处理的到期任务列表。非批次时为 null。 */
+  let executorBatch: PiTask[] | null = null;
   /** 建/取目标时的异常先接住，等 `startRun` 之后走统一 failed 路径。 */
   let executorResolveError: string | null = null;
   if (rule.kind === "executor") {
     try {
-      executorTask = rule.taskTemplate !== null
-        ? await ensureTemplateTask(db, ownerUserId, rule, now)
-        : (rule.linkedTaskId === null ? null : await getTask(db, ownerUserId, rule.linkedTaskId));
+      if (rule.taskTemplate !== null) {
+        executorTask = await ensureTemplateTask(db, ownerUserId, rule, now);
+      } else if (rule.linkedTaskId !== null) {
+        executorTask = await getTask(db, ownerUserId, rule.linkedTaskId);
+      } else {
+        // claim 不指定任务：自行捞一批到期/逾期未完成任务逐条执行（ADR-0093 D1）。
+        executorBatch = await listDueTasksForExecutor(db, ownerUserId, nowIsoText, PI_EXECUTOR_BATCH_MAX);
+      }
     } catch (error) {
       // 建任务可能撞唯一索引（多实例/重放 cron）：**不能让它冒泡出 fireRule**，
       // 否则 scanDueRules 整轮扫描被一条规则的异常打断，同批后面的规则全都不跑。
       executorResolveError = error instanceof Error ? error.message : String(error);
     }
     if (executorResolveError === null) {
-      const idle = executorTask === null || executorTask.status === "done";
+      // 单目标：无目标或目标已完成 = 本轮无活可干；批次：到期任务为空 = 同样无活可干。
+      const idle = executorBatch !== null
+        ? executorBatch.length === 0
+        : (executorTask === null || executorTask.status === "done");
       if (idle) {
         const nextRun = schedule === null ? null : computeNextRun(rule.scheduleSpec, rule.timezone, now);
         const nextRunIso = nextRun ? toIso(nextRun) : null;
@@ -359,49 +370,40 @@ export async function fireRule(
       }
       result = await runner(rule, ownerUserId);
     } else if (rule.kind === "executor") {
-      // 目标已在闸门处解析（executorTask 非空且未完成）。按判据分两条路（ADR-0090 D4）：
-      // 1) 预判成立 + 任务允许自动完成 → 直接闭环，不跑 agent（省一次完整 AI 工具循环；
-      //    duePassed 这类判据与 agent 干什么无关，跑也是白跑）。
-      // 2) 预判不成立 → 跑 agent，跑完再判一次（agent 用 writeTaskUpdate 勾选清单后判据可能成立）。
-      // 判据是唯一出口：没有判据成立，这一轮就不闭环，不开人工确认工单（ADR-0090 实施期修正）。
-      const target = executorTask;
-      if (target === null) throw new Error("executor target not resolved by the gate");
-      const criteria = rule.completionCriteria;
-      const preEval = evaluateCompletionCriteria(criteria, target, now);
-      if (target.autoCompletable && preEval.satisfied) {
+      if (!executorRunner) {
+        throw new Error("executor runner not wired by the caller");
+      }
+      if (executorBatch !== null) {
+        // 批次模式（claim 不指定任务，ADR-0093 D1/D3）：逐条跑 agent + 标完成。
+        // 一条失败不中断整轮——该条保持原状态（下一轮重试），失败原因记进批次结果，
+        // 继续下一条。整轮结果汇总进 run.result，随成功通知发出。
+        const lines: string[] = [];
+        let completedCount = 0;
+        let failedCount = 0;
+        for (const task of executorBatch) {
+          try {
+            const agentResult = await executorRunner(rule, ownerUserId, task.id);
+            const completed = await completeTaskByRule(db, ownerUserId, task.id, now);
+            if (completed) completedCount += 1;
+            lines.push(`【已完成】${task.title}${agentResult.trim() === "" ? "" : ` — ${clampResult(agentResult)}`}`);
+          } catch (error) {
+            failedCount += 1;
+            const reason = error instanceof Error ? error.message : String(error);
+            lines.push(`【失败】${task.title} — ${reason}`);
+          }
+        }
+        result = `本轮到期任务 ${executorBatch.length} 条：完成 ${completedCount} 条，失败 ${failedCount} 条。\n`
+          + lines.join("\n");
+      } else {
+        // 单目标模式（claim 绑定固定任务 / template 建任务，ADR-0091 收口规则不变）：
+        // 跑 agent → 能走到这里就说明本轮没抛异常 → 标完成。
+        const target = executorTask;
+        if (target === null) throw new Error("executor target not resolved by the gate");
+        const agentResult = await executorRunner(rule, ownerUserId, target.id);
         const completed = await completeTaskByRule(db, ownerUserId, target.id, now);
         result = completed
-          ? `判据已成立（${preEval.reason}），跳过 agent 并自动标完成。`
-          : `判据已成立（${preEval.reason}），但任务已被其他流程标完成，本次未重复写入。`;
-      } else {
-        if (!executorRunner) {
-          throw new Error("executor runner not wired by the caller");
-        }
-        const agentResult = await executorRunner(rule, ownerUserId, target.id);
-        // 后判：重新读任务（agent 通过 writeTaskUpdate 改了 description / due_at）。
-        const fresh = await getTask(db, ownerUserId, target.id);
-        const postEval = fresh === null ? null : evaluateCompletionCriteria(criteria, fresh, now);
-        if (fresh !== null && fresh.autoCompletable && postEval !== null && postEval.satisfied) {
-          const completed = await completeTaskByRule(db, ownerUserId, fresh.id, now);
-          result = completed
-            ? `${agentResult}\n\n判据成立（${postEval.reason}），已自动标完成。`
-            : agentResult;
-        } else {
-          // 两种「没闭环」要分开说：判据本身不成立，与判据成立但任务没开自动完成。
-          // 混成一句会写出「判据未成立（checklist:all-done(2)）」这种自相矛盾的执行记录。
-          let outcome: string;
-          if (fresh === null) {
-            outcome = "任务已不存在，本轮未标完成";
-          } else if (postEval === null) {
-            outcome = "判据未评估，本轮未标完成";
-          } else if (postEval.satisfied) {
-            outcome = `判据已成立（${postEval.reason}），但任务未开自动完成，本轮未标完成；`
-              + "开启「允许自动完成」后才会闭环";
-          } else {
-            outcome = `判据未成立（${postEval.reason}），本轮未标完成，等下一轮判据成立再闭环`;
-          }
-          result = `${agentResult}\n\n${outcome}。`;
-        }
+          ? `${agentResult}\n\n本轮执行成功，已自动标完成。`
+          : agentResult;
       }
     } else if (rule.kind === "digest") {
       const digest = await buildDigest(db, rule, ownerUserId, now);

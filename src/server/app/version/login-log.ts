@@ -28,6 +28,7 @@ import {
   type LoginLogRow,
   type LoginLogWindow,
 } from "@/shared/AppLoginLog";
+import {toDayKey} from "@/shared/DateTime";
 
 // 同一模块只导入一次、再原样转出：既给调用方一个「服务端入口」，又不重复引用
 // `@/shared/AppLoginLog`（导出与导入各写一遍是纯噪音）。
@@ -35,7 +36,7 @@ export type {LoginLogRow, LoginLogWindow};
 
 /** UTC 日历日（`YYYY-MM-DD`）。与写入端 {@link recordLoginLog} 必须同源。 */
 function utcDate(timestamp: number): string {
-  return new Date(timestamp).toISOString().slice(0, 10);
+  return toDayKey(new Date(timestamp));
 }
 
 /**

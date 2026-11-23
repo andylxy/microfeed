@@ -1,15 +1,17 @@
 /**
- * Pi 规则执行器全链路（ADR-0089，T09）。
+ * Pi 规则执行器全链路（ADR-0089，T09；收口规则见 ADR-0091；批次模式见 ADR-0093）。
  *
  * 覆盖工单的四条断言，按项目红线**只写不跑**（门禁由 `.microfeed-gate-subset` 手动触发）：
  * 1. 触发分支：目标任务已 done → G1-a 闸门 skip、不写 run、游标照推；未完成 → 跑 runner
- *    并写 ok run；判据不成立时本轮不闭环，也不生成待确认提议（ADR-0090 实施期修正）。
- * 2. 待确认动作双类型路由：`proposeRuleChange` 写 pi_rule、`proposeTaskComplete` 标 pi_task
+ *    并写 ok run，本轮结束即自动标 done（ADR-0091 跑完即完成，无判据、无安全闸）。
+ * 2. 批次模式（ADR-0093，claim 不指定任务）：无到期任务 → skip；有到期任务 → 按
+ *    优先级 urgent>high>medium>low 逐条跑并标 done，平级按 due_at 升序；单条失败不中断
+ *    整轮、失败原因记进 run.result；超过单轮上限 5 条只处理优先级最高的 5 条。
+ * 3. 待确认动作双类型路由：`proposeRuleChange` 写 pi_rule、`proposeTaskComplete` 标 pi_task
  *    done，payload 指纹（expected.status/completedAt）被改过则 409。任务完成提议保留给对话，
  *    执行器不再产生它。
- * 3. 自动完成开关：任务 ext2（auto_completable）是安全总闸，缺省 false = 判据成立也不自动标 done。
- * 4. ext 列映射：执行器规则 ext1/ext2（关联任务 / 完成判据）与任务 ext1/ext2（来源 / 开关）
- *    落库读回一致。
+ * 4. ext 列映射：执行器规则 ext1（关联任务）与任务 ext1（来源）落库读回一致；
+ *    ext2 判据 / 自动完成开关已随 ADR-0091 退役，建规则不再写它。
  */
 
 import {describe, expect, it} from "vitest";
@@ -21,7 +23,8 @@ import {
 } from "@/server/pi/pending-actions";
 import {createRule, createTask, getRule, getTask, listRuleRuns} from "@/server/pi/store";
 import {fireRule} from "@/server/pi/scheduling";
-import type {PiCompletionCriteria, PiRule} from "@/shared/Pi";
+import {PI_TASK_COMPLETE_TOOL} from "@/shared/Pi";
+import type {PiRule} from "@/shared/Pi";
 import {expectPiError} from "./support/pi-errors";
 import {emptyPiDatabase, type PiSqliteDb} from "./support/pi-sqlite-db";
 
@@ -40,7 +43,6 @@ async function seedExecutorRule(
   db: PiSqliteDb,
   taskId: string | null,
   spec = "every:60",
-  criteria: PiCompletionCriteria = {type: "checklistComplete"},
 ): Promise<{ruleId: string}> {
   const ruleId = nextId("r");
   await createRule(db, OWNER, ruleId, {
@@ -52,22 +54,33 @@ async function seedExecutorRule(
     enabled: true,
     nextRunAt: toIsoText(NOW),
     linkedTaskId: taskId,
-    completionCriteria: criteria,
   });
   return {ruleId};
 }
 
-/** 建一条目标任务；autoCompletable 缺省 false（安全总闸）。 */
+/** 建一条目标任务。 */
 async function seedTask(
   db: PiSqliteDb,
   status: "todo" | "in_progress" | "done" = "todo",
-  autoCompletable = false,
 ): Promise<string> {
   const id = nextId("t");
-  await createTask(db, OWNER, id, {title: "目标任务", autoCompletable});
+  await createTask(db, OWNER, id, {title: "目标任务"});
   if (status !== "todo") {
     db.database.prepare("UPDATE pi_task SET status = ? WHERE id = ?").run(status, id);
   }
+  return id;
+}
+
+/** 建一条带优先级与到期时间的任务（批次模式用，ADR-0093）。
+ *  dueAt 用 T19 文本（对齐 ADR-0088）；缺省给一个已到期时刻（NOW 之前）。 */
+async function seedDueTask(
+  db: PiSqliteDb,
+  title: string,
+  priority: "low" | "medium" | "high" | "urgent",
+  dueAt = "2026-11-17 01:00:00",
+): Promise<string> {
+  const id = nextId("t");
+  await createTask(db, OWNER, id, {title, priority, dueAt});
   return id;
 }
 
@@ -98,14 +111,14 @@ describe("fireRule executor 触发分支（G1-a 闸门）", () => {
     expect(result.status).toBe("skipped");
     expect(ran).toBe(false);
     // 不写执行记录：G1-a 在 startRun 之前短路。
-    expect(await listRuleRuns(db, ruleId)).toHaveLength(0);
+    expect(await listRuleRuns(db, OWNER, ruleId)).toHaveLength(0);
     // 游标照推（every:60 → 下一分钟），保持心跳。
     const rule = await getRule(db, OWNER, ruleId);
     expect(rule?.nextRunAt).not.toBeNull();
     expect(rule?.nextRunAt).not.toBe(toIsoText(NOW));
   });
 
-  it("目标任务未完成 → 跑 runner 干活并写 ok run", async () => {
+  it("目标任务未完成 → 跑 runner 干活、写 ok run，本轮结束即标 done", async () => {
     const db = emptyPiDatabase();
     const taskId = await seedTask(db, "todo");
     const {ruleId} = await seedExecutorRule(db, taskId);
@@ -113,12 +126,14 @@ describe("fireRule executor 触发分支（G1-a 闸门）", () => {
     const result = await fireRule(db, (await getRule(db, OWNER, ruleId))!, OWNER, NOW, nextId("run"), undefined, workRunner);
 
     expect(result.status).toBe("ok");
-    const runs = await listRuleRuns(db, ruleId);
+    const runs = await listRuleRuns(db, OWNER, ruleId);
     expect(runs).toHaveLength(1);
     expect(runs[0]?.result).toContain("已处理任务");
+    // ADR-0091 跑完即完成：本轮跑成功就闭环，无需判据、无需任何开关。
+    expect((await getTask(db, OWNER, taskId))?.status).toBe("done");
   });
 
-  it("判据不成立 → 本轮不标完成，也不生成待确认提议（执行器不走 HITL）", async () => {
+  it("执行器不生成待确认提议（白名单没有提议工具）", async () => {
     const db = emptyPiDatabase();
     const taskId = await seedTask(db, "in_progress");
     const {ruleId} = await seedExecutorRule(db, taskId);
@@ -131,10 +146,122 @@ describe("fireRule executor 触发分支（G1-a 闸门）", () => {
       "SELECT tool FROM pi_pending_action WHERE owner_user_id = ?",
     ).all() as unknown as {tool: string}[];
     expect(pending).toHaveLength(0);
-    // checklistComplete 判据不成立（说明里没有复选框）：任务状态原样，run 里写明本轮未闭环。
-    expect((await getTask(db, OWNER, taskId))?.status).toBe("in_progress");
-    const runs = await listRuleRuns(db, ruleId);
-    expect(runs[0]?.result).toContain("判据未成立");
+  });
+});
+
+describe("fireRule executor 批次模式（claim 不指定任务，ADR-0093）", () => {
+  it("无到期任务 → skip：不跑 runner、不写 run，游标照推", async () => {
+    const db = emptyPiDatabase();
+    // 建一条未到期的任务（due 在 NOW 之后）：不该被捞进批次。
+    await seedDueTask(db, "还没到时间", "urgent", "2026-11-17 03:00:00");
+    const {ruleId} = await seedExecutorRule(db, null);
+    let ran = false;
+    const runner = async (): Promise<string> => {
+      ran = true;
+      return "不该被调用";
+    };
+
+    const result = await fireRule(db, (await getRule(db, OWNER, ruleId))!, OWNER, NOW, nextId("run"), undefined, runner);
+
+    expect(result.status).toBe("skipped");
+    expect(ran).toBe(false);
+    expect(await listRuleRuns(db, OWNER, ruleId)).toHaveLength(0);
+  });
+
+  it("有到期任务 → 按优先级 urgent>high>medium>low 逐条跑并标 done", async () => {
+    const db = emptyPiDatabase();
+    // 故意按低→紧急的插入顺序，验证排序是按优先级而非插入序。
+    const low = await seedDueTask(db, "低优先级", "low");
+    const urgent = await seedDueTask(db, "紧急任务", "urgent");
+    const medium = await seedDueTask(db, "中优先级", "medium");
+    const high = await seedDueTask(db, "高优先级", "high");
+    const {ruleId} = await seedExecutorRule(db, null);
+
+    const visited: string[] = [];
+    const orderRunner = async (
+      _rule: PiRule,
+      _ownerUserId: string,
+      linkedTaskId: string,
+    ): Promise<string> => {
+      visited.push(linkedTaskId);
+      return `处理了 ${linkedTaskId}`;
+    };
+
+    const result = await fireRule(db, (await getRule(db, OWNER, ruleId))!, OWNER, NOW, nextId("run"), undefined, orderRunner);
+
+    expect(result.status).toBe("ok");
+    // 优先级从高到低：urgent → high → medium → low。
+    expect(visited).toEqual([urgent, high, medium, low]);
+    // 逐条标完成。
+    for (const id of [urgent, high, medium, low]) {
+      expect((await getTask(db, OWNER, id))?.status).toBe("done");
+    }
+    // 结果汇总写进 run.result。
+    const runs = await listRuleRuns(db, OWNER, ruleId);
+    expect(runs[0]?.result).toContain("完成 4 条");
+  });
+
+  it("单条任务 runner 抛异常 → 不中断整轮，其余照常标 done，失败原因记进结果", async () => {
+    const db = emptyPiDatabase();
+    const ok = await seedDueTask(db, "能成功", "high");
+    const bad = await seedDueTask(db, "会失败", "urgent");
+    const {ruleId} = await seedExecutorRule(db, null);
+
+    const runner = async (
+      _rule: PiRule,
+      _ownerUserId: string,
+      linkedTaskId: string,
+    ): Promise<string> => {
+      if (linkedTaskId === bad) throw new Error("这条任务炸了");
+      return "干完了";
+    };
+
+    const result = await fireRule(db, (await getRule(db, OWNER, ruleId))!, OWNER, NOW, nextId("run"), undefined, runner);
+
+    // 整轮不因单条失败而 failed。
+    expect(result.status).toBe("ok");
+    // 成功的那条照常标 done；失败的那条保持原状态（下一轮重试）。
+    expect((await getTask(db, OWNER, ok))?.status).toBe("done");
+    expect((await getTask(db, OWNER, bad))?.status).not.toBe("done");
+    const runs = await listRuleRuns(db, OWNER, ruleId);
+    expect(runs[0]?.result).toContain("完成 1 条");
+    expect(runs[0]?.result).toContain("失败 1 条");
+    expect(runs[0]?.result).toContain("这条任务炸了");
+  });
+
+  it("到期任务超过单轮上限 5 条 → 只处理优先级最高的 5 条，其余下一轮再捞", async () => {
+    const db = emptyPiDatabase();
+    const visited: string[] = [];
+    const ids: string[] = [];
+    for (let i = 0; i < 7; i += 1) {
+      // 全部同优先级 low，靠 due_at 升序决定先后：先到期的先做。
+      // due 全部落在 NOW(11-17 02:00) 之前的前一天，保证 7 条全部到期、只被上限 5 截断。
+      ids.push(await seedDueTask(db, `任务${i}`, "low", `2026-11-16 0${i}:00:00`));
+    }
+    const {ruleId} = await seedExecutorRule(db, null);
+
+    const runner = async (
+      _rule: PiRule,
+      _ownerUserId: string,
+      linkedTaskId: string,
+    ): Promise<string> => {
+      visited.push(linkedTaskId);
+      return "ok";
+    };
+
+    const result = await fireRule(db, (await getRule(db, OWNER, ruleId))!, OWNER, NOW, nextId("run"), undefined, runner);
+
+    expect(result.status).toBe("ok");
+    // 单轮上限 5 条（PI_EXECUTOR_BATCH_MAX），只处理前 5 条（due_at 升序）。
+    expect(visited).toHaveLength(5);
+    expect(visited).toEqual(ids.slice(0, 5));
+    // 被处理的前 5 条标 done；剩下 2 条保持 todo，下一轮再捞。
+    for (const id of ids.slice(0, 5)) {
+      expect((await getTask(db, OWNER, id))?.status).toBe("done");
+    }
+    for (const id of ids.slice(5)) {
+      expect((await getTask(db, OWNER, id))?.status).toBe("todo");
+    }
   });
 });
 
@@ -155,7 +282,7 @@ describe("待确认动作双类型路由（confirm 按 tool 路由）", () => {
     expect(task?.completedAt).not.toBeNull();
     expect(db.database.prepare(
       "SELECT COUNT(*) AS n FROM pi_action_log WHERE tool = ?",
-    ).get()).toEqual({n: 1});
+    ).get(PI_TASK_COMPLETE_TOOL)).toEqual({n: 1});
   });
 
   it("提议之后任务被改过 → 409 pendingActionVersion，不标 done", async () => {
@@ -202,27 +329,8 @@ describe("待确认动作双类型路由（confirm 按 tool 路由）", () => {
   });
 });
 
-describe("自动完成开关（任务 ext2 = 安全总闸）", () => {
-  it("autoCompletable=false：判据成立也不自动标 done，run 里写明未开自动完成", async () => {
-    const db = emptyPiDatabase();
-    const taskId = await seedTask(db, "todo", false);
-    expect((await getTask(db, OWNER, taskId))?.autoCompletable).toBe(false);
-    // 截止时间放到过去，duePassed 预判必然成立。
-    db.database.prepare("UPDATE pi_task SET due_at = '2026-11-16 00:00:00' WHERE id = ?").run(taskId);
-    const {ruleId} = await seedExecutorRule(db, taskId, "every:60", {type: "duePassed"});
-
-    const result = await fireRule(db, (await getRule(db, OWNER, ruleId))!, OWNER, NOW, nextId("run"), undefined, workRunner);
-
-    expect(result.status).toBe("ok");
-    // 判据成立但开关关闭：系统不代标 done。
-    expect((await getTask(db, OWNER, taskId))?.status).toBe("todo");
-    const runs = await listRuleRuns(db, ruleId);
-    expect(runs[0]?.result).toContain("任务未开自动完成");
-  });
-});
-
-describe("ext 列映射（执行器规则与任务来源/开关）", () => {
-  it("执行器规则 ext1/ext2 落库读回一致", async () => {
+describe("ext 列映射（执行器规则与任务来源）", () => {
+  it("执行器规则 ext1 落库读回一致；ext2 判据已退役不再写", async () => {
     const db = emptyPiDatabase();
     const taskId = await seedTask(db, "todo");
     const {ruleId} = await seedExecutorRule(db, taskId);
@@ -230,47 +338,42 @@ describe("ext 列映射（执行器规则与任务来源/开关）", () => {
     const rule = await getRule(db, OWNER, ruleId);
     expect(rule?.kind).toBe("executor");
     expect(rule?.linkedTaskId).toBe(taskId);
-    expect(rule?.completionCriteria).toEqual({type: "checklistComplete"});
-    // ext 列真实落库：ext1 = {"taskId":...}、ext2 = {"type":"checklistComplete"}。
+    // ext 列真实落库：ext1 = {"taskId":...}；ext2 判据随 ADR-0091 退役，建规则不写该列（NULL）。
     const row = db.database.prepare(
       "SELECT ext1, ext2 FROM pi_rule WHERE id = ?",
     ).get(ruleId) as {ext1: string; ext2: string};
     expect(JSON.parse(row.ext1)).toEqual({taskId});
-    expect(JSON.parse(row.ext2)).toEqual({type: "checklistComplete"});
+    expect(row.ext2).toBeNull();
   });
 
-  it("非执行器规则 linkedTaskId/completionCriteria 为 null（互不污染）", async () => {
+  it("非执行器规则 linkedTaskId 为 null（互不污染）", async () => {
     const db = emptyPiDatabase();
     await createRule(db, OWNER, "r-reminder", {
       name: "普通提醒", kind: "reminder", scheduleSpec: "daily:09:00",
     });
     const rule = await getRule(db, OWNER, "r-reminder");
     expect(rule?.linkedTaskId).toBeNull();
-    expect(rule?.completionCriteria).toBeNull();
   });
 
-  it("任务 ext1/ext2 落库读回一致（来源规则 + 自动完成开关）", async () => {
+  it("任务 ext1 落库读回一致（来源规则）", async () => {
     const db = emptyPiDatabase();
     const id = nextId("t");
-    await createTask(db, OWNER, id, {title: "带来源", sourceRuleId: "r9", autoCompletable: true});
+    await createTask(db, OWNER, id, {title: "带来源", sourceRuleId: "r9"});
 
     const task = await getTask(db, OWNER, id);
     expect(task?.sourceRuleId).toBe("r9");
-    expect(task?.autoCompletable).toBe(true);
     const row = db.database.prepare(
-      "SELECT ext1, ext2 FROM pi_task WHERE id = ?",
-    ).get(id) as {ext1: string; ext2: string};
+      "SELECT ext1 FROM pi_task WHERE id = ?",
+    ).get(id) as {ext1: string};
     expect(row.ext1).toBe("r9");
-    expect(row.ext2).toBe("1");
   });
 
-  it("人手建任务缺省无来源、不允许自动完成", async () => {
+  it("人手建任务缺省无来源", async () => {
     const db = emptyPiDatabase();
     const id = nextId("t");
     await createTask(db, OWNER, id, {title: "手建"});
 
     const task = await getTask(db, OWNER, id);
     expect(task?.sourceRuleId).toBeNull();
-    expect(task?.autoCompletable).toBe(false);
   });
 });

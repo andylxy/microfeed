@@ -20,6 +20,7 @@ import type {
   YaoAliaAdmin,
   YaoAliaInput,
 } from "@/shared/YaoAlia";
+import {nowIso} from "@/shared/DateTime";
 
 function asText(value: unknown): string {
   return typeof value === "string" ? value : value == null ? "" : String(value);
@@ -39,10 +40,6 @@ function toInt(value: unknown, fallback: number): number {
     return Number.isFinite(n) ? n : fallback;
   }
   return fallback;
-}
-
-function nowIso(): string {
-  return new Date().toISOString().replace("T", " ").slice(0, 19);
 }
 
 /** snake_case 行 → 看板形状。`isDeleted` 由 `deleted_at` 派生。

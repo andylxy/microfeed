@@ -1,5 +1,7 @@
 # 功能：Pi 规则执行器——规则到点执行任务并闭环状态 + 规则自动建任务
 
+> 本文档是 Phase 1 历史设计快照，其中判据 DSL / `autoCompletable` / `proposeTaskComplete` HITL 收口已被 ADR-0090、ADR-0091 推翻。执行器当前口径以 ADR-0091 为准：跑成功即标完成，白名单含 `writeTaskComplete`（AI 可主动标 done），fireRule 调 `completeTaskByRule` 兜底。下方 Phase 1 段落保留作历史记录，不代表现行实现。
+
 - **状态**：规划中（📋 待用户审核，未动代码）
 - **日期**：2026-11-22
 - **关联 ADR**：[ADR-0089](../novel-cms/adr/0089-pi-rule-executor-task-closure.md)（本轮新增，与本文档同批提交审核）

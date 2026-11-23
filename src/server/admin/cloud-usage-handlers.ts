@@ -43,6 +43,7 @@ import {
   type WorkersTrendPoint,
   type WorkersUsage,
 } from "@/shared/CloudUsage";
+import {toDayKey} from "@/shared/DateTime";
 
 /** 本模块用到的绑定：Token 存取的两个，加上账号 ID 与 Worker 名。 */
 export interface CloudUsageEnv extends CloudUsageTokenEnv {
@@ -56,7 +57,7 @@ const DAY_MS = 86_400_000;
 const TREND_DAYS = 7;
 
 function utcDate(ms: number): string {
-  return new Date(ms).toISOString().slice(0, 10);
+  return toDayKey(new Date(ms));
 }
 
 /** UTC 当日 00:00 的毫秒值。 */

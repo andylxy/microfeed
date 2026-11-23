@@ -40,7 +40,8 @@ export async function adminOwner(
   database: D1Database,
 ): Promise<AdminOwner | undefined> {
   const owner = await database.prepare(
-    'SELECT "id", "email" FROM "auth_user" ORDER BY "createdAt" LIMIT 1',
+    'SELECT "id", "email" FROM "auth_user" ' +
+      'ORDER BY unixepoch("createdAt") IS NULL, unixepoch("createdAt") ASC LIMIT 1',
   ).first<AdminOwner>();
   return owner ?? undefined;
 }

@@ -31,12 +31,13 @@ export const USER_OWNED_TABLES = [
   {column: "user_id", table: "ext_user_roles"},
   {column: "user_id", table: "ext_user_security"},
   // Pi 助手（ADR-0077）：个人数据以 owner_user_id 划账号归属；漏登记时删 1 个
-  // 账号留 N 行孤儿（会话/事实/评审/笔记/任务/规则/审计/待确认/用量）。
+  // 账号留 N 行孤儿（会话/事实/评审/笔记/项目/任务/规则/审计/待确认/用量）。
   // `pi_ai_provider` 是全站配置（ADR-0079），不随创建者删号移除，见下方豁免清单。
   {column: "owner_user_id", table: "pi_session"},
   {column: "owner_user_id", table: "pi_fact"},
   {column: "owner_user_id", table: "pi_fact_review"},
   {column: "owner_user_id", table: "pi_note"},
+  {column: "owner_user_id", table: "pi_note_project"},
   {column: "owner_user_id", table: "pi_task"},
   {column: "owner_user_id", table: "pi_rule"},
   {column: "owner_user_id", table: "pi_action_log"},

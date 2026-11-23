@@ -25,6 +25,7 @@ describe("admin settings navigation", () => {
       ["media-file-storage", "settings.mediaFileStorage", "storage"],
       ["mail-settings", "settings.mailSettings", "mail"],
       ["items-settings", "settings.itemsSettings", "list"],
+      ["pi-note-tags", "settings.piNoteTags", "tags"],
       ["item-editor-sections", "settings.itemEditorSections", "eye"],
       ["favicon", "settings.favicon", "image"],
       ["site", "settings.site", "globe"],

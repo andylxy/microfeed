@@ -1,0 +1,35 @@
+-- 0215_data_retire_executor_criteria_and_autocomplete.sql
+--
+-- ADR-0091：Pi 执行器收口规则简化为「跑完一轮即完成」，废除判据 DSL 与自动完成安全闸。
+--
+-- ## 状态
+-- 纯数据清理迁移，无 DDL 变更、不新增列。0205 已为 pi_task / pi_rule 预留
+-- ext1~ext10，本迁移只把两处已退役语义的存量值清空，列本身保留（历史数据安全）。
+--
+-- ## 退役的两处 ext 列语义
+-- pi_rule：
+--   ext2 = 完成判据 JSON（ADR-0089 / ADR-0090 D1，manual / runSucceeded / duePassed /
+--          checklistComplete 四态）。ADR-0091 起执行器收口不再看判据：到点跑一轮、
+--          本轮没抛异常就标完成。代码侧已删 `completionCriteria` 的 parse / serialize
+--          与建规则缺省，本列不再被读写，存量 JSON 一律清空。
+-- pi_task：
+--   ext2 = 允许自动完成开关（'1' = 允许，ADR-0089 / ADR-0090 D6）。ADR-0091 起执行器
+--          标完成不再被这道任务维总闸拦——跑完即完成，无人审、无开关。代码侧已删
+--          `autoCompletable` 的 parse / serialize 与任务读写，本列不再被读写，存量值一律清空。
+--
+-- ## 为什么清空而不是留值
+-- 两列的代码读写路径已全部移除，留值只是僵尸数据：排查时看到 ext2 = '1' 会误以为
+-- 还有「允许自动完成」这道闸在生效，反而误导。清空成空串与「未设置」一致，
+-- 也和代码侧「缺省回落」的读法对得上（即便将来误读也回落到安全缺省）。
+--
+-- ext1（来源规则 id / 执行器目标）与 ext3（幂等键）语义不变，本迁移不碰。
+--
+-- ## 幂等
+-- UPDATE 命中的是已退役的存量值；重跑时这些值已是空串，WHERE 不再命中，无副作用。
+--
+-- ## rollback:
+--   无。被清空的是已不被任何代码读取的退役值，没有可恢复的语义；
+--   若要回退到 ADR-0090 的判据 / 安全闸模型，由后续迁移与代码一并重建（届时另出方案）。
+
+UPDATE pi_rule SET ext2 = '' WHERE ext2 IS NOT NULL AND ext2 <> '';
+UPDATE pi_task SET ext2 = '' WHERE ext2 IS NOT NULL AND ext2 <> '';

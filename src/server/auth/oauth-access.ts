@@ -1,4 +1,5 @@
 import {OAUTH_ACCESS_TOKEN_PREFIX} from "@/shared/OAuth";
+import {toEpochMs} from "@/shared/DateTime";
 
 interface OAuthAccessTokenRow {
   clientId: string;
@@ -29,18 +30,7 @@ async function hashToken(token: string): Promise<string> {
   return base64Url(new Uint8Array(digest));
 }
 
-function timestampMs(value: OAuthAccessTokenRow["expiresAt"]): number {
-  if (value instanceof Date) return value.getTime();
-  if (typeof value === "number") {
-    return value < 1_000_000_000_000 ? value * 1000 : value;
-  }
-  const numeric = Number(value);
-  if (Number.isFinite(numeric)) {
-    return numeric < 1_000_000_000_000 ? numeric * 1000 : numeric;
-  }
-  return Date.parse(value);
-}
-
+/** `scopes` 列要么是 JSON 数组文本，要么是空格分隔串（框架历史写法）。 */
 function parseScopes(value: OAuthAccessTokenRow["scopes"]): string[] {
   if (Array.isArray(value)) return value;
   try {
@@ -75,7 +65,9 @@ export async function verifyOAuthAccessToken(
      LIMIT 1`,
   ).bind(await hashToken(rawToken)).first<OAuthAccessTokenRow>();
 
-  if (!row || Boolean(row.disabled) || timestampMs(row.expiresAt) <= Date.now()) {
+  // 解析不出的 `expiresAt` 按「已过期」处理：此时放行等于给了无限期令牌。
+  const expiresAtMs = row ? toEpochMs(row.expiresAt) : null;
+  if (!row || Boolean(row.disabled) || expiresAtMs === null || expiresAtMs <= Date.now()) {
     return null;
   }
   return {

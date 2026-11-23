@@ -11,6 +11,7 @@ import ThemePreviewDialog from "@/components/admin/themes/ThemePreviewDialog";
 import {Button} from "@/components/ui/button";
 import {Input} from "@/components/ui/input";
 import {ADMIN_URLS} from "@/shared/StringUtils";
+import {toInstant} from "@/shared/DateTime";
 import {
   MICROFEED_MANAGE_COMMAND,
   managementCommand,
@@ -63,16 +64,12 @@ function Status({state, theme}: {state: ThemeState; theme: ThemeVersionSummary})
 }
 
 function InstalledAt({value}: {value: string}) {
-  const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/u.test(value)
-    ? `${value.replace(" ", "T")}Z`
-    : value;
-  const date = new Date(normalized);
-  const valid = !Number.isNaN(date.getTime());
+  const instant = toInstant(value);
   return (
     <p className="mt-1 text-xs text-muted-foreground">
       {i18n.t("themes.installedAt")}{" "}
-      <time dateTime={valid ? date.toISOString() : value}>
-        {valid ? formatAdminDateTime(date) : value}
+      <time dateTime={instant ?? value}>
+        {instant === null ? value : formatAdminDateTime(instant)}
       </time>
     </p>
   );

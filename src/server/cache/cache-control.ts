@@ -42,6 +42,7 @@ import {
   workerCacheKey,
   writeJsonEntry,
 } from "./worker-cache";
+import {toDayKey} from "@/shared/DateTime";
 
 /** 清空全部用的标签。三个写入口写入的条目都带它。 */
 export const APP_CACHE_TAG = "mf:app-cache";
@@ -128,7 +129,7 @@ export function parseAppCacheControl(raw: unknown): AppCacheControl {
 
 /** UTC 日字符串，清空计数的归零边界。 */
 export function purgeDayKey(now = Date.now()): string {
-  return new Date(now).toISOString().slice(0, 10);
+  return toDayKey(new Date(now));
 }
 
 function controlKey(): URL {

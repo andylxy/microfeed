@@ -243,11 +243,6 @@ export interface PiTask {
    */
   sourceRuleId: string | null;
   /**
-   * 允许被自动标 done（ADR-0089，存 `pi_task.ext2`，`"1"` = 允许）。
-   * 安全总闸：缺省 false = 执行器干完活只能提议完成，人确认才真正标 done。
-   */
-  autoCompletable: boolean;
-  /**
    * 幂等键（ADR-0090，存 `pi_task.ext3`，形如 `<ruleId>:<periodKey>`）。
    * 规则按模板建任务时用：同一规则同一周期只会有一条任务，由唯一索引硬保证。
    * 人手建的任务为 null。
@@ -263,30 +258,11 @@ export interface PiTask {
  */
 export type PiRuleKind = "reminder" | "digest" | "agent_prompt" | "executor";
 
-/**
- * 执行器完成判据（ADR-0089 / ADR-0090，存 `pi_rule.ext2` 的 JSON）。
- *
- * **三条都是确定性纯函数**，判定不依赖模型（评估器见 `src/shared/PiCompletionCriteria.ts`）：
- * - `manual`：恒不成立，执行器干完活只能提议完成、走 HITL 人确认。**默认值。**
- * - `duePassed`：任务的 `due_at` 非空且已到点，即算完成（纯时间比较）。
- * - `checklistComplete`：`description` 里的 Markdown 复选框全部已勾，才算完成；
- *   一个复选框都没有时不成立（fail-closed，避免空描述被静默判完成）。
- *
- * Phase 1 只有 `manual`；`duePassed` / `checklistComplete` 是 Phase 2 补的真机检判据。
- */
-export type PiCompletionCriteria =
-  | {type: "manual"}
-  | {type: "duePassed"}
-  | {type: "checklistComplete"};
-
 /** 模板建任务的周期语义（ADR-0090 D3）：决定幂等键的周期粒度。 */export const PI_TASK_TEMPLATE_PERIODS = ["once", "daily", "weekly", "monthly"] as const;
 export type PiTaskTemplatePeriod = (typeof PI_TASK_TEMPLATE_PERIODS)[number];
 
 /**
  * 执行器自动建任务的模板（ADR-0090 D3，存在 `pi_rule.ext1` 的 template 分支）。
- *
- * `autoCompletable` **必须显式表态**（G4）：建出的任务能不能被自动标 done 不能靠缺省猜，
- * 缺省拒绝建模板。建出的任务 `pi_task.ext2` 继承这个值。
  */
 export interface PiTaskTemplate {
   /** 任务标题，支持 `{{date}}` 占位（替换为建任务当天的 `YYYY-MM-DD`）。 */
@@ -298,7 +274,6 @@ export interface PiTaskTemplate {
   /** 相对建任务当天（UTC）的天数偏移：0 = 今天，7 = 一周后；缺省无截止时间。 */
   dueInDays?: number;
   period: PiTaskTemplatePeriod;
-  autoCompletable: boolean;
 }
 
 /**
@@ -334,11 +309,6 @@ export interface PiRule {
    * claim 模式或非执行器规则恒 null。
    */
   taskTemplate: PiTaskTemplate | null;
-  /**
-   * 执行器完成判据（存 ext2，ADR-0089 / ADR-0090）。
-   * 非执行器规则恒 null；执行器规则未配时按 `manual` 处理。
-   */
-  completionCriteria: PiCompletionCriteria | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -469,6 +439,9 @@ export const PI_DO_NAME_PREFIX = "pi:";
 export const PI_VIEW_WINDOW = 50;
 export const PI_VIEW_WINDOW_MAX = 100;
 export const PI_MAX_TURNS = 12;
+/** 执行器「不指定任务」时单轮最多处理几条到期任务（ADR-0093 D2）：串行跑 N 条 = N 次 agent 循环，
+ *  5 条已是几分钟量级；超出部分下一分钟继续捞（仍到期不会被漏），避免一次烧穿 AI 额度。 */
+export const PI_EXECUTOR_BATCH_MAX = 5;
 export const PI_MEMORY_TOKEN_BUDGET = 1500;
 export const PI_MEMORY_MAX_FACTS = 8;
 export const PI_MEMORY_MAX_PREFERENCES = 4;
@@ -672,8 +645,6 @@ export const piTaskUpdateSchema = z.object({
   priority: z.enum(PI_TASK_PRIORITIES).optional(),
   dueAt: piDueAtSchema.nullable().optional(),
   projectKey: z.string().trim().max(64).optional(),
-  /** 自动完成开关（ADR-0090 D6）：任务维安全总闸，人可在后台切换。 */
-  autoCompletable: z.boolean().optional(),
 });
 
 // ── 规则 schema ───────────────────────────────────────────────
@@ -686,30 +657,7 @@ export const PI_RULE_KINDS = [
 ] as const;
 
 /**
- * 执行器完成判据的请求体校验（ADR-0089 / ADR-0090）：三条都是确定性判据。
- * 判别联合按 `type` 收口，未知 type 在 schema 层就被拒，不会漏到业务层。
- */
-export const piCompletionCriteriaSchema = z.discriminatedUnion("type", [
-  z.object({type: z.literal("manual")}),
-  z.object({type: z.literal("duePassed")}),
-  z.object({type: z.literal("checklistComplete")}),
-]);
-
-/**
- * 执行器只接受可机检判据（ADR-0090 实施期修正）。
- *
- * `manual` 在执行器下没有完成路径：后端执行计划按 cron 无人实时驱动，判据不成立时
- * 这一轮就如实结束，不再生成待确认提议。留着一个永远等不到人的「人工判据」，
- * 只会让规则看着正常、实际永不收口。
- */
-export const piExecutorCompletionCriteriaSchema = z.discriminatedUnion("type", [
-  z.object({type: z.literal("duePassed")}),
-  z.object({type: z.literal("checklistComplete")}),
-]);
-
-/**
- * 任务模板校验（ADR-0090 D3）。`autoCompletable` 必填且无缺省——G4 要求模板
- * 显式表态「建出来的任务能不能被自动标 done」，不做隐式猜测。
+ * 任务模板校验（ADR-0090 D3）。
  */
 export const piTaskTemplateSchema = z.object({
   title: z.string().trim().min(1).max(200),
@@ -718,7 +666,6 @@ export const piTaskTemplateSchema = z.object({
   projectKey: z.string().trim().max(64).optional(),
   dueInDays: z.number().int().min(0).max(3650).optional(),
   period: z.enum(PI_TASK_TEMPLATE_PERIODS),
-  autoCompletable: z.boolean(),
 });
 
 /** 执行器规则专属字段（create 用）。仅在 kind=executor 时由 handler 消费。 */
@@ -727,7 +674,6 @@ const piRuleExecutorCreateFields = {
   linkedTaskId: z.string().trim().min(1).max(64).nullable().optional(),
   /** template 模式：到点按模板建任务（ADR-0090）；`null` / 缺省 = 不用模板。 */
   template: piTaskTemplateSchema.nullable().optional(),
-  completionCriteria: piExecutorCompletionCriteriaSchema.optional(),
 };
 
 export const piRuleCreateSchema = z.object({
@@ -749,7 +695,6 @@ export const piRuleUpdateSchema = z.object({
   enabled: z.boolean().optional(),
   linkedTaskId: z.string().trim().min(1).max(64).nullable().optional(),
   template: piTaskTemplateSchema.nullable().optional(),
-  completionCriteria: piExecutorCompletionCriteriaSchema.nullable().optional(),
 });
 
 /**
@@ -780,7 +725,7 @@ export const PI_ACTION_FLAGS = [
 
 /**
  * source 四值：agent = 自动写工具；user = 后台人工（含回滚）；cron = 定时触发；
- * rule = 执行器按判据自动闭环（ADR-0090，区别于人确认的 `user`）。
+ * rule = 执行器跑完一轮后自动闭环（ADR-0091，区别于人确认的 `user`）。
  */
 export type PiActionSource = "agent" | "user" | "cron" | "rule";
 

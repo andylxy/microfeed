@@ -3,6 +3,7 @@ import type {
   AccountPasskeySummary,
   AccountSessionSummary,
 } from "@/shared/Account";
+import {toInstant} from "@/shared/DateTime";
 
 interface SessionRow {
   createdAt: Date | string;
@@ -22,12 +23,13 @@ interface PasskeyRow {
   name: string | null;
 }
 
-function isoDate(value: Date | string | null): string | null {
-  if (value === null) return null;
-  const date = value instanceof Date ? value : new Date(value);
-  return Number.isNaN(date.getTime()) ? null : date.toISOString();
-}
-
+/**
+ * 会话列表。时间列由 better-auth 写，实际出现过 ISO 8601、`YYYY-MM-DD HH:MM:SS`
+ * （`T19`）与 `YYYY-MM-DD HH:MM:SS.SSS`（`T23`）三种写法（ADR-0088「例外②」），
+ * 所以：显示走 `toInstant`（三种都认，且对不带时区标记的写法补 `Z` 按 UTC 解析，
+ * 直接 `new Date(值)` 会按运行时本地时区解释），排序走 `unixepoch()`（把值解析成
+ * 秒再比，不让字符串分隔符参与比较）。
+ */
 export async function listAccountSessions(
   database: D1Database,
   userId: string,
@@ -38,15 +40,15 @@ export async function listAccountSessions(
      FROM "auth_session"
      WHERE "userId" = ?1 AND unixepoch("expiresAt") > unixepoch()
      ORDER BY CASE WHEN "id" = ?2 THEN 0 ELSE 1 END,
-       "updatedAt" DESC, "createdAt" DESC`,
+       unixepoch("updatedAt") DESC, unixepoch("createdAt") DESC`,
   ).bind(userId, currentSessionId ?? "").all<SessionRow>();
   return rows.results.map((row) => ({
-    createdAt: isoDate(row.createdAt) ?? "",
+    createdAt: toInstant(row.createdAt) ?? "",
     current: row.id === currentSessionId,
-    expiresAt: isoDate(row.expiresAt) ?? "",
+    expiresAt: toInstant(row.expiresAt) ?? "",
     id: row.id,
     ipAddress: row.ipAddress,
-    updatedAt: isoDate(row.updatedAt) ?? "",
+    updatedAt: toInstant(row.updatedAt) ?? "",
     userAgent: row.userAgent,
   }));
 }
@@ -89,7 +91,7 @@ export async function listAccountPasskeys(
   ).bind(userId).all<PasskeyRow>();
   return rows.results.map((row) => ({
     backedUp: Boolean(row.backedUp),
-    createdAt: isoDate(row.createdAt),
+    createdAt: toInstant(row.createdAt),
     deviceType: row.deviceType,
     id: row.id,
     name: row.name?.trim() || "Passkey",

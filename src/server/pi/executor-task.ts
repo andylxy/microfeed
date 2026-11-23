@@ -1,10 +1,10 @@
 /**
- * 执行器任务模块（ADR-0090）：规则按模板建任务 + 判据成立时自动闭环。
+ * 执行器任务模块（ADR-0089 / ADR-0091）：规则按模板建任务 + 本轮跑成功即闭环。
  *
  * 两个动作都发生在 cron 里、无人监督，所以每个写入都自带「幂等条件 + 审计留痕」：
  * - 建任务：同一规则同一周期只建一条（唯一索引 `pi_task_idempotency` 硬保证）。
  * - 标 done：`completed_at IS NULL` 保证只成功一次，审计 `source='rule'`
- *   与人工确认的 `source='user'` 区分开，事后能追「这条 done 是机器判据还是人点头」。
+ *   与人工确认的 `source='user'` 区分开，事后能追「这条 done 是机器判的还是人点的」。
  *
  * 「哪条规则完成的」怎么追：`pi_action_log` 没有规则列，也不该为它加一列（宽表膨胀）。
  * 链路是 `pi_rule_run`（run 自带 `rule_id`，其 `result` 里写了目标任务 id）→ `pi_task`。
@@ -18,7 +18,7 @@ import {
   computeIdempotencyKey,
   computeTemplateDueAt,
   renderTemplateTitle,
-} from "@/shared/PiCompletionCriteria";
+} from "@/shared/PiTaskTemplate";
 import {randomShortUUID} from "@/shared/StringUtils";
 import {prepareActionLog, snapshotFullRow} from "./action-log";
 import {createTask, findTaskByIdempotencyKey, prepareUsage} from "./store";
@@ -54,17 +54,15 @@ export async function ensureTemplateTask(
     priority: template.priority,
     dueAt: computeTemplateDueAt(template.dueInDays, now),
     projectKey: template.projectKey,
-    // ADR-0090 G4：模板显式声明的开关继承到任务上，不做隐式缺省。
     sourceRuleId: rule.id,
-    autoCompletable: template.autoCompletable,
     idempotencyKey,
   });
 }
 
 /**
- * 判据成立时把任务标 done（ADR-0090 D5）。
+ * 本轮跑成功后把任务标 done（ADR-0091）。
  *
- * 单 `db.batch`：标 done + 审计 + 用量。审计 `source='rule'`——它是「机器判据成立」，
+ * 单 `db.batch`：标 done + 审计 + 用量。审计 `source='rule'`——它是「机器按规则收口」，
  * 区别于 `confirmTaskComplete` 的 `source='user'`（人点头确认）。审计里的 `target_id`
  * 是任务 id，任务的 `ext1` 本身就是来源规则 id，来源链路完整。
  *
@@ -73,7 +71,7 @@ export async function ensureTemplateTask(
  * 保证 UPDATE 真成功才留审计；同一秒的极端并发最多多写一条同源审计，不产生错误数据。
  *
  * 同一批里还会把该任务未决的完成提议置 `cancelled`：agent 常常先 `proposeTaskComplete`
- * 再被后判自动闭环，留着那条待确认会让人点「确认」时撞版本冲突。取消语句同样以
+ * 再被本轮自动闭环，留着那条待确认会让人点「确认」时撞版本冲突。取消语句同样以
  * 「本批刚写的审计行存在」为条件，自动完成没发生就不动任何待确认。
  */
 export async function completeTaskByRule(

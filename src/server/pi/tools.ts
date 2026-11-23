@@ -1,13 +1,14 @@
 /**
- * Pi 助手工具层（ADR-0077 D3）：14 只读（含 timeNow）+ 6 自动写 + 2 提议
- * （proposeRuleChange / proposeTaskComplete），共 22 个工具。
+ * Pi 助手工具层（ADR-0077 D3）：14 只读（含 timeNow）+ 5 自动写 + 2 提议
+ * （proposeRuleChange / proposeTaskComplete），共 21 个工具。
+ * 执行器另有 5 个工具的白名单（`PI_EXECUTOR_TOOL_NAMES`），只在那条路径装配，不进对话全量集。
  *
  * 三条硬约束：
- * 1. **账号隔离靠闭包**——`ownerUserId` 由 DO 在装配时传入并固化，22 个工具的参数
+ * 1. **账号隔离靠闭包**——`ownerUserId` 由 DO 在装配时传入并固化，21 个工具的参数
  *    schema 里**没有** ownerUserId 字段，模型无法通过参数越权读写别的账号。
  * 2. **只查 7 张内容表 + `pi_*` 业务表**，不碰 `items` / `channels` / `ext_category` /
  *    `ext_book_stats` / `ext_book_status`（对照 `check-front-site-decoupling.ts:76-103` 的
- *    禁用表与 `CONTENT_TABLES` 正面清单）。`ming_ci` 属正面清单但 22 个工具清单里没有
+ *    禁用表与 `CONTENT_TABLES` 正面清单）。`ming_ci` 属正面清单但 21 个工具清单里没有
  *    名词工具，故不查。
  * 3. **自动写不单独成事务**——目标表写 + `prepareActionLog` + `prepareUsage` 塞进同一个
  *    `db.batch`，任一步失败整批回滚；`flag` 由 `resolveFlag()` 判定。
@@ -52,7 +53,7 @@ import {AppError} from "@/shared/errors";
 /** 扩展名：registry 内唯一；`HarnessSettings.extensions` 缺省时「已安装即选中」。 */
 export const PI_TOOL_EXTENSION = "pi.tools";
 
-/** 22 个工具的名单（测试与文档的单一真源）。ADR-0089 新增 proposeTaskComplete，ADR-0090 新增 writeTaskUpdate。 */
+/** 21 个工具的名单（对话全量集的单一真源）。ADR-0089 新增 proposeTaskComplete。 */
 export const PI_TOOL_NAMES = [
   "timeNow",
   "catalogSearchBooks",
@@ -72,10 +73,21 @@ export const PI_TOOL_NAMES = [
   "writeFactCorrect",
   "writeNote",
   "writeTask",
-  "writeTaskUpdate",
   "writeTaskComplete",
   "proposeRuleChange",
   "proposeTaskComplete",
+] as const;
+
+/**
+ * 执行器白名单的名单（ADR-0090 D4）。`writeTaskUpdate` 只在这里出现——对话全量集不装它，
+ * 人改任务内容走后台表单，不需要助手代劳。
+ */
+export const PI_EXECUTOR_TOOL_NAMES = [
+  "timeNow",
+  "taskList",
+  "writeTask",
+  "writeTaskUpdate",
+  "writeTaskComplete",
 ] as const;
 
 const LIST_LIMIT = 20;
@@ -335,7 +347,7 @@ function taskListTool(context: PiToolContext) {
           "ORDER BY due_at, priority DESC LIMIT ?",
         bind);
       // description 必须带出来：清单型任务（- [ ] / - [x]）的勾选状态只在说明里，
-      // 不给说明 agent 既无法判断还差哪几项，也写不出正确的 writeTaskUpdate。
+      // 不给说明 agent 无法判断还差哪几项，也就无法决定这一轮该拆出什么后续任务。
       // 20 条 × 1200 字上限，避免把一整页长文塞进上下文。
       const entries = rows.map((row) => ({
         ...row,
@@ -714,34 +726,36 @@ function writeTaskCompleteTool(context: PiToolContext) {
 }
 
 /**
- * writeTaskUpdate：改一条已存在任务的内容字段（标题 / 说明 / 截止 / 优先级）。
+ * writeTaskUpdate：改一条已存在任务的标题 / 优先级（**只有执行器用它**，ADR-0090 D4）。
  *
- * 为什么必须有它（ADR-0090 D4 的立论基础）：执行器白名单里 `writeTask` 只会**新建**，
- * 动不了目标任务本身。少了这个工具，`checklistComplete` 判据的「后判」永远等不到
- * `description` 被勾选——那条通道是死的。
+ * 为什么需要它：执行器白名单里 `writeTask` 只会**新建**，动不了目标任务本身；执行器至少要能
+ * 修订目标的标题与优先级，否则「把任务往前推」只剩下新建一堆新任务。
  *
- * **刻意只给内容字段、不给 status**：完成由判据判定（ADR-0090 D4），执行器不持有任何
- * 能改状态的工具。
+ * **刻意不开放 `description` 与 `dueAt`**（ADR-0091）：这两列归人维护——清单在任务页勾、
+ * 截止由人设。执行器只负责修订标题与优先级，不碰任务的内容与时间口径。
+ *
+ * 也不给 `status`：标完成走独立的 `writeTaskComplete` 工具，这个工具只修订标题/优先级。
  */
 function writeTaskUpdateTool(context: PiToolContext) {
   const {db, ownerUserId} = context;
   return defineTool({
     name: "writeTaskUpdate",
     description:
-      "更新一条已存在任务的标题 / 说明 / 截止时间 / 优先级（自动记审计）。不能改状态：完成由系统按判据判定。",
+      "改一条已存在任务的标题或优先级（自动记审计）。说明里的清单项与截止时间归人维护，" +
+      "你没有改它们的工具；也不能改状态：这一轮跑完系统会自动把目标任务标完成。",
     parameters: obj({
       id: str({description: "pi_task.id", minLength: 1, maxLength: 11}),
       title: opt(str({description: "新标题", minLength: 1, maxLength: 200})),
-      description: opt(str({description: "新的补充说明（整段替换，勾选清单也走这里）", maxLength: 5000})),
-      dueAt: opt(str({
-        description: "截止时间（UTC），形如 2026-12-01 09:00:00 或 2026-12-01",
-        maxLength: 40,
-      })),
       priority: opt(oneOf(PI_TASK_PRIORITIES, {
         description: "优先级：low / medium / high / urgent",
       })),
     }),
     execute: async (args) => {
+      // 两个可写字段都没给就地崩，与同函数 notFound / done 的处置保持一致：返回一句「没有可改
+      // 字段」的安慰文本会让模型以为改成功了。
+      if (args.title === undefined && args.priority === undefined) {
+        throw new AppError(PI_ERRORS.invalidInput, 400);
+      }
       const before = await db.prepare(
         "SELECT title, description, status, priority, due_at, project_key, completed_at FROM pi_task " +
           "WHERE owner_user_id = ? AND id = ?",
@@ -751,23 +765,16 @@ function writeTaskUpdateTool(context: PiToolContext) {
         throw new AppError(PI_ERRORS.invalidInput, 400);
       }
       const now = nowIso();
-      const dueAtProvided = args.dueAt !== undefined;
-      // 与 writeTaskTool 同一口径：非规范写法归一成 T19，无法解析直接拒。
-      const dueAt = dueAtProvided ? normalizeDueAt(args.dueAt ?? "") : nullableText(before.due_at);
-      if (dueAtProvided && dueAt === null) {
-        throw new Error("dueAt 无法解析，请用 2026-12-01 或 2026-12-01 09:00:00（UTC）");
-      }
       const title = args.title ?? String(before.title ?? "");
-      const description = args.description ?? String(before.description ?? "");
       const priorityValue = args.priority === undefined
         ? Number(before.priority ?? 0)
         : PI_TASK_PRIORITY_VALUE[args.priority];
-      const after = {...before, title, description, due_at: dueAt, priority: priorityValue};
+      const after = {...before, title, priority: priorityValue};
       await db.batch([
         db.prepare(
-          "UPDATE pi_task SET title = ?, description = ?, due_at = ?, priority = ?, updated_at = ? " +
+          "UPDATE pi_task SET title = ?, priority = ?, updated_at = ? " +
             "WHERE owner_user_id = ? AND id = ? AND status <> 'done'",
-        ).bind(title, description, dueAt, priorityValue, now, ownerUserId, args.id),
+        ).bind(title, priorityValue, now, ownerUserId, args.id),
         // 审计只在本次 UPDATE 真的改了行时写（并发下第二次不留假记录）。
         ...auditAndUsage(context, now, {
           tool: "writeTaskUpdate", targetTable: "pi_task", targetId: args.id, before, after,
@@ -853,8 +860,8 @@ function ruleProposalTool(context: PiToolContext) {
  * 不直接写库——生成一条待确认动作，人确认才真正标 done。
  *
  * 与 writeTaskComplete（直接落库）的关键区别：本工具走 HITL，人在「规则待确认」点头才生效。
- * 执行器白名单不含本工具：后端执行计划按判据闭环，判据不成立就本轮不闭环，
- * 不开人工确认工单（ADR-0090 实施期修正）。
+ * 执行器白名单不含本工具：后端执行计划跑完一轮由系统自动标完成（ADR-0091），
+ * 不开人工确认工单。
  */
 function taskCompleteProposalTool(context: PiToolContext) {
   const {db, ownerUserId} = context;
@@ -893,22 +900,23 @@ function taskCompleteProposalTool(context: PiToolContext) {
 }
 
 /**
- * 执行器 agent 的工具白名单装配（ADR-0089 / ADR-0090）。
+ * 执行器 agent 的工具白名单装配（ADR-0089 / ADR-0091）。名单真源 `PI_EXECUTOR_TOOL_NAMES`。
  *
- * 执行器规则只管任务域：读任务（taskList）+ 新建任务（writeTask）+ 更新任务内容
- * （writeTaskUpdate）+ 时间（timeNow）。
+ * 执行器规则只管任务域：读任务（taskList）+ 新建任务（writeTask）+ 修订任务的标题/优先级
+ * （writeTaskUpdate）+ 把任务标完成（writeTaskComplete）+ 时间（timeNow）。
  *
- * **既不标 done 也不提议完成**：完成由系统按判据判定（ADR-0090 D4）。后端执行计划
- * 按 cron 无人实时驱动，判据不成立时这一轮就如实结束、等下一轮，不开人工确认工单——
- * 任务本身就是人预先确认过的意图载体，再叠一层完成确认只是把自动化变回人工队列。
- * **writeTaskUpdate 必须给**：否则执行器改不动目标任务，`checklistComplete` 判据的
- * 「后判」通道永远等不到 description 被勾选，那条路是死的（ADR-0090 D4）。
+ * **标完成双保险**：AI 干完活可自己调 `writeTaskComplete` 把目标任务标 done；即便它没调，
+ * 本轮 agent 跑成功（没抛异常）后 fireRule 仍调 `completeTaskByRule` 兜底标完成（ADR-0091）。
+ * 两条路都幂等（`completed_at IS NULL`），重复标不会重复写审计。后端执行计划按 cron 无人实时
+ * 驱动，跑完一轮就收口，不开人工确认工单——任务本身就是人预先确认过的意图载体。
+ * **不改 description / due_at**：这两列归人维护，都不在 writeTaskUpdate 的可写面里；
+ * 清单由人在任务页勾，截止由人设。
  * 越权工具（writeFact / writeNote / proposeRuleChange / proposeTaskComplete / catalog* /
  * factSearch / noteSearch）一律不给——无人监督跑，最小权限。
  *
  * 与对话 DO 用的全量集（installPiTools）各走各的装配，不互相污染。复用既有工具定义
- * （禁造轮子）：任务读写沿用 writeTaskTool / writeTaskUpdateTool，落库 + 审计 + 用量
- * 逻辑与对话工具完全一致。
+ * （禁造轮子）：任务读写沿用 writeTaskTool / writeTaskUpdateTool / writeTaskCompleteTool，
+ * 落库 + 审计 + 用量逻辑与对话工具完全一致。
  */
 export function executorToolset(context: PiToolContext) {
   return [
@@ -916,6 +924,7 @@ export function executorToolset(context: PiToolContext) {
     taskListTool(context),
     writeTaskTool(context),
     writeTaskUpdateTool(context),
+    writeTaskCompleteTool(context),
   ];
 }
 
@@ -954,7 +963,7 @@ function timeTools() {
 // ── system prompt 段 ─────────────────────────────────────────
 
 const SYSTEM_PROMPT = [
-  "你是 microfeed 后台里的个人助手，持有 22 个工具。",
+  "你是 microfeed 后台里的个人助手，持有 21 个工具。",
   "读数据：catalogSearchBooks / catalogGetBook / catalogListChapters / catalogGetReceipt /",
   "catalogGetFang / catalogGetFangBody / catalogGetYao 查书目与中医内容；",
   "factSearch / factGet / noteSearch / noteGet / taskList / ruleList 查用户自己的记忆、笔记、任务与提醒。",
@@ -980,7 +989,7 @@ function writeTools(context: PiToolContext) {
 }
 
 /**
- * 装配 22 个工具 + 1 段 system prompt 到 registry。
+ * 装配 21 个工具 + 1 段 system prompt 到 registry。
  *
  * `ownerUserId` 由 DO 在首次 RPC 时传入并固化进闭包；同一 DO 实例上二次传入不同账号
  * 由 `PiAssistant.claimOwner()` 拒掉，工具层只负责「拿到的账号就是唯一账号」。

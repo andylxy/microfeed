@@ -17,7 +17,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import {Badge, type BadgeTone} from "@/components/ui/badge";
 import {Button} from "@/components/ui/button";
-import {CalendarDays, Check, CheckCircle2, Circle, CircleAlert, CircleDot, Flag, LoaderCircleIcon, Pencil, Plus, Trash2, Workflow, Zap} from "lucide-react";
+import {CalendarDays, Check, CheckCircle2, Circle, CircleAlert, CircleDot, Flag, LoaderCircleIcon, Pencil, Plus, Trash2, Workflow} from "lucide-react";
 
 import {showToast} from "@/client/ToastUtils";
 import {toEpochMs, toInstant} from "@/shared/DateTime";
@@ -146,11 +146,6 @@ export function PiTaskTab({canDeleteTask = false}: {canDeleteTask?: boolean}) {
   const [editing, setEditing] = useState<PiTask | null>(null);
   const [creating, setCreating] = useState(false);
   const [togglingId, setTogglingId] = useState<string | null>(null);
-  /**
-   * 自动完成开关的飞行中任务 id（ADR-0090 D6）。同一时刻只放一个请求出去：置位期间所有行的
-   * 开关按钮都禁用、handler 也早退，避免连点把 `autoCompletable` 翻成与界面不一致的状态。
-   */
-  const [autoTogglingId, setAutoTogglingId] = useState<string | null>(null);
   const [addedTab, setAddedTab] = useState<Record<string, TaskFilter>>({});
   const [confirmTask, setConfirmTask] = useState<PiTask | null>(null);
   // 行尾删除按钮的确认框；仅超管（canDeleteTask）可见入口，未完成与已完成行都可能有。
@@ -235,30 +230,6 @@ export function PiTaskTab({canDeleteTask = false}: {canDeleteTask?: boolean}) {
       setTogglingId(null);
     }
   }, [load, t, togglingId]);
-
-  /**
-   * 切换任务的「允许自动完成」开关（ADR-0090 D6）。
-   *
-   * 只写 `autoCompletable`，不动来源规则（`ext1` 是事实记录，不给用户改）。
-   * 打开后仍需规则的机检判据成立才会自动标 done；判据是 `manual` 时开了也只走人确认。
-   */
-  const toggleAutoCompletable = useCallback(async (task: PiTask) => {
-    if (autoTogglingId !== null) return;
-    setAutoTogglingId(task.id);
-    try {
-      const res = await fetch(ADMIN_URLS.ajaxPiTask(task.id), {
-        method: "PUT",
-        headers: {"content-type": "application/json"},
-        body: JSON.stringify({autoCompletable: !task.autoCompletable}),
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      await load();
-    } catch {
-      showToast(t("common.networkError"), "error");
-    } finally {
-      setAutoTogglingId(null);
-    }
-  }, [autoTogglingId, load, t]);
 
   /** 完成确认框里点确认：只写 done。完成入口是行尾「完成」按钮，角标不可点，无退回待办路径。 */
   const completeConfirmedTask = useCallback(async () => {
@@ -360,13 +331,6 @@ export function PiTaskTab({canDeleteTask = false}: {canDeleteTask?: boolean}) {
                 {t("pi.tasks.sourceRule", {id: task.sourceRuleId})}
               </span>
             ) : null}
-            {/* 自动完成开关状态（ADR-0090 D6）：开了只代表「允许」，仍需规则判据成立才真自动完成。 */}
-            {task.autoCompletable ? (
-              <span className="inline-flex items-center gap-1 text-primary">
-                <Zap className="size-3" />
-                {t("pi.tasks.autoCompletableBadge")}
-              </span>
-            ) : null}
           </span>
         </Button>
         {highPriority ? (
@@ -397,24 +361,6 @@ export function PiTaskTab({canDeleteTask = false}: {canDeleteTask?: boolean}) {
               onClick={() => setConfirmTask(task)}
             >
               <Check className="size-4" />
-            </Button>
-            {/* 自动完成开关（ADR-0090 D6）：只对未完成任务开放，点击即切换并刷新。 */}
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              disabled={autoTogglingId !== null}
-              className={cn(
-                "mt-0.5 shrink-0",
-                task.autoCompletable
-                  ? "text-primary hover:text-primary"
-                  : "text-muted-foreground hover:text-primary",
-              )}
-              aria-label={t("pi.tasks.autoCompletableToggle")}
-              title={t("pi.tasks.autoCompletableHint")}
-              onClick={() => void toggleAutoCompletable(task)}
-            >
-              <Zap className="size-4" />
             </Button>
             {canDeleteTask ? deleteButton : null}
           </>

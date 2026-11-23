@@ -15,6 +15,7 @@ import type {
   BookInfoAdmin,
   BookInfoInput,
 } from "@/shared/BookInfo";
+import {nowIso} from "@/shared/DateTime";
 
 function asText(value: unknown): string {
   return typeof value === "string" ? value : value == null ? "" : String(value);
@@ -33,10 +34,6 @@ function nullableInt(value: unknown): number | null {
   if (value == null) return null;
   const n = toInt(value, Number.NaN);
   return Number.isFinite(n) ? n : null;
-}
-
-function nowIso(): string {
-  return new Date().toISOString().replace("T", " ").slice(0, 19);
 }
 
 /** snake_case 行 → 看板形状。`isDeleted` 由 `deleted_at` 派生。 */

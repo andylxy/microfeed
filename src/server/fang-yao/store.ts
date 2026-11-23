@@ -30,6 +30,7 @@ import type {
   FangYaoBodyInput,
   FangYaoInput,
 } from "@/shared/FangYao";
+import {nowIso} from "@/shared/DateTime";
 
 function asText(value: unknown): string {
   return typeof value === "string" ? value : value == null ? "" : String(value);
@@ -49,10 +50,6 @@ function toInt(value: unknown, fallback: number): number {
     return Number.isFinite(n) ? n : fallback;
   }
   return fallback;
-}
-
-function nowIso(): string {
-  return new Date().toISOString().replace("T", " ").slice(0, 19);
 }
 
 /** 合并式更新字段：`undefined` 保持原值，`null`/空值显式清空，否则取新值。

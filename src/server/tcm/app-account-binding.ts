@@ -98,7 +98,7 @@ export async function appGetAccountBindings(
 
   const bindings = await database.prepare(
     'SELECT "providerId" AS provider, "createdAt" FROM "auth_account" ' +
-      'WHERE "providerId" = \'qq\' AND "userId" = ? ORDER BY "createdAt"',
+      'WHERE "providerId" = \'qq\' AND "userId" = ? ORDER BY unixepoch("createdAt")',
   ).bind(user.userId).all<{createdAt: string; provider: string}>();
 
   // 解绑前置（I14）：有没有口令决定「解绑」按钮能不能点。

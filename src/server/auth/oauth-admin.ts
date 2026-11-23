@@ -1,4 +1,5 @@
 import {MICROFEED_OAUTH_CLIENT_ID} from "@/shared/OAuth";
+import {toInstant} from "@/shared/DateTime";
 import type {
   OAuthApplicationAccessSummary,
   OAuthClientSummary,
@@ -50,16 +51,6 @@ function parseStringArray(value: string | string[] | null): string[] {
   }
 }
 
-function isoDate(value: Date | number | string | null): string | null {
-  if (value === null) return null;
-  const date = value instanceof Date
-    ? value
-    : new Date(typeof value === "number" && value < 1_000_000_000_000
-      ? value * 1000
-      : value);
-  return Number.isNaN(date.getTime()) ? null : date.toISOString();
-}
-
 export async function listOAuthClients(
   database: D1Database,
   userId: string,
@@ -68,11 +59,11 @@ export async function listOAuthClients(
     `SELECT "clientId", "createdAt", "name", "public", "redirectUris", "scopes"
      FROM "oauth_client"
      WHERE "userId" = ?1
-     ORDER BY "createdAt" DESC, "clientId" ASC`,
+     ORDER BY unixepoch("createdAt") DESC, "clientId" ASC`,
   ).bind(userId).all<OAuthClientRow>();
   return rows.results.map((row) => ({
     clientId: row.clientId,
-    createdAt: isoDate(row.createdAt),
+    createdAt: toInstant(row.createdAt),
     name: row.name?.trim() || "Unnamed OAuth app",
     public: Boolean(row.public),
     redirectUris: parseStringArray(row.redirectUris),
@@ -92,7 +83,7 @@ export async function getOAuthClientSummary(
   return row
     ? {
         clientId: row.clientId,
-        createdAt: isoDate(row.createdAt),
+        createdAt: toInstant(row.createdAt),
         name: row.name?.trim() || "Unnamed OAuth app",
         public: Boolean(row.public),
         redirectUris: parseStringArray(row.redirectUris),
@@ -122,10 +113,10 @@ export async function listOAuthConsents(
   return rows.results.map((row) => ({
     clientId: row.clientId,
     clientName: row.clientName?.trim() || row.clientId,
-    createdAt: isoDate(row.createdAt) ?? "",
+    createdAt: toInstant(row.createdAt) ?? "",
     id: row.id,
     scopes: parseStringArray(row.scopes),
-    updatedAt: isoDate(row.updatedAt) ?? "",
+    updatedAt: toInstant(row.updatedAt) ?? "",
   }));
 }
 
@@ -191,16 +182,16 @@ export async function listOAuthApplicationAccess(
     };
     const connection: OAuthConnectionSummary = {
       active: Boolean(row.active),
-      connectedAt: isoDate(row.connectedAt) ?? "",
+      connectedAt: toInstant(row.connectedAt) ?? "",
       id: row.connectionId,
-      lastUsedAt: isoDate(row.lastUsedAt),
+      lastUsedAt: toInstant(row.lastUsedAt),
       legacy: !row.connectionId && row.clientId === MICROFEED_OAUTH_CLIENT_ID,
       name: row.connectionName?.trim() ||
         (row.clientId === MICROFEED_OAUTH_CLIENT_ID
           ? "Legacy CLI connection"
           : "Application authorization"),
       scopes: parseStringArray(row.scopes),
-      updatedAt: isoDate(row.updatedAt) ?? "",
+      updatedAt: toInstant(row.updatedAt) ?? "",
     };
     application.connections.push(connection);
     applications.set(row.clientId, application);
