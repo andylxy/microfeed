@@ -168,7 +168,8 @@ describe("fireRule：跑完一轮即完成（ADR-0091）", () => {
   it("执行器规则跑一次 agent，目标任务就标 done，不需要任何判据或开关", async () => {
     const db = emptyPiDatabase();
     const taskId = nextId("t");
-    await createTask(db, OWNER, taskId, {title: "日常性任务"});
+    // ADR-0094（D4/R5）：claim 绑定任务必须是 ai_agent，否则被类型守卫拒绝。
+    await createTask(db, OWNER, taskId, {title: "日常性任务", taskType: "ai_agent"});
     const ruleId = nextId("r");
     await createRule(db, OWNER, ruleId, {
       name: "日常执行器",

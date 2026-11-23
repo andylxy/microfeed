@@ -126,5 +126,8 @@ export function emptyPiDatabase(): PiSqliteDb {
   db.database.exec("ALTER TABLE pi_ai_provider ADD COLUMN api_key_hint TEXT");
   // 0211 的 ALTER（pi_rule.last_status）：piDdl() 只抽 CREATE，补在这里与真库一致。
   db.database.exec("ALTER TABLE pi_rule ADD COLUMN last_status TEXT");
+  // 0217 的 ALTER（ADR-0094）：pi_task.start_at / task_type，同样补在这里。
+  db.database.exec("ALTER TABLE pi_task ADD COLUMN start_at TEXT");
+  db.database.exec("ALTER TABLE pi_task ADD COLUMN task_type TEXT NOT NULL DEFAULT 'normal'");
   return db;
 }

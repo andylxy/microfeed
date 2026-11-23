@@ -35,6 +35,7 @@ import type {
   PiTaskPriority,
   PiTaskStatus,
   PiTaskTemplate,
+  PiTaskType,
 } from "@/shared/Pi";
 import {
   PI_DO_NAME_PREFIX,
@@ -54,7 +55,7 @@ import {
 } from "@/shared/Pi";
 import {PI_FACT_FTS_TABLE, PI_NOTE_FTS_TABLE, toFtsPhrase} from "@/shared/ItemSearchSql";
 import {PI_TIMEZONE} from "@/shared/PiSchedule";
-import {nowIso, toDayKey, toIso} from "@/shared/DateTime";
+import {nowIso, toDayKey, toIso, todayUtcStart} from "@/shared/DateTime";
 
 /** 行解码共用的两个取值函数：`action-log` / `pending-actions` 也 import 这里。 */
 export function asText(value: unknown): string {
@@ -893,6 +894,11 @@ export async function deleteProject(db: PiDb, ownerUserId: string, id: string): 
 
 // ── 任务（pi_task）───────────────────────────────────────────
 
+/** 任务类型读侧回落（ADR-0094 D4）：未知值一律按 normal，与 status/priority 的回落惯例一致。 */
+function piTaskTypeFromDb(value: unknown): PiTaskType {
+  return value === "ai_agent" ? "ai_agent" : "normal";
+}
+
 function rowToTask(row: Record<string, unknown>): PiTask {
   const status = asText(row.status);
   return {
@@ -901,7 +907,9 @@ function rowToTask(row: Record<string, unknown>): PiTask {
     description: asText(row.description),
     status: status === "done" || status === "in_progress" ? status : "todo",
     priority: piTaskPriorityFromDb(Number(row.priority ?? 0)),
+    startAt: nullableText(row.start_at),
     dueAt: nullableText(row.due_at),
+    taskType: piTaskTypeFromDb(row.task_type),
     projectKey: asText(row.project_key),
     completedAt: nullableText(row.completed_at),
     createdAt: asText(row.created_at),
@@ -972,10 +980,15 @@ export async function listDueTasksForExecutor(
   nowText: string,
   limit: number,
 ): Promise<PiTask[]> {
+  // ADR-0094（D1/D4）：只捞 AI Agent 任务（task_type='ai_agent'），且必须有非空任务内容
+  // 作为发给 AI 的指令（R1）——空内容任务进批次只会烧 5×12 次无效 AI 调用/轮。
+  // 索引 pi_task_owner (owner_user_id, status, due_at) 覆盖前三列，task_type/description 为残留过滤；
+  // 存量 ai_agent 基数低，不另建索引（R2）。
   const result = await db.prepare(
     "SELECT * FROM pi_task " +
       "WHERE owner_user_id = ? AND status IN ('todo', 'in_progress') " +
       "AND due_at IS NOT NULL AND due_at <= ? " +
+      "AND task_type = 'ai_agent' AND description <> '' " +
       "ORDER BY priority DESC, due_at ASC LIMIT ?",
   ).bind(ownerUserId, nowText, limit).all();
   return (result.results ?? []).map(rowToTask);
@@ -993,7 +1006,17 @@ export async function createTask(
   db: PiDb,
   ownerUserId: string,
   id: string,
-  input: {title: string; description?: string; priority?: PiTaskPriority; dueAt?: string | null; projectKey?: string; sourceRuleId?: string | null; idempotencyKey?: string | null},
+  input: {
+    title: string;
+    description?: string;
+    priority?: PiTaskPriority;
+    startAt?: string | null;
+    dueAt?: string | null;
+    taskType?: PiTaskType;
+    projectKey?: string;
+    sourceRuleId?: string | null;
+    idempotencyKey?: string | null;
+  },
 ): Promise<PiTask> {
   const now = nowIso();
   // ADR-0089（T05）：任务 ext1 = 来源规则 id。
@@ -1001,13 +1024,19 @@ export async function createTask(
   const sourceRuleId = input.sourceRuleId ?? null;
   // ADR-0090（D2）：ext3 = 幂等键，由 ensureTemplateTask 算好传进来。
   const idempotencyKey = input.idempotencyKey ?? null;
+  // ADR-0094（D1/D4）：3 个建任务入口中 2 个绕过 schema（模板、AI 工具），
+  // 缺省值必须在 store 这层兜底，否则 start_at 落 NULL、task_type 依赖 DDL DEFAULT。
+  const startAt = input.startAt ?? todayUtcStart();
+  const taskType = input.taskType ?? "normal";
   const task: PiTask = {
     id,
     title: input.title,
     description: input.description ?? "",
     status: "todo",
     priority: input.priority ?? "low",
+    startAt,
     dueAt: input.dueAt ?? null,
+    taskType,
     projectKey: input.projectKey ?? "",
     completedAt: null,
     createdAt: now,
@@ -1016,10 +1045,11 @@ export async function createTask(
     idempotencyKey,
   };
   await db.prepare(
-    "INSERT INTO pi_task (id, owner_user_id, title, description, status, priority, due_at, project_key, ext1, ext3, created_at, updated_at) VALUES (?, ?, ?, ?, 'todo', ?, ?, ?, ?, ?, ?, ?)",
+    "INSERT INTO pi_task (id, owner_user_id, title, description, status, priority, start_at, due_at, task_type, project_key, ext1, ext3, created_at, updated_at) "
+      + "VALUES (?, ?, ?, ?, 'todo', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
   ).bind(
     id, ownerUserId, task.title, task.description, PI_TASK_PRIORITY_VALUE[task.priority],
-    task.dueAt, task.projectKey, sourceRuleId ?? "",
+    task.startAt, task.dueAt, task.taskType, task.projectKey, sourceRuleId ?? "",
     serializeIdempotencyKey(idempotencyKey), now, now,
   ).run();
   return task;
@@ -1048,7 +1078,9 @@ export async function updateTask(
   id: string,
   patch: {
     description?: string;
+    startAt?: string | null;
     dueAt?: string | null;
+    taskType?: PiTaskType;
     priority?: PiTaskPriority;
     projectKey?: string;
     status?: PiTaskStatus;
@@ -1062,18 +1094,20 @@ export async function updateTask(
   const description = patch.description === undefined ? current.description : patch.description;
   const status = patch.status === undefined ? current.status : patch.status;
   const priority = patch.priority === undefined ? current.priority : patch.priority;
+  const startAt = patch.startAt === undefined ? current.startAt : patch.startAt;
   const dueAt = patch.dueAt === undefined ? current.dueAt : patch.dueAt;
+  const taskType = patch.taskType === undefined ? current.taskType : patch.taskType;
   const projectKey = patch.projectKey === undefined ? current.projectKey : patch.projectKey;
   // 状态切到 done 时记完成时间；切离 done 清空，避免已完成标记残留在待办行上。
   const completedAt = status === "done" ? (current.completedAt ?? now) : null;
   await db.prepare(
-    "UPDATE pi_task SET title = ?, description = ?, status = ?, completed_at = ?, priority = ?, due_at = ?, project_key = ?, updated_at = ? WHERE owner_user_id = ? AND id = ?",
+    "UPDATE pi_task SET title = ?, description = ?, status = ?, completed_at = ?, priority = ?, start_at = ?, due_at = ?, task_type = ?, project_key = ?, updated_at = ? WHERE owner_user_id = ? AND id = ?",
   ).bind(
     title, description, status, completedAt, PI_TASK_PRIORITY_VALUE[priority],
-    dueAt, projectKey, now, ownerUserId, id,
+    startAt, dueAt, taskType, projectKey, now, ownerUserId, id,
   ).run();
   return {
-    ...current, title, description, status, completedAt, priority, dueAt, projectKey,
+    ...current, title, description, status, completedAt, priority, startAt, dueAt, taskType, projectKey,
     updatedAt: now,
   };
 }

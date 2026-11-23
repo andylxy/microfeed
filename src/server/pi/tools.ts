@@ -24,7 +24,7 @@
 import {defineExtension, defineTool, section} from "@earendil-works/pi-durable";
 import type {Registry} from "@earendil-works/pi-durable";
 import {bool, int, obj, oneOf, opt, str} from "@earendil-works/pi-schema";
-import {DAY_KEY_LENGTH} from "@/shared/DateTime";
+import {DAY_KEY_LENGTH, todayUtcStart} from "@/shared/DateTime";
 import {PI_TIMEZONE, tzOffsetMinutes} from "@/shared/PiSchedule";
 import {randomShortUUID} from "@/shared/StringUtils";
 import {normalizeDueAt} from "@/shared/PiDueAt";
@@ -658,23 +658,27 @@ function writeTaskTool(context: PiToolContext) {
       if (args.dueAt !== undefined && dueAt === null) {
         throw new Error("dueAt 无法解析，请用 2026-12-01 或 2026-12-01 09:00:00（UTC）");
       }
+      // ADR-0094（D1/D4）：AI 工具绕过 Zod schema，新字段在此显式补默认值。
+      // start_at 取当天 UTC 零点（与 store.createTask / 迁移 0217 同口径），task_type 普通任务。
       const row = {
         title: args.title,
         description: args.description ?? "",
         status: "todo",
         priority: PI_TASK_PRIORITY_VALUE[priority],
+        start_at: todayUtcStart(),
         due_at: dueAt,
+        task_type: "normal",
         project_key: args.projectKey ?? "",
         completed_at: null,
       };
       // 纯 INSERT（随机 id）：约束冲突时 D1 直接抛错，不存在 0 行写入的返回路径。
       await db.batch([
         db.prepare(
-          "INSERT INTO pi_task (id, owner_user_id, title, description, status, priority, due_at, project_key, created_at, updated_at) " +
-            "VALUES (?, ?, ?, ?, 'todo', ?, ?, ?, ?, ?)",
+          "INSERT INTO pi_task (id, owner_user_id, title, description, status, priority, start_at, due_at, task_type, project_key, created_at, updated_at) "
+            + "VALUES (?, ?, ?, ?, 'todo', ?, ?, ?, ?, ?, ?, ?)",
         ).bind(
           id, ownerUserId, row.title, row.description, row.priority,
-          row.due_at, row.project_key, now, now,
+          row.start_at, row.due_at, row.task_type, row.project_key, now, now,
         ),
         ...auditAndUsage(context, now, {
           tool: "writeTask", targetTable: "pi_task", targetId: id, before: null, after: row,

@@ -66,6 +66,7 @@
 - 架构决策先写 ADR 再引用（`check-adr.ts` 扫 migrations 注释里的 `ADR-NNNN`）；ADR 状态只有 `Accepted`(+括注) / `Proposed`，编号空间在 `docs/novel-cms/adr/`。
 - 权限码三镜像 = `Constants.ts` + `rbac/seed.ts` + migration；快照唯一入口 `rbac/snapshot.ts`，改真源写入点须同批 `db.batch` 重算；板子租约必须放行 `*`。
 - 加页面 ≠ 加权限码：新增页面必做 `AdminPageGuards.ts` 登记；守卫码管打开，`ext_permission_nodes` 管侧栏。扩展点速查见根 `AGENTS.md` §5。
+- **Pi 执行器收口只有一条规则（ADR-0091，2026-11-22 第六轮推翻判据机器）**：本轮 agent 跑成功（没抛异常）即 `completeTaskByRule` 标 done。**没有「完成判据」这个概念**——四态判据 DSL / `autoCompletable` 开关 / 预判·后判双通道 / 判据输入列归人那套整体废除（ADR-0090 已 Superseded）。参照系 talorys：automation 与 task 完全解耦、无判据概念。保留：G1-a 空闲闸门、`completeTaskByRule` 幂等+审计 `source='rule'`+同批取消未决提议、`writeTaskUpdate` 只开放 `title`/`priority`（理由从「判据输入归人」改为**「说明/截止时间归人维护」**，边界独立成立）。`ext2`（判据 JSON / 自动完成开关）已退役，迁移 0215 清空存量。工具名单双真源：`PI_TOOL_NAMES`（对话 21）+ `PI_EXECUTOR_TOOL_NAMES`（执行器 4），加工具必须同时改装配与测试断言。风险：只证明跑成功、不判断干了多少活。
 - 「超管」判定 = `hasPermission(locals, PERMISSION_CODES.WILDCARD)`；无 `isSuperAdmin` 助手。UI 显隐写操作：astro frontmatter 服务端算 `canXxx` 传 prop，React 只按 prop 渲染，端点仍走 `:manage` 守卫二次鉴权。
 - 本地 D1 真库在 `.microfeed/instances/<name>/local-state/`，操作实例库必须同时带 `--persist-to` 与 instance 的 `--config`；`yarn manage` 默认远程生产库，本地须 `--local`。参数见 `docs/agents/local-env.md`。
 - 本地 E2E 验证账号 = `probe-admin@local.test`（口令只在用户级记忆，勿写本项目记忆以免进 git）。用户本人本地账号 = `xi.ernest@gmail.com`。Pi 全系**只按 `owner_user_id` 隔离、无租户层**；造「给用户看效果」的数据必须挂用户本人账号，挂 probe-admin 下用户自己登录后必然 0 条（已踩）。

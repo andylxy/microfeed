@@ -226,13 +226,24 @@ export type PiTaskStatus = "todo" | "in_progress" | "done";
 /** 任务优先级四档（ADR-0084）：DB 存 0/3/6/9，API 层收发枚举。 */
 export type PiTaskPriority = "low" | "medium" | "high" | "urgent";
 
+/**
+ * 任务分类（ADR-0094 D4）：ai_agent = AI Agent 任务，执行器跑 agent 处理；
+ * normal = 普通任务，执行器跳过、留给人做。DB 无 CHECK 约束，未知值读侧回落 normal。
+ */
+export type PiTaskType = "ai_agent" | "normal";
+export const PI_TASK_TYPES = ["ai_agent", "normal"] as const;
+
 export interface PiTask {
   id: string;
   title: string;
   description: string;
   status: PiTaskStatus;
   priority: PiTaskPriority;
+  /** 计划开始时间（ADR-0094 D1，T19/UTC）；历史任务由迁移 0217 回填，运行期写路径显式写入。 */
+  startAt: string | null;
   dueAt: string | null;
+  /** 任务分类（ADR-0094 D4），缺省 normal。 */
+  taskType: PiTaskType;
   projectKey: string;
   completedAt: string | null;
   createdAt: string;
@@ -630,22 +641,45 @@ const piDueAtSchema = z.string().trim().max(40).transform((value, context) => {
   return normalized;
 });
 
+/**
+ * 必填时间字段（ADR-0094 D1 / R6）：`piDueAtSchema` 把空串转成 null，
+ * 直接用在必填字段上会让 `""` 静默落 NULL、前端分组对 NULL 恒 false。
+ * 这里在 transform 之后拒 null，空串与 null 一律 400。
+ */
+const piRequiredDueAtSchema = piDueAtSchema.refine((value): value is string => value !== null, {
+  message: "time is required",
+});
+
+/**
+ * start_at <= due_at 交叉校验（ADR-0094 D4 / R7）：两个字段都非空时比对归一化后的 T19
+ * （定长 UTC 串可直接字典序比较）。只给其中一个字段时不校验——update 是 partial，
+ * 只改开始日期时由调用方带着截止日期一起做完整校验更合适；这里挡住「同一批里给全了但反了」。
+ */
+function startBeforeDue(data: {startAt?: string | null; dueAt?: string | null}): boolean {
+  const {startAt, dueAt} = data;
+  return startAt == null || dueAt == null || startAt <= dueAt;
+}
+
 export const piTaskCreateSchema = z.object({
   title: z.string().trim().min(1).max(200),
   description: z.string().max(5000).optional(),
   priority: z.enum(PI_TASK_PRIORITIES).optional(),
-  dueAt: piDueAtSchema.optional(),
+  startAt: piRequiredDueAtSchema,
+  dueAt: piRequiredDueAtSchema,
+  taskType: z.enum(PI_TASK_TYPES).optional(),
   projectKey: z.string().trim().max(64).optional(),
-});
+}).refine(startBeforeDue, {message: "start_at must not be after due_at", path: ["startAt"]});
 
 export const piTaskUpdateSchema = z.object({
   title: z.string().trim().min(1).max(200).optional(),
   description: z.string().max(5000).optional(),
   status: z.enum(PI_TASK_STATUSES).optional(),
   priority: z.enum(PI_TASK_PRIORITIES).optional(),
+  startAt: piDueAtSchema.nullable().optional(),
   dueAt: piDueAtSchema.nullable().optional(),
+  taskType: z.enum(PI_TASK_TYPES).optional(),
   projectKey: z.string().trim().max(64).optional(),
-});
+}).refine(startBeforeDue, {message: "start_at must not be after due_at", path: ["startAt"]});
 
 // ── 规则 schema ───────────────────────────────────────────────
 /** 规则类型枚举（ADR-0089 新增 `executor`）。 */

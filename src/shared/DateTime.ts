@@ -56,6 +56,16 @@ export function nowIso(): string {
   return toIso(new Date());
 }
 
+/**
+ * 当天 UTC 零点的 `T19`（ADR-0094 D1）：取 `nowIso()` 的日期部分拼 `00:00:00`。
+ * 任务 `start_at` 的缺省值——与迁移 0217 的 `date(...) || ' 00:00:00'` 同一 UTC 日界口径。
+ * 不用本地 `new Date(y,m,d,0,0,0)`：UTC+8 下本地 00:00~08:00 对应 UTC 前一天，
+ * 混用会让存储与前端分组错开一天（R8）。
+ */
+export function todayUtcStart(): string {
+  return `${nowIso().slice(0, 10)} 00:00:00`;
+}
+
 /** 当前时刻的 ISO 8601（上游 / 框架域与传输层用）。 */
 export function nowInstant(): string {
   return new Date().toISOString();

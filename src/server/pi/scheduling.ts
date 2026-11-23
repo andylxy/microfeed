@@ -69,8 +69,10 @@ export type PiAgentPromptRunner = (rule: PiRule, ownerUserId: string) => Promise
  * executor 规则的 AI 调用入口（ADR-0089 / ADR-0090）。
  *
  * 与裸 LLM `PiAgentPromptRunner` 并列：执行器挂任务域工具白名单、跑真工具循环，
- * 能读任务、调写任务工具干活。签名的 `taskId` 是**调用方已解析出的目标任务 id**
- * （claim 模式取规则绑定任务、template 模式取本期建/复用的任务），由 fireRule 保证非空。
+ * 能读任务、调写任务工具干活。签名的 `task` 是**调用方已解析出的目标任务对象**
+ * （claim 模式取规则绑定任务、template 模式取本期建/复用的任务、批次模式取当期捞到的任务），
+ * 由 fireRule 保证非空。ADR-0094（D3）从 taskId 改为完整任务：runner 要读任务的
+ * description 作为发给 AI 的指令，规则 message 只作执行器背景说明、不再下发。
  *
  * 返回 agent 干活摘要文本，与 agent_prompt 同样落 run.result。执行器持有 `writeTaskComplete`
  * 工具，可主动把目标任务标 done；它没调时，本轮跑成功（没抛异常）后由 fireRule 调
@@ -79,7 +81,7 @@ export type PiAgentPromptRunner = (rule: PiRule, ownerUserId: string) => Promise
 export type PiExecutorRunner = (
   rule: PiRule,
   ownerUserId: string,
-  taskId: string,
+  task: PiTask,
 ) => Promise<string>;
 
 export interface PiFireResult {
@@ -319,7 +321,13 @@ export async function fireRule(
       if (rule.taskTemplate !== null) {
         executorTask = await ensureTemplateTask(db, ownerUserId, rule, now);
       } else if (rule.linkedTaskId !== null) {
-        executorTask = await getTask(db, ownerUserId, rule.linkedTaskId);
+        const claimed = await getTask(db, ownerUserId, rule.linkedTaskId);
+        // ADR-0094（D4/R5）：claim 认领到普通任务时拒绝执行——与「普通任务执行器跳过」
+        // 同一条产品规则。记 resolveError 走统一 failed 路径，不标完成、不跑 agent。
+        if (claimed !== null && claimed.taskType !== "ai_agent") {
+          throw new Error(`linked task ${claimed.id} is not an AI Agent task`);
+        }
+        executorTask = claimed;
       } else {
         // claim 不指定任务：自行捞一批到期/逾期未完成任务逐条执行（ADR-0093 D1）。
         executorBatch = await listDueTasksForExecutor(db, ownerUserId, nowIsoText, PI_EXECUTOR_BATCH_MAX);
@@ -382,7 +390,7 @@ export async function fireRule(
         let failedCount = 0;
         for (const task of executorBatch) {
           try {
-            const agentResult = await executorRunner(rule, ownerUserId, task.id);
+            const agentResult = await executorRunner(rule, ownerUserId, task);
             const completed = await completeTaskByRule(db, ownerUserId, task.id, now);
             if (completed) completedCount += 1;
             lines.push(`【已完成】${task.title}${agentResult.trim() === "" ? "" : ` — ${clampResult(agentResult)}`}`);
@@ -399,7 +407,7 @@ export async function fireRule(
         // 跑 agent → 能走到这里就说明本轮没抛异常 → 标完成。
         const target = executorTask;
         if (target === null) throw new Error("executor target not resolved by the gate");
-        const agentResult = await executorRunner(rule, ownerUserId, target.id);
+        const agentResult = await executorRunner(rule, ownerUserId, target);
         const completed = await completeTaskByRule(db, ownerUserId, target.id, now);
         result = completed
           ? `${agentResult}\n\n本轮执行成功，已自动标完成。`

@@ -52,6 +52,8 @@ export async function ensureTemplateTask(
     title: renderTemplateTitle(template.title, now),
     description: template.description,
     priority: template.priority,
+    // ADR-0094（D4）：执行器模板建的任务显式标 ai_agent（绕过 Zod schema，须在此写）。
+    taskType: "ai_agent",
     dueAt: computeTemplateDueAt(template.dueInDays, now),
     projectKey: template.projectKey,
     sourceRuleId: rule.id,

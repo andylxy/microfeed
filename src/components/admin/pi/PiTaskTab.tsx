@@ -17,10 +17,10 @@ import {
 } from "@/components/ui/alert-dialog";
 import {Badge, type BadgeTone} from "@/components/ui/badge";
 import {Button} from "@/components/ui/button";
-import {CalendarDays, Check, CheckCircle2, Circle, CircleAlert, CircleDot, Flag, LoaderCircleIcon, Pencil, Plus, Trash2, Workflow} from "lucide-react";
+import {CalendarDays, Check, CheckCircle2, Circle, CircleAlert, CircleDot, Flag, LoaderCircleIcon, Pencil, Play, Plus, Trash2, Workflow} from "lucide-react";
 
 import {showToast} from "@/client/ToastUtils";
-import {toEpochMs, toInstant} from "@/shared/DateTime";
+import {toEpochMs, toInstant, todayUtcStart} from "@/shared/DateTime";
 import {useTranslation} from "@/client/i18n";
 import AdminDialog from "@/components/admin/shared/AdminDialog";
 import AdminSelect, {type AdminSelectOption} from "@/components/admin/shared/AdminSelect";
@@ -32,7 +32,7 @@ import {Skeleton} from "@/components/ui/skeleton";
 import {StatusTabs} from "@/components/ui/status-tabs";
 import {Textarea} from "@/components/ui/textarea";
 import {ADMIN_URLS} from "@/shared/StringUtils";
-import {PI_TASK_PRIORITIES, PI_TASK_STATUSES, type PiTask, type PiTaskPriority, type PiTaskStatus} from "@/shared/Pi";
+import {PI_TASK_PRIORITIES, PI_TASK_STATUSES, PI_TASK_TYPES, type PiTask, type PiTaskPriority, type PiTaskStatus, type PiTaskType} from "@/shared/Pi";
 import {cn} from "@/lib/utils";
 
 import {PiDeleteDialog} from "./PiDeleteDialog";
@@ -41,14 +41,16 @@ interface TasksResponse {
   entries: PiTask[];
 }
 
-type TaskFilter = "today" | "upcoming" | "completed";
+type TaskFilter = "overdue" | "today" | "upcoming" | "completed";
 
 interface TaskEditForm {
   title: string;
   description: string;
   status: PiTaskStatus;
   priority: PiTaskPriority;
+  startAt: string;
   dueAt: string;
+  taskType: PiTaskType;
   projectKey: string;
 }
 
@@ -57,7 +59,9 @@ const EMPTY_FORM: TaskEditForm = {
   description: "",
   status: "todo",
   priority: "low",
+  startAt: "",
   dueAt: "",
+  taskType: "normal",
   projectKey: "",
 };
 
@@ -103,11 +107,6 @@ function fromDateTimeLocal(value: string): string {
   return new Date(value).toISOString().replace("T", " ").slice(0, 19);
 }
 
-/** 截止日期是否不晚于本地今天；无标记的历史任务仍按此归组。 */
-function isDueTodayOrEarlier(dueAt: string): boolean {
-  return formatDue(dueAt).slice(0, 10) <= localDateText(new Date());
-}
-
 /** 添加时所在页签标记：只影响前端分组展示，不写库、不改任务数据。 */
 const TAB_MARKER_KEY = "pi.tasks.addedTab";
 
@@ -134,6 +133,11 @@ const STATUS_KEYS: Record<PiTaskStatus, string> = {
   todo: "pi.tasks.statusTodo",
   in_progress: "pi.tasks.statusInProgress",
   done: "pi.tasks.statusDone",
+};
+
+const TASK_TYPE_KEYS: Record<PiTaskType, string> = {
+  ai_agent: "pi.tasks.typeAiAgent",
+  normal: "pi.tasks.typeNormal",
 };
 
 export function PiTaskTab({canDeleteTask = false}: {canDeleteTask?: boolean}) {
@@ -184,11 +188,16 @@ export function PiTaskTab({canDeleteTask = false}: {canDeleteTask?: boolean}) {
     void load();
   }, [load]);
 
-  /** 单框新建：「今天」「即将进行」都补本地今天 23:59:59 截止，并记住添加时页签。 */
+  /** 单框新建：补开始日期为当天 UTC 零点、截止为本地今天 23:59:59，并记住添加时页签。 */
   const createTask = useCallback(async () => {
     const value = title.trim();
     if (!value || creating) return;
-    const payload: Record<string, string> = {title: value, dueAt: localTodayEndDb()};
+    const payload: Record<string, string> = {
+      title: value,
+      startAt: todayUtcStart(),
+      dueAt: localTodayEndDb(),
+      taskType: "normal",
+    };
     setCreating(true);
     try {
       const res = await fetch(ADMIN_URLS.ajaxPiTasks(), {
@@ -254,29 +263,44 @@ export function PiTaskTab({canDeleteTask = false}: {canDeleteTask?: boolean}) {
   }, [load, t]);
 
   /**
-   * 新建任务按添加时页签固定；历史任务无标记时仍按截止日期不晚于本地今天归「今天」。
+   * 未完成任务按开始日期（本地日界）三分：早于今天=逾期、等于今天=今天、晚于今天=预期执行。
+   * start_at 为空回落旧 due_at 口径。逾期判定优先级最高——已逾期一律归逾期，localStorage
+   * 页签标记只在非逾期（今天/预期执行）之间生效，不把逾期任务强行留在今天/预期执行。
    */
   const sections = useMemo(() => {
     const open = tasks.filter((task) => task.status !== "done");
-    const sectionOf = (task: PiTask): "today" | "upcoming" => {
+    const todayText = localDateText(new Date());
+    const localDay = (value: string): string => formatDue(value).slice(0, 10);
+    const sectionOf = (task: PiTask): "overdue" | "today" | "upcoming" => {
+      // ADR-0094（D1/R6）+ 逾期拆分：判定列 start_at，按本地日与今天比大小分三档。
+      const startDay = task.startAt !== null ? localDay(task.startAt) : null;
+      const dueDay = task.dueAt !== null ? localDay(task.dueAt) : null;
+      const day = startDay ?? dueDay;
+      if (day !== null && day < todayText) return "overdue";
+      // 非逾期：新建任务按添加时页签固定（localStorage 标记）。
       const marked = addedTab[task.id];
       if (marked === "today" || marked === "upcoming") return marked;
-      return (task.dueAt !== null && isDueTodayOrEarlier(task.dueAt)) ||
-        (task.dueAt === null && task.status === "in_progress") ? "today" : "upcoming";
+      if (day !== null) return day === todayText ? "today" : "upcoming";
+      // start_at 与 due_at 都为空的历史行（迁移已补值，此为双保险）。
+      return task.status === "in_progress" ? "today" : "upcoming";
     };
     return {
+      overdue: open.filter((task) => sectionOf(task) === "overdue")
+        .sort((a, b) => (a.startAt ?? a.dueAt ?? "").localeCompare(b.startAt ?? b.dueAt ?? "")),
       today: open.filter((task) => sectionOf(task) === "today"),
       upcoming: open.filter((task) => sectionOf(task) === "upcoming")
-        .sort((a, b) => (a.dueAt ?? "").localeCompare(b.dueAt ?? "")),
+        .sort((a, b) => (a.startAt ?? a.dueAt ?? "").localeCompare(b.startAt ?? b.dueAt ?? "")),
       completed: tasks.filter((task) => task.status === "done")
         .sort((a, b) => (b.completedAt ?? "").localeCompare(a.completedAt ?? "")),
     };
   }, [addedTab, tasks]);
 
   const visible = sections[filter];
-  const emptyDescription = filter === "today"
-    ? t("pi.tasks.emptyToday")
-    : filter === "upcoming" ? t("pi.tasks.emptyUpcoming") : t("pi.tasks.emptyCompleted");
+  const emptyDescription = filter === "overdue"
+    ? t("pi.tasks.emptyOverdue")
+    : filter === "today"
+      ? t("pi.tasks.emptyToday")
+      : filter === "upcoming" ? t("pi.tasks.emptyUpcoming") : t("pi.tasks.emptyCompleted");
 
   const renderTask = (task: PiTask) => {
     const dueMs = toEpochMs(task.dueAt);
@@ -312,6 +336,12 @@ export function PiTaskTab({canDeleteTask = false}: {canDeleteTask?: boolean}) {
             {task.title}
           </span>
           <span className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+            {task.startAt ? (
+              <span className="inline-flex items-center gap-1">
+                <Play className="size-3" />
+                {formatDue(task.startAt)}
+              </span>
+            ) : null}
             {task.dueAt ? (
               <span className={cn(
                 "inline-flex items-center gap-1",
@@ -321,6 +351,9 @@ export function PiTaskTab({canDeleteTask = false}: {canDeleteTask?: boolean}) {
                 <CalendarDays className="size-3" />
                 {overdue ? t("pi.tasks.overdue", {date: formatDue(task.dueAt)}) : formatDue(task.dueAt)}
               </span>
+            ) : null}
+            {task.taskType === "ai_agent" ? (
+              <Badge tone="accent" className="mt-0">{t("pi.tasks.typeAiAgent")}</Badge>
             ) : null}
             {task.projectKey ? <span>{task.projectKey}</span> : null}
             {task.description ? <span className="max-w-[16rem] truncate">{task.description}</span> : null}
@@ -382,11 +415,13 @@ export function PiTaskTab({canDeleteTask = false}: {canDeleteTask?: boolean}) {
         items={[
           {value: "today", label: t("pi.ui.filterToday"), count: sections.today.length},
           {value: "upcoming", label: t("pi.ui.filterUpcoming"), count: sections.upcoming.length},
+          {value: "overdue", label: t("pi.ui.filterOverdue"), count: sections.overdue.length},
           {value: "completed", label: t("pi.ui.filterCompleted"), count: sections.completed.length},
         ]}
       />
 
-      {filter !== "completed" ? (
+      {/* 逾期是被动状态（过去未完成才产生），不提供主动新建入口；已完成同理。 */}
+      {filter !== "completed" && filter !== "overdue" ? (
         <form
           className="flex gap-2"
           onSubmit={(event) => {
@@ -529,7 +564,9 @@ function TaskEditor({
       description: task.description ?? "",
       status: task.status,
       priority: task.priority,
+      startAt: task.startAt === null ? "" : toDateTimeLocal(task.startAt),
       dueAt: task.dueAt === null ? "" : toDateTimeLocal(task.dueAt),
+      taskType: task.taskType,
       projectKey: task.projectKey ?? "",
     });
     setConfirmDelete(false);
@@ -543,18 +580,36 @@ function TaskEditor({
     value,
     label: t(PRIORITY_KEYS[value]),
   }));
+  const taskTypeOptions: AdminSelectOption[] = PI_TASK_TYPES.map((value) => ({
+    value,
+    label: t(TASK_TYPE_KEYS[value]),
+  }));
   const statusValue = statusOptions.find((option) => option.value === form.status) ?? statusOptions[0] ?? null;
   const priorityValue = priorityOptions.find((option) => option.value === form.priority) ?? priorityOptions[0] ?? null;
+  const taskTypeValue = taskTypeOptions.find((option) => option.value === form.taskType) ?? taskTypeOptions[0] ?? null;
 
   const save = useCallback(async () => {
     if (!task || !form.title.trim() || saving || removing) return;
+    // ADR-0094（D1/R7）：开始/截止日期必填且 start <= due，前端先挡一道（后端 schema 再挡一道）。
+    if (form.startAt === "" || form.dueAt === "") {
+      showToast(t("pi.tasks.timeRequired"), "error");
+      return;
+    }
+    const startAt = fromDateTimeLocal(form.startAt);
+    const dueAt = fromDateTimeLocal(form.dueAt);
+    if (startAt > dueAt) {
+      showToast(t("pi.tasks.startAfterDue"), "error");
+      return;
+    }
     const payload: Record<string, unknown> = {
       title: form.title.trim(),
       description: form.description.trim(),
       // 已完成任务不允许退回待办：编辑器保存时强制保持 done。
       status: task.status === "done" ? "done" : form.status,
       priority: form.priority,
-      dueAt: form.dueAt === "" ? null : fromDateTimeLocal(form.dueAt),
+      startAt,
+      dueAt,
+      taskType: form.taskType,
       projectKey: form.projectKey.trim(),
     };
     setSaving(true);
@@ -595,8 +650,10 @@ function TaskEditor({
       }}
       title={readOnly ? t("pi.tasks.viewDetail") : t("pi.tasks.edit")}
       disablePointerDismissal
+      contentClassName="flex max-h-[calc(100vh-2rem)] flex-col gap-0 overflow-hidden p-0"
+      headerClassName="shrink-0 px-4 pt-4"
     >
-      <div className="space-y-4 p-4">
+      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4">
         {readOnly ? (
           <p className="text-sm text-muted-foreground">{t("pi.tasks.viewDetailHint")}</p>
         ) : null}
@@ -612,12 +669,13 @@ function TaskEditor({
           />
         </div>
         <div className="space-y-1.5">
-          <Label htmlFor="pi-task-notes">{t("pi.tasks.fieldNotes")}</Label>
+          <Label htmlFor="pi-task-notes">{t("pi.tasks.fieldContent")}</Label>
           <Textarea
             id="pi-task-notes"
-            rows={3}
+            rows={8}
             value={form.description}
             disabled={readOnly}
+            placeholder={t("pi.tasks.contentPlaceholder")}
             onChange={(event) => setForm((cur) => ({...cur, description: event.target.value}))}
           />
         </div>
@@ -648,13 +706,13 @@ function TaskEditor({
         </div>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div className="space-y-1.5">
-            <Label htmlFor="pi-task-due">{t("pi.tasks.fieldDue")}（{t("pi.tasks.localTime")}）</Label>
-            <Input
-              id="pi-task-due"
-              type="datetime-local"
-              value={form.dueAt}
+            <Label>{t("pi.tasks.fieldType")}</Label>
+            <AdminSelect
+              ariaLabel={t("pi.tasks.fieldType")}
+              options={taskTypeOptions}
+              value={taskTypeValue}
               disabled={readOnly}
-              onChange={(event) => setForm((cur) => ({...cur, dueAt: event.target.value}))}
+              onChange={(option) => setForm((cur) => ({...cur, taskType: option.value as PiTaskType}))}
             />
           </div>
           <div className="space-y-1.5">
@@ -668,8 +726,30 @@ function TaskEditor({
             />
           </div>
         </div>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="space-y-1.5">
+            <Label htmlFor="pi-task-start">{t("pi.tasks.fieldStart")}（{t("pi.tasks.localTime")}）</Label>
+            <Input
+              id="pi-task-start"
+              type="datetime-local"
+              value={form.startAt}
+              disabled={readOnly}
+              onChange={(event) => setForm((cur) => ({...cur, startAt: event.target.value}))}
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="pi-task-due">{t("pi.tasks.fieldDue")}（{t("pi.tasks.localTime")}）</Label>
+            <Input
+              id="pi-task-due"
+              type="datetime-local"
+              value={form.dueAt}
+              disabled={readOnly}
+              onChange={(event) => setForm((cur) => ({...cur, dueAt: event.target.value}))}
+            />
+          </div>
+        </div>
       </div>
-      <div className="flex items-center justify-between gap-2 border-t px-4 py-3">
+      <div className="flex shrink-0 items-center justify-between gap-2 border-t bg-popover px-4 py-3">
         {readOnly ? (
           <span />
         ) : (

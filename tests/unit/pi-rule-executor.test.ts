@@ -14,17 +14,17 @@
  *    ext2 判据 / 自动完成开关已随 ADR-0091 退役，建规则不再写它。
  */
 
-import {describe, expect, it} from "vitest";
+import {describe, expect, it, vi} from "vitest";
 
 import {
   confirmPendingAction,
   proposeRuleChange,
   proposeTaskComplete,
 } from "@/server/pi/pending-actions";
-import {createRule, createTask, getRule, getTask, listRuleRuns} from "@/server/pi/store";
+import {createRule, createTask, getRule, getTask, listDueTasksForExecutor, listRuleRuns} from "@/server/pi/store";
 import {fireRule} from "@/server/pi/scheduling";
 import {PI_TASK_COMPLETE_TOOL} from "@/shared/Pi";
-import type {PiRule} from "@/shared/Pi";
+import type {PiRule, PiTask} from "@/shared/Pi";
 import {expectPiError} from "./support/pi-errors";
 import {emptyPiDatabase, type PiSqliteDb} from "./support/pi-sqlite-db";
 
@@ -64,7 +64,8 @@ async function seedTask(
   status: "todo" | "in_progress" | "done" = "todo",
 ): Promise<string> {
   const id = nextId("t");
-  await createTask(db, OWNER, id, {title: "目标任务"});
+  // ADR-0094（D4/R5）：claim 守卫要求绑定任务是 ai_agent，否则被拒。
+  await createTask(db, OWNER, id, {title: "目标任务", taskType: "ai_agent"});
   if (status !== "todo") {
     db.database.prepare("UPDATE pi_task SET status = ? WHERE id = ?").run(status, id);
   }
@@ -80,7 +81,8 @@ async function seedDueTask(
   dueAt = "2026-11-17 01:00:00",
 ): Promise<string> {
   const id = nextId("t");
-  await createTask(db, OWNER, id, {title, priority, dueAt});
+  // ADR-0094：批次只捞 ai_agent 且 description 非空的任务，测试数据要满足新过滤条件。
+  await createTask(db, OWNER, id, {title, priority, dueAt, taskType: "ai_agent", description: "执行指令"});
   return id;
 }
 
@@ -92,8 +94,8 @@ function toIsoText(date: Date): string {
 const workRunner = async (
   _rule: PiRule,
   _ownerUserId: string,
-  linkedTaskId: string,
-): Promise<string> => `已处理任务 ${linkedTaskId}`;
+  task: PiTask,
+): Promise<string> => `已处理任务 ${task.id}`;
 
 describe("fireRule executor 触发分支（G1-a 闸门）", () => {
   it("目标任务已 done → skip：不跑 runner、不写 run，游标照推", async () => {
@@ -181,10 +183,10 @@ describe("fireRule executor 批次模式（claim 不指定任务，ADR-0093）",
     const orderRunner = async (
       _rule: PiRule,
       _ownerUserId: string,
-      linkedTaskId: string,
+      task: PiTask,
     ): Promise<string> => {
-      visited.push(linkedTaskId);
-      return `处理了 ${linkedTaskId}`;
+      visited.push(task.id);
+      return `处理了 ${task.id}`;
     };
 
     const result = await fireRule(db, (await getRule(db, OWNER, ruleId))!, OWNER, NOW, nextId("run"), undefined, orderRunner);
@@ -210,9 +212,9 @@ describe("fireRule executor 批次模式（claim 不指定任务，ADR-0093）",
     const runner = async (
       _rule: PiRule,
       _ownerUserId: string,
-      linkedTaskId: string,
+      task: PiTask,
     ): Promise<string> => {
-      if (linkedTaskId === bad) throw new Error("这条任务炸了");
+      if (task.id === bad) throw new Error("这条任务炸了");
       return "干完了";
     };
 
@@ -243,9 +245,9 @@ describe("fireRule executor 批次模式（claim 不指定任务，ADR-0093）",
     const runner = async (
       _rule: PiRule,
       _ownerUserId: string,
-      linkedTaskId: string,
+      task: PiTask,
     ): Promise<string> => {
-      visited.push(linkedTaskId);
+      visited.push(task.id);
       return "ok";
     };
 
@@ -375,5 +377,54 @@ describe("ext 列映射（执行器规则与任务来源）", () => {
 
     const task = await getTask(db, OWNER, id);
     expect(task?.sourceRuleId).toBeNull();
+  });
+});
+
+describe("ADR-0094 任务分类与任务内容过滤", () => {
+  const DUE = "2026-11-17 01:00:00";
+
+  it("批次只捞 ai_agent 且 description 非空的任务（R1/R4）", async () => {
+    const db = emptyPiDatabase();
+    const agent = await seedDueTask(db, "AI 任务", "high", DUE);
+    const normalId = nextId("t");
+    await createTask(db, OWNER, normalId, {title: "普通任务", dueAt: DUE, taskType: "normal", description: "指令"});
+    const emptyId = nextId("t");
+    await createTask(db, OWNER, emptyId, {title: "空内容", dueAt: DUE, taskType: "ai_agent", description: ""});
+
+    const due = await listDueTasksForExecutor(db, OWNER, toIsoText(NOW), 5);
+    expect(due.map((task) => task.id)).toEqual([agent]);
+  });
+
+  it("claim 绑定普通任务 → 记 failed 并跳过，不跑 runner、不标完成（R5）", async () => {
+    const db = emptyPiDatabase();
+    const normalId = nextId("t");
+    await createTask(db, OWNER, normalId, {title: "普通任务", taskType: "normal", description: "指令"});
+    const ruleId = nextId("r");
+    await createRule(db, OWNER, ruleId, {
+      name: "误绑普通任务",
+      kind: "executor",
+      scheduleSpec: "every:60",
+      timezone: "Asia/Shanghai",
+      enabled: true,
+      nextRunAt: toIsoText(NOW),
+      linkedTaskId: normalId,
+    });
+
+    const runner = vi.fn(async (): Promise<string> => "不该被调用");
+    const result = await fireRule(db, (await getRule(db, OWNER, ruleId))!, OWNER, NOW, nextId("run"), undefined, runner);
+    expect(result.status).toBe("failed");
+    expect(result.error).toContain("not an AI Agent task");
+    expect(runner).not.toHaveBeenCalled();
+    expect((await getTask(db, OWNER, normalId))?.status).toBe("todo");
+  });
+
+  it("未知 task_type 值回落 normal（R3）", async () => {
+    const db = emptyPiDatabase();
+    const id = nextId("t");
+    await createTask(db, OWNER, id, {title: "脏数据", taskType: "ai_agent"});
+    db.database.prepare("UPDATE pi_task SET task_type = ? WHERE id = ?").run("unknown", id);
+
+    const task = await getTask(db, OWNER, id);
+    expect(task?.taskType).toBe("normal");
   });
 });

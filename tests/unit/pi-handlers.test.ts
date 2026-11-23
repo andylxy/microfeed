@@ -103,7 +103,12 @@ describe("invalidInput（400）", () => {
 describe("task 已完成不可退回（400）", () => {
   /** 建任务并标 done，返回任务 id。 */
   async function seedDoneTask(db: PiSqliteDb): Promise<string> {
-    const task = await createPiTaskHandler(db, OWNER, {title: "任务"});
+    // ADR-0094：create schema 要求 startAt / dueAt 必填。
+    const task = await createPiTaskHandler(db, OWNER, {
+      title: "任务",
+      startAt: "2026-11-22 00:00:00",
+      dueAt: "2026-11-23 23:59:59",
+    });
     await updatePiTaskHandler(db, OWNER, task.id, {status: "done"});
     return task.id;
   }

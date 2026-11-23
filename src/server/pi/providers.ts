@@ -462,12 +462,12 @@ function textContent(value: string): ToolResultMessage["content"] {
  * 都幂等）。执行器的写面也不含 `description` / `due_at`（都不在 `writeTaskUpdate` 的可写面里），
  * 这两列归人维护。
  *
- * `taskId` 是本轮已解析出的目标任务 id（claim 模式取规则绑定任务、template 模式取本期
- * 建/复用的任务），由调用方（fireRule）保证非空；这里拼进用户消息，让执行 agent 明确
- * 「这次针对哪条任务干活」。
+ * `task` 是本轮已解析出的目标任务对象（claim 取绑定任务、template 取本期建/复用的任务、
+ * 批次取当期捞到的任务），由调用方（fireRule）保证非空。ADR-0094（D3）起从 taskId 改为
+ * 完整任务：task.description（「任务内容」）作为发给 AI 的指令，规则 message 只作背景说明。
  */
 export function createExecutorRunner(db: PiDb, env: Env): PiExecutorRunner {
-  return async (rule, ownerUserId, taskId) => {
+  return async (rule, ownerUserId, task) => {
     const models = await buildModels(db, env);
     const targets = await modelTargets(db, env);
     return callWithFallback({
@@ -488,12 +488,15 @@ export function createExecutorRunner(db: PiDb, env: Env): PiExecutorRunner {
         const toolMap = new Map<string, ToolRegistration<any>>(
           registrations.map((tool) => [tool.name, tool]),
         );
+        // ADR-0094（D3）：指令来自任务自己的「任务内容」（description），规则 message
+        // 只作执行器背景说明、不发给 AI。沿用旧 rule.message 的空过滤：空内容不拼该行
+        // （批次层已用 description <> '' 挡住，这里是双保险）。
         const messages: Message[] = [{
           role: "user",
           content: [
             `规则：${rule.name}`,
-            rule.message.trim() === "" ? "" : `本次要做的：${rule.message}`,
-            `目标任务 id：${taskId}（先用 taskList 找到它、读清当前状态，再决定怎么干）。`,
+            `目标任务 id：${task.id}（先用 taskList 找到它、读清当前状态，再决定怎么干）。`,
+            task.description.trim() === "" ? "" : `本次要做的：${task.description}`,
           ].filter(Boolean).join("\n"),
           timestamp: Date.now(),
         }];

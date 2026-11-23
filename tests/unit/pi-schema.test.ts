@@ -173,26 +173,44 @@ describe("piProjectCreateSchema / piProjectUpdateSchema", () => {
 });
 
 describe("piTaskCreateSchema", () => {
+  // ADR-0094：startAt / dueAt 必填，本组用例只测标题/priority，补一组合法时间作基线。
+  const times = {startAt: "2026-11-22 00:00:00", dueAt: "2026-11-23 23:59:59"};
+
   it("空标题失败、200 字上界", () => {
-    expect(piTaskCreateSchema.safeParse({title: ""}).success).toBe(false);
-    expect(piTaskCreateSchema.safeParse({title: fill(200)}).success).toBe(true);
-    expect(piTaskCreateSchema.safeParse({title: fill(201)}).success).toBe(false);
+    expect(piTaskCreateSchema.safeParse({title: "", ...times}).success).toBe(false);
+    expect(piTaskCreateSchema.safeParse({title: fill(200), ...times}).success).toBe(true);
+    expect(piTaskCreateSchema.safeParse({title: fill(201), ...times}).success).toBe(false);
   });
 
   it("priority 是四档枚举：数字与未知串全部失败，四档通过", () => {
     // priority 已从 0–9 整数改为四档枚举（ADR-0084），旧数字/未知串都要拒。
     for (const priority of [-1, 10, 1.5, 0, 9, "unknown"]) {
-      expect(piTaskCreateSchema.safeParse({title: "t", priority}).success).toBe(false);
+      expect(piTaskCreateSchema.safeParse({title: "t", priority, ...times}).success).toBe(false);
     }
     for (const priority of ["low", "medium", "high", "urgent"]) {
-      expect(piTaskCreateSchema.safeParse({title: "t", priority}).success).toBe(true);
+      expect(piTaskCreateSchema.safeParse({title: "t", priority, ...times}).success).toBe(true);
     }
   });
 
   it("update 允许把 dueAt 显式置 null（清空截止时间）", () => {
     expect(piTaskUpdateSchema.safeParse({dueAt: null}).success).toBe(true);
     // create 不接受 null：新建时没有「清空」语义。
-    expect(piTaskCreateSchema.safeParse({title: "t", dueAt: null}).success).toBe(false);
+    expect(piTaskCreateSchema.safeParse({title: "t", dueAt: null, startAt: times.startAt}).success).toBe(false);
+  });
+
+  it("startAt / dueAt 必填，且 startAt 不得晚于 dueAt（ADR-0094）", () => {
+    expect(piTaskCreateSchema.safeParse({title: "t", dueAt: times.dueAt}).success).toBe(false);
+    expect(piTaskCreateSchema.safeParse({title: "t", startAt: times.startAt}).success).toBe(false);
+    expect(piTaskCreateSchema.safeParse({title: "t", startAt: "", dueAt: times.dueAt}).success).toBe(false);
+    expect(piTaskCreateSchema.safeParse({title: "t", startAt: "2026-11-24 00:00:00", dueAt: times.dueAt}).success).toBe(false);
+    expect(piTaskCreateSchema.safeParse({title: "t", ...times}).success).toBe(true);
+  });
+
+  it("taskType 是 ai_agent / normal 两值枚举（ADR-0094）", () => {
+    for (const taskType of ["ai_agent", "normal", undefined]) {
+      expect(piTaskCreateSchema.safeParse({title: "t", ...times, taskType}).success).toBe(true);
+    }
+    expect(piTaskCreateSchema.safeParse({title: "t", ...times, taskType: "unknown"}).success).toBe(false);
   });
 });
 

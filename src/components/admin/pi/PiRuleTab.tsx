@@ -99,19 +99,19 @@ const KIND_ICON: Record<PiRuleKind, typeof Bell> = {
   executor: Check,
 };
 
-/** 文案框标签：摘要是通知开场白，提醒是通知正文，AI 生成与执行器是发给 AI 的提示词。 */
+/** 文案框标签：摘要是通知开场白，提醒是通知正文，AI 生成是提示词，执行器是背景说明（ADR-0094 D3）。 */
 const MESSAGE_LABELS: Record<PiRuleKind, string> = {
   reminder: "pi.rules.messageLabel",
   digest: "pi.rules.digestMessageLabel",
   agent_prompt: "pi.rules.promptLabel",
-  executor: "pi.rules.promptLabel",
+  executor: "pi.rules.executorContextLabel",
 };
 
 const MESSAGE_PLACEHOLDERS: Record<PiRuleKind, string> = {
   reminder: "pi.rules.messagePlaceholder",
   digest: "pi.rules.digestMessagePlaceholder",
   agent_prompt: "pi.rules.promptPlaceholder",
-  executor: "pi.rules.promptPlaceholder",
+  executor: "pi.rules.executorContextPlaceholder",
 };
 
 const REPEAT_LABELS: Record<RuleRepeat, string> = {
@@ -562,9 +562,10 @@ export function PiRuleTab() {
         open={dialogOpen}
         onOpenChange={setDialogOpen}
         title={editingId ? t("pi.rules.edit") : t("pi.rules.newRule")}
-        contentClassName="max-h-[calc(100vh-2rem)] overflow-y-auto sm:max-w-xl lg:max-w-2xl"
+        contentClassName="flex max-h-[calc(100vh-2rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-xl lg:max-w-2xl"
+        headerClassName="shrink-0 px-5 pt-5"
       >
-        <div className="grid gap-4 p-4">
+        <div className="grid min-h-0 flex-1 gap-4 overflow-y-auto px-5 py-4">
           {/* 三张 kind 卡片：kind 决定「执行时产出什么」，与调度频率正交。 */}
           <div className="grid gap-2 sm:grid-cols-3" role="radiogroup" aria-label={t("pi.rules.kindLabel")}>
             {(Object.keys(KIND_LABELS) as PiRuleKind[]).map((kind) => {
@@ -891,12 +892,14 @@ export function PiRuleTab() {
             ) : null}
           </div>
 
-          <div className="flex justify-end gap-2">
-            <Button type="button" variant="outline" onClick={() => setDialogOpen(false)}>{t("common.cancel")}</Button>
-            <Button type="button" disabled={!canSave} onClick={() => void saveRule()}>
-              {editingId ? t("common.save") : t("pi.rules.create")}
-            </Button>
-          </div>
+        </div>
+        {/* 底部操作条常驻：弹窗容器是 flex 列、不滚动，只有上方内容区 overflow-y-auto。
+            按钮作为 flex 末项固定在底部，背景不透明，滚动内容不会透过它。 */}
+        <div className="flex shrink-0 justify-end gap-2 border-t bg-popover px-5 py-3">
+          <Button type="button" variant="outline" onClick={() => setDialogOpen(false)}>{t("common.cancel")}</Button>
+          <Button type="button" disabled={!canSave} onClick={() => void saveRule()}>
+            {editingId ? t("common.save") : t("pi.rules.create")}
+          </Button>
         </div>
       </AdminDialog>
 

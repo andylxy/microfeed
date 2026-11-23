@@ -26,6 +26,11 @@ interface AdminDialogProps {
    * 表单关掉——适合编辑类弹层。
    */
   disablePointerDismissal?: boolean;
+  /**
+   * 覆盖标题栏 class，与默认值一起走 `cn` 合并。内容区独立滚动的弹层把容器
+   * padding 清零后，用它把标题栏的内边距补回来。不传时标题栏行为不变。
+   */
+  headerClassName?: string;
   onOpenChange: (open: boolean) => void;
   open: boolean;
   title: ReactNode;
@@ -36,6 +41,7 @@ export default function AdminDialog({
   closeDisabled = false,
   contentClassName,
   disablePointerDismissal = false,
+  headerClassName,
   onOpenChange,
   open,
   title,
@@ -56,7 +62,7 @@ export default function AdminDialog({
         className={cn(DEFAULT_CONTENT_CLASS, contentClassName)}
         showCloseButton={!closeDisabled}
       >
-        <DialogHeader className="border-b pb-2 pr-8">
+        <DialogHeader className={cn("border-b pb-2 pr-8", headerClassName)}>
           <DialogTitle>{title}</DialogTitle>
         </DialogHeader>
         {children}
