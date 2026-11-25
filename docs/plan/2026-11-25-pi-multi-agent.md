@@ -2,7 +2,7 @@
 
 ## 功能：Pi agent 预设管理 + 同会话内多 agent 切换
 
-- **状态**：🔨 进行中
+- **状态**：✅ 已完成
 - **日期**：2026-11-25
 - **ADR**：`docs/novel-cms/adr/0096-pi-multi-agent-session-identity.md`（Accepted）
 - **票据**：`.scratch/pi-multi-agent/`（7 张工单，blockers-first）
@@ -35,7 +35,7 @@ Pi 只有一个硬编码身份（`SYSTEM_PROMPT` 写死 21 工具），无 agent
 - [x] 只读探针：迁移建 1 表 9 列 + 2 权限码 + 3 节点，无 owner_user_id、有 deleted_at
 
 ### 完成记录
-- **实现提交**：待填 commit hash
+- **实现提交**：`0a024d3`（feat(pi): 多 agent 会话身份——全站预设 + 同会话内切换，31 files changed, +1545/−15）
 - **实际改动**：7 工单全部执行完毕（方案加固 / 数据层 / CRUD API / 切换核心 / 管理页 / chat 下拉 + prompt / 收尾）
 - **循环修复**：tsc 首轮 6 处 TS 错误（Badge variant→tone、params.id 可空 ×3、测试未用 import、ToolRegistration 断言）已全修，第二轮 tsc 0 error
 - **验证**：tsc 0 error、eslint 0 告警、astro check 0 error / 0 warning、迁移内存库实跑通过、i18n 两份 22 键全对齐且占位符一致
