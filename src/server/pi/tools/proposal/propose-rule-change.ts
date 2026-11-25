@@ -9,7 +9,7 @@ import {text} from "../shared";
 import {fieldsFromRuleRow, proposeRuleChange as proposeRuleChangeAction} from "../../pending-actions";
 import {PI_ERRORS} from "../../errors";
 
-/** 提议新增/修改/删除一条提醒规则（原 ruleProposalTool，改名对齐工具 name；不直接写库，走 HITL）。 */
+/** 提议新增/修改/删除一条提醒规则（原 ruleProposalTool，改名为与工具 name 同名；不直接写库，走 HITL）。 */
 export function proposeRuleChangeTool(context: PiToolContext) {
   const {db, ownerUserId} = context;
   return defineTool({
