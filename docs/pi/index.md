@@ -157,6 +157,7 @@ D7 新增的是一层 provider 装配（`createProvider` + 自建 registry），
 
 - 架构全景（四层 / 四路径 / 三段提示词）：`docs/pi/architecture.md`
 - 工具与扩展新增 runbook：`docs/pi/add-tools-and-extensions.md`
+- 开发规范（工具设计标准 / RED LINE / 工作流门禁）：`docs/pi/development-spec.md`
 - ADR-0077：`docs/novel-cms/adr/0077-standalone-pi-module.md`
 - 技术规范：`.tasks/2026-11-09-pi-ai-module-spec.md`
 - 部署验证清单：`docs/pi/deploy-verify.md`
