@@ -73,12 +73,13 @@ export async function setDefaultAgentPreset(
  * 对话页下拉的窄查询（ADR-0097）：SELECT 里不出现 `instructions` / `tool_names`，
  * 人设与工具清单从存储层就不出库，持有 `content:pi-chat:read` 的编辑角色读不到。
  *
- * 只取启用且未删（下拉只该看到可用项），按名称排序与全量列表一致。
+ * 只取启用、未删、非默认的行（ADR-0099）：默认行由下拉首项「默认助手」代表，
+ * 再列一次会出现两个同名选项。想用默认助手的配置，选首项即可。
  */
 export async function listAgentOptions(db: PiDb): Promise<PiAgentOption[]> {
   const result = await db.prepare(
     "SELECT id, name, description FROM pi_agent_preset " +
-      "WHERE deleted_at IS NULL AND enabled = 1 ORDER BY name ASC",
+      "WHERE deleted_at IS NULL AND enabled = 1 AND default_key IS NULL ORDER BY name ASC",
   ).all();
   return result.results.map((row) => ({
     id: String(row.id),

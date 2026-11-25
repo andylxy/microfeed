@@ -198,15 +198,15 @@ describe("agent 预设白名单与 fast-fail", () => {
 });
 
 describe("全局默认指针（ADR-0098）", () => {
-  it("空库没有任何预设行，列表为空", async () => {
+  it("空库没有任何预设行，列表与下拉都为空", async () => {
     const db = emptyPiDatabase();
     const {entries} = await listAgentPresetsHandler(db);
     // ADR-0099 起默认助手是一条真实行，由迁移 0222 插入，不再由 handler 合成。
     expect(entries).toHaveLength(0);
-    expect((await listAgentOptionsHandler(db)).defaultPreset).toBeNull();
+    expect((await listAgentOptionsHandler(db)).entries).toHaveLength(0);
   });
 
-  it("设为默认后默认标记落在目标行，下拉能读到", async () => {
+  it("设为默认后默认标记落在目标行，且该行从下拉里隐去", async () => {
     const db = emptyPiDatabase();
     const target = await createAgentPresetHandler(db, VALID_BODY);
     await setDefaultAgentPresetHandler(db, target.id);
@@ -214,7 +214,8 @@ describe("全局默认指针（ADR-0098）", () => {
     const {entries} = await listAgentPresetsHandler(db);
     expect(entries[0]?.id).toBe(target.id);
     expect(entries[0]?.isDefault).toBe(true);
-    expect((await listAgentOptionsHandler(db)).defaultPreset?.id).toBe(target.id);
+    // 下拉首项「默认助手」代表默认行，再列一次会出现两个同名选项。
+    expect((await listAgentOptionsHandler(db)).entries).toHaveLength(0);
   });
 
   it("换默认是单批先清后置，库里恒为一行默认", async () => {

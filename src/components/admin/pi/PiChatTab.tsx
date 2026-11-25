@@ -131,8 +131,6 @@ export function PiChatTab({sessions, currentId, onSelect, onRefreshSessions}: Pr
   const [selectedModel, setSelectedModel] = useState<{provider: string; id: string} | null>(null);
   /** ADR-0096：agent 下拉。普通用户只能选用，配置入口在 pi/agents 页按权限码挡。 */
   const [agents, setAgents] = useState<PiAgentOption[]>([]);
-  /** ADR-0098：全局默认预设（null = 没有预设被设为默认，由内置默认回答）。 */
-  const [defaultPreset, setDefaultPreset] = useState<PiAgentOption | null>(null);
   const [selectedAgentId, setSelectedAgentId] = useState<string>("");
   /** 已复制回复的消息 id，1.5 秒后复原，用于切换图标。 */
   const [copiedId, setCopiedId] = useState("");
@@ -333,26 +331,17 @@ export function PiChatTab({sessions, currentId, onSelect, onRefreshSessions}: Pr
 
   // ADR-0097：下拉走窄端点（守 pi-chat:read，只返 id / name / description），
   // 全量预设端点只授超管。拉不到不打断对话，下拉仅剩「默认助手」。
-  // ADR-0098：响应另带 defaultPreset，用来把首项标成「默认助手 · <名称>」。
+  // ADR-0099：端点不返默认行——首项「默认助手」就代表它，再列一次会重复。
   useEffect(() => {
     let alive = true;
     void (async () => {
       try {
         const res = await fetch(ADMIN_URLS.ajaxPiAgentOptions(), {cache: "no-store"});
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = (await res.json()) as {
-          entries: PiAgentOption[];
-          defaultPreset: PiAgentOption | null;
-        };
-        if (alive) {
-          setAgents(data.entries ?? []);
-          setDefaultPreset(data.defaultPreset ?? null);
-        }
+        const data = (await res.json()) as {entries: PiAgentOption[]};
+        if (alive) setAgents(data.entries ?? []);
       } catch {
-        if (alive) {
-          setAgents([]);
-          setDefaultPreset(null);
-        }
+        if (alive) setAgents([]);
       }
     })();
     return () => {
@@ -513,14 +502,11 @@ export function PiChatTab({sessions, currentId, onSelect, onRefreshSessions}: Pr
   ) ?? modelSelectOptions[0] ?? null;
 
   /**
-   * ADR-0096 / ADR-0098：第一项「默认助手」= 跟随全局默认，有默认预设时带上它的名称，
-   * 让用户知道实际是谁在回答；其余为启用的预设。
+   * ADR-0096 / ADR-0099：第一项「默认助手」= 跟随全局默认（首条消息前由服务端套用），
+   * 其余为启用的预设。默认行本身不进列表——它由首项代表（ADR-0099 D6）。
    */
-  const defaultAgentLabel = defaultPreset
-    ? `${t("pi.agents.defaultAgent")} · ${defaultPreset.name}`
-    : t("pi.agents.defaultAgent");
   const agentSelectOptions: AdminSelectOption[] = [
-    {value: "", label: defaultAgentLabel},
+    {value: "", label: t("pi.agents.defaultAgent")},
     ...agents.map((preset) => ({value: preset.id, label: preset.name})),
   ];
   const agentSelectValue = agentSelectOptions.find(

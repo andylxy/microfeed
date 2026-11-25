@@ -50,11 +50,20 @@ ADR-0098 D7 把默认助手做成「管理页首位的合成只读条目」：`i
 - **新建从空工具集开始**：避免新建时顺手带上全部写库工具。
 - **删除的 i18n 键**：`builtinName` / `builtinBadge` / `builtinHint` / `builtinReadonly` / `copyFromBuiltin` / `view`（6 个，双语各一份）。
 
+### D6 对话页下拉不含默认行
+
+`listAgentOptions` 的 SQL 加 `AND default_key IS NULL`；`listAgentOptionsHandler` 不再返回 `defaultPreset`；`PiChatTab` 删掉该状态与「默认助手 · <名称>」的拼接，首项固定为「默认助手」。
+
+- **为什么不保留**：默认行是真实行且 `enabled = 1`，不排除的话下拉会同时出现首项「默认助手」与名为「默认助手」的预设行，两项内容完全相同；若保留「· 名称」后缀，默认行名就叫「默认助手」，会拼成「默认助手 · 默认助手」。
+- **代价**：ADR-0098 加的 `agent-options.defaultPreset` 响应字段随之删除；「当前默认是谁」改由管理页的「当前默认」徽标承载。
+- **回显不受影响**：会话身份列若指向默认行，`selectedAgentId` 在下拉里找不到该项，回落到首项「默认助手」——配置与默认行一致，视觉正确。
+
 ## 对本决策前文档的修订
 
 - **ADR-0098 D7 整体推翻**：合成只读条目 → 真实可编辑行。
 - **ADR-0098 D5 里「预设 CRUD 仍拒空串」**：不再成立，见 D3。`DELETE /ajax/pi/[sessionId]/agent` 回内置默认仍传空 `instructions`（SDK 按清空处理），语义不变。
 - **ADR-0096 D1 量化段**：`pi_agent_preset` 新增 1 列（`tool_scope`）+ 1 行预置数据。
+- **ADR-0098 D2/D4 的 `agent-options.defaultPreset`**：删除，见 D6。
 
 ## 后果
 

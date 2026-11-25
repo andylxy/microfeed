@@ -64,21 +64,14 @@ export async function listAgentPresetsHandler(db: PiDb) {
 }
 
 /**
- * 对话页 agent 下拉（ADR-0097）：只返 `{id, name, description}` + 全局默认的 id/name。
+ * 对话页 agent 下拉（ADR-0097）：只返 `{id, name, description}`。
  *
  * 与 {@link listAgentPresetsHandler} 分开：那份带人设与 22 个工具名，只有
  * `content:pi-agents:read` 能读；本份守 `content:pi-chat:read`，编辑角色可用。
- * `defaultPreset` 只给 id 与 name，用于把下拉首项标成「默认助手 · <名称>」。
+ * 列表不含默认行（ADR-0099）——它由下拉首项「默认助手」代表。
  */
 export async function listAgentOptionsHandler(db: PiDb) {
-  const [entries, defaultPreset] = await Promise.all([
-    listAgentOptions(db),
-    getDefaultAgentPreset(db),
-  ]);
-  return {
-    entries,
-    defaultPreset: defaultPreset ? {id: defaultPreset.id, name: defaultPreset.name} : null,
-  };
+  return {entries: await listAgentOptions(db)};
 }
 
 export async function createAgentPresetHandler(
