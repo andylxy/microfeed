@@ -48,6 +48,9 @@ export const CATALOG_NOTES: readonly string[] = [
   "`app:search:*` / `app:mingci:view` / `app:nav:read` 等属 App 能力码，" +
     "在 `ext_permission_nodes` 里以 `kind='code'` 节点承接；不默认授予角色，由运营按需挂。",
   "设备管理与 App 版本管理（0082）：`:read` 打开看板，`:manage` 才放开吊销/恢复与版本写入。",
+  "Pi 模块 21 个码里只有对话两码授编辑角色（ADR-0097）：编辑要的是「能用助手对话」，" +
+    "配置面（记忆 / 笔记 / 项目 / 任务 / 提醒规则 / 审计 / 待确认 / AI 提供商 / 用量 / " +
+    "agent 预设）保持超管专属；agent 下拉走对话页专用窄端点，不下发 `content:pi-agents:read`。",
 ];
 
 // <rbac-gen:begin>
@@ -191,6 +194,15 @@ const EDITOR_PERMISSIONS: readonly string[] = [
   // 均独立，独立表并行共存。
   "content:fang-yao:read",
   "content:fang-yao:manage",
+  // Pi 对话两码（ADR-0097）：编辑角色的实际需求是「选用全站 agent 预设并对话」，
+  // 这条链路要 4 步——侧栏 Pi 分组（page_pi_chat 的 entry_code）、会话列表 / state、
+  // 6 条写端点（建会话 / 指令 / continue / 切模型 / 切 agent / 删除）、agent 下拉。
+  // 前两步走 `:read`，后两步分别走 `:manage` 与对话页专用窄端点（同守 `:read`）。
+  // 只给 `:read` 会让页面打得开、每个按钮都 403，故两码同批。
+  // 其余 19 个 Pi 码（记忆 / 笔记 / 项目 / 任务 / 提醒规则 / 审计 / 待确认 /
+  // AI 提供商 / 用量 / Agent 管理）保持只授 super_admin——配置面不向编辑开放。
+  "content:pi-chat:read",
+  "content:pi-chat:manage",
   // App 自身要用的两个能力码（migration 0119）。与 `app:search:*` /
   // `app:mingci:view` 不同 —— 那两个由运营按需手工授权，这两个**默认授予**：
   // `/api/app/version` 是 App 每次启动的升级检查，`/api/app/announcements`

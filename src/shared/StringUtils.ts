@@ -553,6 +553,8 @@ export const ADMIN_URLS = {
     adminUrl(`ajax/pi/providers/${id}/toggle`, browserAdminPath()),
   // ADR-0096：agent 预设 CRUD + 会话内切换。
   ajaxPiAgents: () => adminUrl("ajax/pi/agents", browserAdminPath()),
+  // ADR-0097：对话页下拉专用窄端点（只返 id / name / description，守 pi-chat:read）。
+  ajaxPiAgentOptions: () => adminUrl("ajax/pi/agent-options", browserAdminPath()),
   ajaxPiAgent: (id: string) =>
     adminUrl(`ajax/pi/agents/${id}`, browserAdminPath()),
   ajaxPiAgentToggle: (id: string) =>

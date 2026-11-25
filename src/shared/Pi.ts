@@ -937,6 +937,18 @@ export interface PiAgentPreset {
   updatedAt: string;
 }
 
+/**
+ * 对话页 agent 下拉的条目（ADR-0097）：只带展示字段。
+ *
+ * 全量 `PiAgentPreset` 含人设与工具清单，只有 `content:pi-agents:read` 能读；
+ * 编辑角色持有的是 `content:pi-chat:read`，下拉走 `/ajax/pi/agent-options` 拿这份。
+ */
+export interface PiAgentOption {
+  id: string;
+  name: string;
+  description: string;
+}
+
 /** 人设长度上限：挡住整篇文档粘贴进 single textarea，22 工具的描述合计也在此量级。 */
 export const PI_AGENT_INSTRUCTIONS_MAX = 8000;
 export const PI_AGENT_NAME_MAX = 100;

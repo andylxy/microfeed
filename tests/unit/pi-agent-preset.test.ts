@@ -14,6 +14,7 @@ import {describe, expect, it} from "vitest";
 import {
   createAgentPresetHandler,
   deleteAgentPresetHandler,
+  listAgentOptionsHandler,
   listAgentPresetsHandler,
   requireAgentPreset,
   toggleAgentPresetHandler,
@@ -81,6 +82,39 @@ describe("agent 预设 CRUD", () => {
     expect(updated.description).toBe("改后说明");
     expect(updated.instructions).toBe(VALID_BODY.instructions);
     expect(updated.toolNames).toEqual(VALID_BODY.toolNames);
+  });
+});
+
+describe("对话页下拉窄端点（ADR-0097）", () => {
+  it("只返 id / name / description，人设与工具清单不出网", async () => {
+    const db = emptyPiDatabase();
+    const created = await createAgentPresetHandler(db, VALID_BODY);
+    const {entries} = await listAgentOptionsHandler(db);
+    expect(entries).toHaveLength(1);
+    const first = entries[0];
+    if (!first) throw new Error("下拉应有一条预设");
+    // 严格键集合：多出任何配置字段（instructions / toolNames / enabled / 时间戳）
+    // 都说明有字段从全量列表漏进了窄端点。
+    expect(Object.keys(first).sort()).toEqual(["description", "id", "name"]);
+    expect(first).toEqual({
+      id: created.id,
+      name: VALID_BODY.name,
+      description: VALID_BODY.description,
+    });
+  });
+
+  it("停用与软删的预设不进下拉", async () => {
+    const db = emptyPiDatabase();
+    const off = await createAgentPresetHandler(db, {...VALID_BODY, name: "停用助手"});
+    const gone = await createAgentPresetHandler(db, {...VALID_BODY, name: "已删助手"});
+    await createAgentPresetHandler(db, {...VALID_BODY, name: "可用助手"});
+    await toggleAgentPresetHandler(db, off.id, {enabled: false});
+    await deleteAgentPresetHandler(db, gone.id);
+
+    const {entries} = await listAgentOptionsHandler(db);
+    expect(entries.map((entry) => entry.name)).toEqual(["可用助手"]);
+    // 全量列表仍能看到停用的那条（管理页要能重新启用），软删两条都看不到。
+    expect((await listAgentPresetsHandler(db)).entries).toHaveLength(2);
   });
 });
 

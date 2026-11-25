@@ -23,7 +23,7 @@ import {Input} from "@/components/ui/input";
 import {Textarea} from "@/components/ui/textarea";
 import {ADMIN_URLS} from "@/shared/StringUtils";
 import type {
-  PiAgentPreset,
+  PiAgentOption,
   PiAgentState,
   PiEntry,
   PiModelOption,
@@ -127,7 +127,7 @@ export function PiChatTab({sessions, currentId, onSelect, onRefreshSessions}: Pr
   const [models, setModels] = useState<PiModelOption[]>([]);
   const [selectedModel, setSelectedModel] = useState<{provider: string; id: string} | null>(null);
   /** ADR-0096：agent 下拉。普通用户只能选用，配置入口在 pi/agents 页按权限码挡。 */
-  const [agents, setAgents] = useState<PiAgentPreset[]>([]);
+  const [agents, setAgents] = useState<PiAgentOption[]>([]);
   const [selectedAgentId, setSelectedAgentId] = useState<string>("");
   /** 已复制回复的消息 id，1.5 秒后复原，用于切换图标。 */
   const [copiedId, setCopiedId] = useState("");
@@ -324,15 +324,16 @@ export function PiChatTab({sessions, currentId, onSelect, onRefreshSessions}: Pr
     };
   }, []);
 
-  // ADR-0096：agent 预设列表（全站共享、只列启用的）。拉不到不打断对话，下拉仅剩「默认助手」。
+  // ADR-0097：下拉走窄端点（守 pi-chat:read，只返 id / name / description），
+  // 全量预设端点只授超管。拉不到不打断对话，下拉仅剩「默认助手」。
   useEffect(() => {
     let alive = true;
     void (async () => {
       try {
-        const res = await fetch(ADMIN_URLS.ajaxPiAgents(), {cache: "no-store"});
+        const res = await fetch(ADMIN_URLS.ajaxPiAgentOptions(), {cache: "no-store"});
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = (await res.json()) as {entries: PiAgentPreset[]};
-        if (alive) setAgents((data.entries ?? []).filter((entry) => entry.enabled));
+        const data = (await res.json()) as {entries: PiAgentOption[]};
+        if (alive) setAgents(data.entries ?? []);
       } catch {
         if (alive) setAgents([]);
       }

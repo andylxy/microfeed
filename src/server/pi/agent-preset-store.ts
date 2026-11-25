@@ -9,7 +9,7 @@
 
 import {AppError} from "@/shared/errors";
 import {randomShortUUID} from "@/shared/StringUtils";
-import type {PiAgentPreset} from "@/shared/Pi";
+import type {PiAgentOption, PiAgentPreset} from "@/shared/Pi";
 
 import {PI_ERRORS} from "./errors";
 import {nowIso} from "./store";
@@ -22,6 +22,24 @@ export async function listAgentPresets(db: PiDb): Promise<PiAgentPreset[]> {
       "FROM pi_agent_preset WHERE deleted_at IS NULL ORDER BY enabled DESC, name ASC",
   ).all();
   return result.results.map(toPreset);
+}
+
+/**
+ * 对话页下拉的窄查询（ADR-0097）：SELECT 里不出现 `instructions` / `tool_names`，
+ * 人设与工具清单从存储层就不出库，持有 `content:pi-chat:read` 的编辑角色读不到。
+ *
+ * 只取启用且未删（下拉只该看到可用项），按名称排序与全量列表一致。
+ */
+export async function listAgentOptions(db: PiDb): Promise<PiAgentOption[]> {
+  const result = await db.prepare(
+    "SELECT id, name, description FROM pi_agent_preset " +
+      "WHERE deleted_at IS NULL AND enabled = 1 ORDER BY name ASC",
+  ).all();
+  return result.results.map((row) => ({
+    id: String(row.id),
+    name: String(row.name),
+    description: String(row.description ?? ""),
+  }));
 }
 
 export async function getAgentPreset(

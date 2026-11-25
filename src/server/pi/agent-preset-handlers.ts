@@ -17,6 +17,7 @@ import {
   createAgentPreset,
   deleteAgentPreset,
   getAgentPreset,
+  listAgentOptions,
   listAgentPresets,
   toggleAgentPreset,
   updateAgentPreset,
@@ -48,6 +49,16 @@ export async function listAgentPresetsHandler(db: PiDb) {
     entries: await listAgentPresets(db),
     availableTools: [...ALLOWED_TOOL_NAMES],
   };
+}
+
+/**
+ * 对话页 agent 下拉（ADR-0097）：只返 `{id, name, description}`。
+ *
+ * 与 {@link listAgentPresetsHandler} 分开：那份带人设与 22 个工具名，只有
+ * `content:pi-agents:read` 能读；本份守 `content:pi-chat:read`，编辑角色可用。
+ */
+export async function listAgentOptionsHandler(db: PiDb) {
+  return {entries: await listAgentOptions(db)};
 }
 
 export async function createAgentPresetHandler(

@@ -42,3 +42,39 @@ Pi 只有一个硬编码身份（`SYSTEM_PROMPT` 写死 21 工具），无 agent
 - **完成证据**：commit hash `0a024d3`（`git show --stat 0a024d3` 可复核 31 文件改动）——按 `feature-template.md` 要求绑真实证据
 - **门禁**：测试只写不跑；待用户手动触发 `.microfeed-gate-subset` 后按真实输出回写（未触发前不宣称测试通过）
 - **遗留**：无
+
+---
+
+## 收尾：Pi 对话权限向编辑角色开放（ADR-0097）
+
+- **状态**：✅ 已完成（代码 + 迁移；门禁待用户手动触发）
+- **日期**：2026-11-25
+- **ADR**：`docs/novel-cms/adr/0097-pi-chat-permissions-for-editor.md`（Accepted，用户拍板方案 A）
+- **起源**：上一轮 `/code-review` 的唯一未闭环项——21 个 Pi 码全只授 `super_admin`，普通用户看不到 Pi 分组，ADR-0096 D4 的「其他用户只能选用」不可达。
+
+### 根因
+`EDITOR_PERMISSIONS`（`seed.ts:151-212`）原本 0 个 `pi-` 码。授权模型有三条路（全开放 / 只开对话 / 维持超管），用户选「只开对话两码」。
+
+### 实现（偏离原描述一处，已量化核准）
+- 下发 **2 码**：`content:pi-chat:read` + `content:pi-chat:manage`（原描述的 3 码含 `pi-agents:read`）。`EDITOR_PERMISSIONS` 22 → **24** 条，`readonly` 共用同列表同增 2 条。
+- **不下发 `content:pi-agents:read`** 的理由：`listAgentPresets` 的 SELECT 取 8 列含 `instructions` + `tool_names`，handler 另返 `availableTools` 22 名（`agent-preset-store.ts:19-25`、`agent-preset-handlers.ts:46-51`）。下发该码 = 编辑角色一次 GET 读到全站 agent 的人设文本与工具清单，与 ADR-0096 D4「看不到人设文本与工具勾选」冲突。
+- 改开窄端点 `GET /ajax/pi/agent-options`（守 `content:pi-chat:read`），响应键集合严格为 `entries[].{id,name,description}`；SQL 层 `WHERE deleted_at IS NULL AND enabled = 1`，不 SELECT 配置列。chat 下拉改调该端点（`PiChatTab.tsx:332`）。
+- 迁移 `0220_data_grant_pi_chat_to_editor.sql`：4 行 `ext_role_permissions`（editor / readonly × 2 码，`INSERT OR IGNORE` + `WHERE EXISTS` 角色守卫）+ 两个角色成员的 `ext_user_permissions` 快照 DELETE + INSERT…SELECT 重算（不重算则读侧仍旧 403）。
+
+### 影响面（10 文件）
+- 新增：`migrations/0220_...sql`、`docs/novel-cms/adr/0097-...md`、`src/pages/[adminPath]/ajax/pi/agent-options.ts`
+- 改：`src/server/rbac/seed.ts`（24 条 + CATALOG_NOTES 1 条）、`src/server/pi/agent-preset-store.ts`（`listAgentOptions` 窄查询）、`src/server/pi/agent-preset-handlers.ts`（`listAgentOptionsHandler`）、`src/shared/Pi.ts`（`PiAgentOption`）、`src/shared/StringUtils.ts`（`ajaxPiAgentOptions`）、`src/components/admin/pi/PiChatTab.tsx`（fetch + 类型）、`src/shared/RbacPermissionDocs.ts`（3 条 caveats）
+- 测试：`tests/unit/pi-agent-preset.test.ts` +2 用例（严格键集合 / 停用软删不进下拉）、`tests/worker/rbac.test.ts` editor 15 → 17 并断言两码在手、`pi-agents:read` 不在
+
+### 验证（自验，非门禁证据）
+- `tsc --noEmit` 0 error（首轮 1 处 `noUncheckedIndexedAccess`：`entries[0]` 可能 undefined，已改用局部变量 + fast-fail 抛错）
+- `eslint` 10 个改动文件 0 告警
+- `rbac:check` 通过：81 个码，seed / 迁移 / 说明三处齐
+- `adr:check` 通过：97 份 ADR 唯一编号；`migrations:check` 通过：216 文件，0108→0220 连续
+- `i18n:check` 通过：3440 / 3440 键，本改动未新增语言键
+- 迁移只读探针（`node:sqlite` 内存库，跑两遍验幂等）5/5 PASS：授权 4 行 / editor 快照 4 码含新两码 / readonly 快照 3 码含新两码 / 无关账号 1 码不变 / 快照行数 3 不变
+
+### 完成记录
+- **完成证据**：`git diff --stat` 见本次提交（10 文件，含 3 新增）；`git log --oneline -1` 取本次 commit hash
+- **门禁**：测试只写不跑；待用户手动触发 `.microfeed-gate-subset` 后按真实输出回写
+- **遗留**：远端 D1 的 0220 待 deploy 时自动应用；本地实例库如需立即生效需对该实例库单独 `d1 migrations apply`（属用户手动触发动作）

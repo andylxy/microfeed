@@ -534,7 +534,12 @@ describe("RBAC administration", () => {
     // 15 on the PC console: the two App capability codes editor also holds
     // (`app:version:read`, `app:announcement:read`) belong to the App console
     // and are cropped from this board (ADR-0039 D2).
-    expect(editor?.permissions).toHaveLength(15);
+    // 17 since ADR-0097 granted the two Pi chat codes (`content:pi-chat:read`,
+    // `content:pi-chat:manage`) to editor; the other 19 Pi codes stay admin-only.
+    expect(editor?.permissions).toHaveLength(17);
+    expect(editor?.permissions).toContain("content:pi-chat:read");
+    expect(editor?.permissions).toContain("content:pi-chat:manage");
+    expect(editor?.permissions).not.toContain("content:pi-agents:read");
     expect(editor?.permissions).toContain("content:book:create");
     expect(editor?.permissions).not.toContain("content:book:delete");
     expect(board.permissions.map((entry) => entry.code)).toContain(

@@ -584,8 +584,9 @@ export const RBAC_PERMISSION_DOCS: Readonly<Record<string, RbacPermissionDoc>> =
       "打开 Pi 对话子页并读取会话列表 / 会话详情 / 会话 state（transcript、inbox、任务、运行态）。没有这个码，侧栏 Pi 分组下的「对话」不显示、直接访问 pi/chat 被拒（403）。",
     gates: ["页面 pi/chat（AdminPageGuards 守卫）", "读类 ajax（会话列表 / 会话详情 / 会话 state）"],
     caveats: [
-      "只授 super_admin（走通配 *），editor / readonly 默认 0 个。",
+      "editor / readonly 默认持有（ADR-0097）；其余 19 个 Pi 码只授 super_admin。",
       "与 content:pi-chat:manage 分开授权：能看不等于能写。",
+      "侧栏 Pi 分组靠 page_pi_chat 节点的 entry_code 指向本码，持有即显示「对话」一项。",
     ],
   },
   "content:pi-chat:manage": {
@@ -593,8 +594,9 @@ export const RBAC_PERMISSION_DOCS: Readonly<Record<string, RbacPermissionDoc>> =
       "在 Pi 对话子页执行写操作：提交指令、新建 / 删除会话、继续运行、切模型。没有这个码时读可用、写被拒（403）。",
     gates: ["写类 ajax（prompt / 新建 / 删除 / purge / continue / model 应用）"],
     caveats: [
-      "只授 super_admin（走通配 *）。",
-      "自动写工具留 pi_action_log 可事后回滚，本码管的是「谁能发起对话与写操作」。",
+      "editor / readonly 默认持有（ADR-0097）：只给 :read 会让对话页打得开、6 条写端点全 403，故两码同批。",
+      "自动写工具留 pi_action_log 可事后追溯，本码管的是「谁能发起对话与写操作」。",
+      "Pi 数据按 owner_user_id 隔离，本码不带来跨账号读写能力。",
     ],
   },
   "content:pi-memory:read": {
@@ -693,20 +695,13 @@ export const RBAC_PERMISSION_DOCS: Readonly<Record<string, RbacPermissionDoc>> =
   },
 
   "content:pi-agents:read": {
-    summary: "打开 Pi Agent 管理页并读取全站 agent 预设列表。没有这个码，pi/agents 被拒（403）。",
-    gates: ["页面 pi/agents", "读类 ajax（agents）"],
-    caveats: ["只授 super_admin（走通配 *）。", "预设全站共享、无 owner 隔离；本码是唯一读取闸门。"],
-  },
-  "content:pi-agents:manage": {
-    summary: "Pi Agent 预设的新建 / 编辑 / 启停 / 删除。没有这个码，写端点返回 403，普通用户在 chat 页仍可选用已有预设。",
-    gates: ["接口 /ajax/pi/agents（POST）— 新建预设", "接口 /ajax/pi/agents/[id]（PATCH/DELETE）— 编辑 / 删除", "接口 /ajax/pi/agents/[id]/toggle（POST）— 启停"],
-    caveats: ["只授 super_admin（走通配 *）。", "与 read 码分开授权：能看不等于能改。", "ADR-0096：工具名在 handler 做 22 名白名单校验，退役工具名直接 400。"],
-  },
-
-  "content:pi-agents:read": {
-    summary: "打开 Pi Agent 管理页并读取全站 agent 预设列表。没有这个码，pi/agents 被拒（403）。",
-    gates: ["页面 pi/agents", "读类 ajax（agents）"],
-    caveats: ["只授 super_admin（走通配 *）。", "预设全站共享、无 owner 隔离；本码是唯一读取闸门。"],
+    summary: "打开 Pi Agent 管理页并读取全站 agent 预设的完整字段（含人设 instructions 与工具清单）。没有这个码，pi/agents 被拒（403）。",
+    gates: ["页面 pi/agents", "读类 ajax（agents 全量列表 + availableTools）"],
+    caveats: [
+      "只授 super_admin（走通配 *）。",
+      "预设全站共享、无 owner 隔离；本码是唯一读取完整配置的闸门。",
+      "对话页下拉不走本码：走 /ajax/pi/agent-options（守 content:pi-chat:read），只返 id / name / description 三字段，不含人设与工具清单（ADR-0097）。",
+    ],
   },
   "content:pi-agents:manage": {
     summary: "Pi Agent 预设的新建 / 编辑 / 启停 / 删除。没有这个码，写端点返回 403，普通用户在 chat 页仍可选用已有预设。",
