@@ -13,7 +13,7 @@ Pi 是后台内的**独立模块**（`/[adminPath]/pi`），用 Pi agent 承载�
 
 | 功能 | 做什么 | 数据在哪 |
 | --- | --- | --- |
-| 对话 | 与 agent 多轮对话，19 个工具可读写记忆 / 笔记 / 任务 / 提醒 | Durable Object 内 SQLite（transcript / inbox / tasks） |
+| 对话 | 与 agent 多轮对话，21 个工具可读写记忆 / 笔记 / 任务 / 提醒 | Durable Object 内 SQLite（transcript / inbox / tasks） |
 | 记忆 | 长期事实（fact），支持分类、冲突评审、纠错与 supersede 链 | `pi_fact` / `pi_fact_review`（D1） |
 | 笔记 | 带标题与项目的结构化笔记，可按全文检索 | `pi_note`（D1） |
 | 任务 | 待办与截止时间，可标记完成 | `pi_task`（D1） |
@@ -55,7 +55,7 @@ Cloudflare Secret，换站后解不开，所以只带走配置会得到一堆连
 | --- | --- |
 | 免费额度 | 10,000 Neurons/天，每个 UTC 日 00:00（GMT+8 08:00）重置 |
 | 推理限速 | 300 rpm（模型推理限速，不是 Worker HTTP 限速）；付费档 20 / 50 rpm |
-| 按 19 工具口径可跑轮数 | 83–217 轮/天 |
+| 按 21 工具口径可跑轮数 | 83–217 轮/天（schema token 数未实测，见 `deploy-verify.md` §4） |
 | 实际请求速率与限速之比 | 0.1507 次/分钟 vs 300 rpm → 余量 1,991 倍，**配额先于限速成为瓶颈** |
 | 单轮上限 | `maxTurns=12` 触发 `unanswered` + `reason: turn_limit`；提示词上限 `PI_PROMPT_MAX_LENGTH=8000` |
 | 长任务 | 单次 alarm 15 分钟，每 10 分钟换 alarm；单模型流超过 15 分钟被截断 |
@@ -130,8 +130,8 @@ D7 新增的是一层 provider 装配（`createProvider` + 自建 registry），
 
 ## 工具面与写库策略
 
-19 个工具 = 5 个直接写库（同 `db.batch` 记 `pi_action_log`，可按 log id 回滚）+ 13 个只读 + 1 个规则特例
-（`proposeRuleChange` 走 `pi_pending_action`，人工确认后才生效，带 `target_version` SHA-256 与 14 天 TTL）。
+对话 21 个工具 = 5 个直接写库（同 `db.batch` 记 `pi_action_log`，可按 log id 回滚）+ 14 个只读 + 2 个规则特例
+（`proposeRuleChange` / `proposeTaskComplete` 走 `pi_pending_action`，人工确认后才生效；`proposeRuleChange` 带 `target_version` SHA-256 与 14 天 TTL）。
 
 审核员低频到场（1 天到 1 周）时，自动写策略的期望错误状态时长 = 审核间隔 T × 误写率 p。
 补偿靠三条机制缺一不可：审计日志、按 log id 回滚、异常 flag 筛选。**没有前置拦截**。
@@ -155,9 +155,7 @@ D7 新增的是一层 provider 装配（`createProvider` + 自建 registry），
 
 ## 相关
 
-- 架构全景（四层 / 四路径 / 三段提示词）：`docs/pi/architecture.md`
-- 工具与扩展新增 runbook：`docs/pi/add-tools-and-extensions.md`
-- 开发规范（工具设计标准 / RED LINE / 工作流门禁）：`docs/pi/development-spec.md`
+- 开发手册（架构参考 + 加工具操作 + 开发规范 RED LINE，三合一）：`docs/pi/agent-handbook.md`
 - ADR-0077：`docs/novel-cms/adr/0077-standalone-pi-module.md`
 - 技术规范：`.tasks/2026-11-09-pi-ai-module-spec.md`
 - 部署验证清单：`docs/pi/deploy-verify.md`
