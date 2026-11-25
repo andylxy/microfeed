@@ -251,8 +251,10 @@ export function PiAgentsTab({canManage}: {canManage: boolean}) {
         open={dialogOpen}
         onOpenChange={setDialogOpen}
         title={t(form.id ? "pi.agents.edit" : "pi.agents.create")}
+        contentClassName="flex max-h-[calc(100vh-2rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-lg lg:max-w-xl"
+        headerClassName="shrink-0 px-5 pt-5"
       >
-        <div className="space-y-4">
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
           <div>
             <label className="mb-1 block text-sm font-medium">{t("pi.agents.name")}</label>
             <Input
@@ -292,14 +294,14 @@ export function PiAgentsTab({canManage}: {canManage: boolean}) {
               ))}
             </div>
           </div>
-          <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={() => setDialogOpen(false)}>
-              {t("pi.agents.cancel")}
-            </Button>
-            <Button onClick={() => void save()} disabled={saving}>
-              {t("pi.agents.save")}
-            </Button>
-          </div>
+        </div>
+        <div className="flex shrink-0 justify-end gap-2 border-t bg-popover px-5 py-3">
+          <Button variant="outline" onClick={() => setDialogOpen(false)}>
+            {t("pi.agents.cancel")}
+          </Button>
+          <Button onClick={() => void save()} disabled={saving}>
+            {t("pi.agents.save")}
+          </Button>
         </div>
       </AdminDialog>
     </>
