@@ -94,4 +94,8 @@ ALTER TABLE pi_agent_preset DROP COLUMN default_key;
 
 ## 完成记录
 
-- （待补）实现提交 hash、`git diff --stat`、迁移探针输出、tsc / eslint 结果
+- **实现提交**：`417ddb8` — `git diff --stat` = 24 files changed, +1052/−169；4 个新增文件：`docs/novel-cms/adr/0098-pi-default-agent-and-identity-columns.md`、本 plan、`migrations/0221_schema_pi_agent_default.sql`、`src/pages/[adminPath]/ajax/pi/agents/[id]/default.ts`。
+- **迁移探针**（`node:sqlite` 内存库跑真迁移）：17/17 PASS — 5 列存在 / `default_key` 存在 / JSON 搬迁 4 项 / 搬完 `ext1` 为 NULL / 脏 `ext1` 不搬且原样保留 / 空 `ext1` 不被改写 / 唯一索引拦住第二条 `default` / 默认行恒为 1 / 第二份新库结果一致。
+- **静态校验**：`npx tsc --noEmit` 0 error；`eslint` 15 个改动文件 0 告警；`check-adr` 98 份唯一编号；`check-migrations` 217 文件 0108→0221 连续；`check-i18n` 3449/3449；`check-endpoint-registration` 25 handler 全注册；`check-server-layout` 32 项全白名单；`check-d1-scan` 大表全扫 0 / 索引全扫 0 / TEMP B-TREE 0。
+- **门禁**：测试只写不跑（`tests/unit/pi-agent-switch.test.ts`、`tests/unit/pi-agent-preset.test.ts` 已改/加），待用户手动触发 `.microfeed-gate-subset` 后据实回写。
+- **遗留**：远端 D1 的 0221 待 deploy 自动应用；本地实例库要立即生效需对该实例库单独 `d1 migrations apply`（用户手动动作）。`ext1` 搬迁不可逆，回滚需备份。
