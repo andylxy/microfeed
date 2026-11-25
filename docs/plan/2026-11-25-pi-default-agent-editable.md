@@ -82,7 +82,7 @@ ALTER TABLE pi_agent_preset DROP COLUMN tool_scope;
 
 ## 完成记录
 
-- **实现提交**：（待本次提交后回填）
+- **实现提交**：`787eb56` — `git diff --stat` = 14 files changed, +401/−207；3 个新增文件：`docs/novel-cms/adr/0099-pi-default-agent-editable-row.md`、本 plan、`migrations/0222_data_pi_default_agent_row.sql`。
 - **迁移探针**：14/14 PASS — `tool_scope` 列存在 / 恰插 1 条默认行 / `id`·`scope`·`default_key`·`enabled`·空人设 5 项 / 时间 T19 / INSERT 重跑仍 1 行 / 已有默认跳过 / 存量行 `custom` 且内容未改 / 存量普通行 + 默认行共 2 行。
 - **静态校验**：`npx tsc --noEmit` 0 error；`eslint` 10 个改动文件 0 告警；`check-adr` 99 份；`check-migrations` 218 文件 0108→0222 连续；`check-i18n` 3443/3443；`check-endpoint-registration` 30 handler 全注册。
 - **门禁**：测试只写不跑（`pi-agent-preset.test.ts` 新增 5 用例 + 改 4 处断言），待用户手动触发 `.microfeed-gate-subset`。
