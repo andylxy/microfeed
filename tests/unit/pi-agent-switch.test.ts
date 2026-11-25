@@ -41,7 +41,6 @@ const PRESET: PiAgentPreset = {
   toolNames: ["timeNow", "catalogGetFang"],
   enabled: true,
   isDefault: false,
-  builtin: false,
   createdAt: "2026-11-25T00:00:00",
   updatedAt: "2026-11-25T00:00:00",
 };

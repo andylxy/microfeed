@@ -73,8 +73,11 @@ export function buildAgentChange(
   preset: PiAgentPreset,
   registrations: readonly ToolRegistration[],
 ): AgentChange {
+  // 附加段为空（默认助手行的常态，ADR-0099）时只写守卫，不留一行空行。
   return {
-    instructions: `${preset.instructions}\n${IDENTITY_GUARD}`,
+    instructions: preset.instructions === ""
+      ? IDENTITY_GUARD
+      : `${preset.instructions}\n${IDENTITY_GUARD}`,
     modelTools: [...registrations],
   };
 }

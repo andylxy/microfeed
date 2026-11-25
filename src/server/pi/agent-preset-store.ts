@@ -1,10 +1,13 @@
 /**
- * 全站共享的 agent 预设存储层（ADR-0096）。
+ * 全站共享的 agent 预设存储层（ADR-0096；ADR-0099 让默认助手也落成一条真实行）。
  *
  * 预设是配置数据：不带 owner_user_id，全站一份，只有超管能写；普通用户
  * 在对话页选用，会话侧存配置快照（pi.agent 文档），不回读本表，所以软删
  * 不产生悬垂引用。工具名白名单在 handler 层校验（名单在 server 层，shared
  * 不能向下依赖），本文件只负责读写与行形状还原。
+ *
+ * `tool_scope`：'all' = 忽略 `tool_names`，取 registry 当前全量名单（默认助手行）；
+ * 'custom' = 用 `tool_names` 的显式数组，含 `'[]'` 零工具。见 ADR-0099。
  */
 
 import {AppError} from "@/shared/errors";
@@ -13,12 +16,13 @@ import type {PiAgentOption, PiAgentPreset} from "@/shared/Pi";
 
 import {PI_ERRORS} from "./errors";
 import {nowIso} from "./store";
+import {PI_TOOL_NAMES} from "./tools/registry";
 import type {PiDb} from "./types";
 
-/** 列表只取启用且未删的行；全站数据量小（超管手工配），按名称排序走复合索引。 */
+/** 管理页列表：所有未软删的行，默认行置顶、启用行优先，再按名称排序。 */
 export async function listAgentPresets(db: PiDb): Promise<PiAgentPreset[]> {
   const result = await db.prepare(
-    "SELECT id, name, description, instructions, tool_names, default_key, enabled, " +
+    "SELECT id, name, description, instructions, tool_names, tool_scope, default_key, enabled, " +
       "created_at, updated_at " +
       "FROM pi_agent_preset WHERE deleted_at IS NULL " +
       "ORDER BY (default_key IS NOT NULL) DESC, enabled DESC, name ASC",
@@ -33,7 +37,7 @@ export async function listAgentPresets(db: PiDb): Promise<PiAgentPreset[]> {
  */
 export async function getDefaultAgentPreset(db: PiDb): Promise<PiAgentPreset | null> {
   const row = await db.prepare(
-    "SELECT id, name, description, instructions, tool_names, default_key, enabled, " +
+    "SELECT id, name, description, instructions, tool_names, tool_scope, default_key, enabled, " +
       "created_at, updated_at " +
       "FROM pi_agent_preset WHERE default_key = 'default' AND deleted_at IS NULL",
   ).first();
@@ -88,7 +92,7 @@ export async function getAgentPreset(
   id: string,
 ): Promise<PiAgentPreset | null> {
   const row = await db.prepare(
-    "SELECT id, name, description, instructions, tool_names, default_key, enabled, " +
+    "SELECT id, name, description, instructions, tool_names, tool_scope, default_key, enabled, " +
       "created_at, updated_at " +
       "FROM pi_agent_preset WHERE id = ? AND deleted_at IS NULL",
   ).bind(id).first();
@@ -111,8 +115,8 @@ export async function createAgentPreset(
   const now = nowIso();
   await db.prepare(
     "INSERT INTO pi_agent_preset " +
-      "(id, name, description, instructions, tool_names, enabled, created_at, updated_at) " +
-      "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      "(id, name, description, instructions, tool_names, tool_scope, enabled, created_at, updated_at) " +
+      "VALUES (?, ?, ?, ?, ?, 'custom', ?, ?, ?)",
   ).bind(
     id, input.name, input.description, input.instructions,
     JSON.stringify(input.toolNames), input.enabled ? 1 : 0, now, now,
@@ -130,20 +134,30 @@ export async function updateAgentPreset(
 ): Promise<PiAgentPreset | null> {
   const current = await getAgentPreset(db, id);
   if (!current) return null;
-  const next = {
-    name: patch.name ?? current.name,
-    description: patch.description ?? current.description,
-    instructions: patch.instructions ?? current.instructions,
-    toolNames: patch.toolNames ?? current.toolNames,
-    enabled: patch.enabled ?? current.enabled,
-  };
-  await db.prepare(
-    "UPDATE pi_agent_preset SET name = ?, description = ?, instructions = ?, " +
-      "tool_names = ?, enabled = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL",
-  ).bind(
-    next.name, next.description, next.instructions,
-    JSON.stringify(next.toolNames), next.enabled ? 1 : 0, nowIso(), id,
-  ).run();
+  const name = patch.name ?? current.name;
+  const description = patch.description ?? current.description;
+  const instructions = patch.instructions ?? current.instructions;
+  const enabled = patch.enabled ?? current.enabled;
+  const now = nowIso();
+  // 未传 toolNames 就不碰工具列：默认助手行是 tool_scope='all'（跟随全量名单），
+  // 只改名字时若顺手写回 current.toolNames 会把它降级成一份快照，此后新增工具
+  // 它就拿不到了（ADR-0099）。
+  if (patch.toolNames === undefined) {
+    await db.prepare(
+      "UPDATE pi_agent_preset SET name = ?, description = ?, instructions = ?, " +
+        "enabled = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL",
+    ).bind(name, description, instructions, enabled ? 1 : 0, now, id).run();
+  } else {
+    // 一旦显式提交工具清单，作用域就切成 custom——管理员看到的就是库里存的那份。
+    await db.prepare(
+      "UPDATE pi_agent_preset SET name = ?, description = ?, instructions = ?, " +
+        "tool_names = ?, tool_scope = 'custom', enabled = ?, updated_at = ? " +
+        "WHERE id = ? AND deleted_at IS NULL",
+    ).bind(
+      name, description, instructions, JSON.stringify(patch.toolNames),
+      enabled ? 1 : 0, now, id,
+    ).run();
+  }
   return getAgentPreset(db, id);
 }
 
@@ -170,15 +184,19 @@ export async function deleteAgentPreset(db: PiDb, id: string): Promise<boolean> 
 }
 
 function toPreset(row: Record<string, unknown>): PiAgentPreset {
+  // 'all' 忽略库里的 tool_names，直接取 registry 当前全量名单（ADR-0099）：
+  // 新增工具时默认助手自动获得，工具名真源仍只在 registry 一处。
+  const toolNames = String(row.tool_scope ?? "custom") === "all"
+    ? [...PI_TOOL_NAMES]
+    : parseToolNames(row.tool_names);
   return {
     id: String(row.id),
     name: String(row.name),
     description: String(row.description ?? ""),
     instructions: String(row.instructions ?? ""),
-    toolNames: parseToolNames(row.tool_names),
+    toolNames,
     enabled: Number(row.enabled) === 1,
     isDefault: String(row.default_key ?? "") === "default",
-    builtin: false,
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
   };

@@ -146,5 +146,10 @@ export function emptyPiDatabase(): PiSqliteDb {
   db.database.exec("ALTER TABLE pi_session ADD COLUMN agent_from_preset_id TEXT");
   db.database.exec("ALTER TABLE pi_session ADD COLUMN agent_from_preset_name TEXT");
   db.database.exec("ALTER TABLE pi_session ADD COLUMN agent_switched_at TEXT");
+  // 0222 的 ALTER（ADR-0099）：默认助手行的工具作用域。默认行由迁移插入，
+  // 单测库不预置——需要默认行的用例自己插一条，避免测试依赖迁移的执行顺序。
+  db.database.exec(
+    "ALTER TABLE pi_agent_preset ADD COLUMN tool_scope TEXT NOT NULL DEFAULT 'custom'",
+  );
   return db;
 }

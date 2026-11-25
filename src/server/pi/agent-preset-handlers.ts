@@ -1,13 +1,13 @@
 /**
- * agent 预设的 handler 层（ADR-0096；ADR-0098 加默认指针与首提交解析）。
+ * agent 预设的 handler 层（ADR-0096；ADR-0098 加默认指针与首提交解析；
+ * ADR-0099 默认助手改为一条可编辑的真实行）。
  *
- * 三件必须在 handler 做的事：
+ * 两件必须在 handler 做的事：
  * 1. 工具名白名单：`PI_TOOL_NAMES` 是 server 层真源，shared 的 Zod schema 不能向下
  *    依赖它。传已退役工具名（如 ADR-0091 删的判据工具）直接 400，不让坏数据进库——
  *    否则到了 configure() 阶段会被映射成空数组，工具全失。
- * 2. 默认指针的守卫：当前默认行不能停用、不能删；设为默认要求目标行已启用。
- * 3. 内置默认条目：列表首位合成一条只读行（人设取共享底座、工具取全量 21），
- *    让管理页能展示「没有预设时是谁在回答」，而不把底座文本抄进库。
+ * 2. 默认行的守卫：当前默认行可以编辑人设与工具，但不能停用、不能删除；
+ *    设为默认要求目标行已启用。
  */
 
 import {AppError} from "@/shared/errors";
@@ -32,7 +32,7 @@ import {
 } from "./agent-preset-store";
 import {PI_ERRORS} from "./errors";
 import type {PiDb} from "./types";
-import {PI_EXECUTOR_TOOL_NAMES, PI_TOOL_NAMES, SYSTEM_PROMPT} from "./tools/registry";
+import {PI_EXECUTOR_TOOL_NAMES, PI_TOOL_NAMES} from "./tools/registry";
 
 /** 22 个唯一工具名 = 对话 21 ∪ 执行器 5 去重 4；名单只在这里合一次。 */
 const ALLOWED_TOOL_NAMES: ReadonlySet<string> = new Set([
@@ -52,32 +52,13 @@ function assertToolNames(toolNames: readonly string[]): void {
 }
 
 /**
- * 内置默认条目（ADR-0098 D7）：不对应库内行，`id` 为空串、`builtin` 为 true。
- * `name` 留空由前端按 `pi.agents.builtinName` 渲染——server 层不写界面语言。
+ * 管理页列表（ADR-0099）：全部是库内真实行，含默认助手行（`default_key='default'`）。
+ * 默认行与普通行的差别只在「不能停用、不能删除」，人设与工具照常可改。
  */
-function builtinEntry(isDefault: boolean): PiAgentPreset {
-  return {
-    id: "",
-    name: "",
-    description: "",
-    instructions: SYSTEM_PROMPT,
-    toolNames: [...PI_TOOL_NAMES],
-    enabled: true,
-    isDefault,
-    builtin: true,
-    createdAt: "",
-    updatedAt: "",
-  };
-}
-
-/** 列表响应带可用工具名，前端勾选框用它渲染，不复制一份名单（server 名单是唯一真源）。 */
 export async function listAgentPresetsHandler(db: PiDb) {
-  const [entries, defaultPreset] = await Promise.all([
-    listAgentPresets(db),
-    getDefaultAgentPreset(db),
-  ]);
+  const entries = await listAgentPresets(db);
   return {
-    entries: [builtinEntry(defaultPreset === null), ...entries],
+    entries,
     availableTools: [...ALLOWED_TOOL_NAMES],
   };
 }

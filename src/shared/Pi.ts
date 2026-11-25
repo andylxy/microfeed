@@ -927,7 +927,7 @@ export interface PiModelOption {
  * `toolNames` 是工具名字符串数组，装配时由 server 映射回 ToolRegistration 对象。
  *
  * `isDefault`（ADR-0098）：该行是全局默认，新建会话首条消息前套用。
- * `builtin`：列表里合成出来的内置默认条目（id 为空串），不对应库内行，不可编辑删除。
+ * `instructions` 是叠加在共享底座之上的附加段，空串表示只用底座人设（ADR-0099）。
  */
 export interface PiAgentPreset {
   id: string;
@@ -937,7 +937,6 @@ export interface PiAgentPreset {
   toolNames: string[];
   enabled: boolean;
   isDefault: boolean;
-  builtin: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -1079,7 +1078,8 @@ export const piAiProviderToggleSchema = z.object({enabled: z.boolean()}).strict(
 export const piAgentPresetCreateSchema = z.object({
   name: z.string().trim().min(1).max(PI_AGENT_NAME_MAX),
   description: z.string().trim().max(PI_AGENT_DESCRIPTION_MAX).optional(),
-  instructions: z.string().trim().min(1).max(PI_AGENT_INSTRUCTIONS_MAX),
+  // 允许空串：附加段为空即「只用共享底座人设」，默认助手行就是这个形态（ADR-0099）。
+  instructions: z.string().trim().max(PI_AGENT_INSTRUCTIONS_MAX),
   toolNames: z.array(z.string().trim().min(1)).max(PI_AGENT_TOOLS_MAX),
   enabled: z.boolean().optional(),
 }).strict();

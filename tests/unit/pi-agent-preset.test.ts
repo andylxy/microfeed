@@ -1,14 +1,16 @@
 /**
- * agent 预设的 CRUD 与工具名白名单（ADR-0096）；全局默认指针与内置条目（ADR-0098）。
+ * agent 预设的 CRUD 与工具名白名单（ADR-0096）；全局默认指针（ADR-0098）；
+ * 默认助手作为可编辑真实行与工具作用域（ADR-0099）。
  *
- * 覆盖六件容易退化的行为：
+ * 覆盖七件容易退化的行为：
  * 1. 22 个唯一工具名之外的名字（含 ADR-0091 退役的判据工具名）直接 400，
  *    不让坏数据进库——否则到 configure() 阶段映射成空数组，工具全失；
- * 2. 重复工具名拒收；空人设 / 空名拒收（fast-fail）；
+ * 2. 重复工具名拒收；空名拒收（fast-fail）；空人设允许（只用共享底座）；
  * 3. 软删后列表与读取都不返回该行，但库里行仍在（不物理删）；
  * 4. 停用不校验其它字段，坏配置也能停掉；
  * 5. 全局默认恒为 0 或 1 行（DB 唯一索引 + 单批先清后置），默认行禁停用禁删除；
- * 6. 新建会话首条消息前套默认，已切过身份的会话不覆盖。
+ * 6. 默认行的 `tool_scope='all'` 跟随 registry 全量名单；显式提交工具后转 custom；
+ * 7. 新建会话首条消息前套默认，已切过身份的会话不覆盖。
  */
 
 import {describe, expect, it} from "vitest";
@@ -58,6 +60,15 @@ async function seedSession(db: ReturnType<typeof emptyPiDatabase>, id = "s1"): P
   ).bind(id, "owner1", "会话", `pi:${id}`, "2026-11-25T00:00:00", "2026-11-25T00:00:00").run();
 }
 
+/** 复刻迁移 0222 插入的默认助手行：人设附加段为空、工具作用域跟随全量。 */
+async function seedDefaultRow(db: ReturnType<typeof emptyPiDatabase>): Promise<void> {
+  await db.prepare(
+    "INSERT INTO pi_agent_preset (id, name, description, instructions, tool_names, " +
+      "tool_scope, default_key, enabled, created_at, updated_at) " +
+      "VALUES ('pi-default', '默认助手', '', '', '[]', 'all', 'default', 1, ?, ?)",
+  ).bind("2026-11-25 00:00:00", "2026-11-25 00:00:00").run();
+}
+
 describe("agent 预设 CRUD", () => {
   it("新建后能列出并读回，工具名原样保存", async () => {
     const db = emptyPiDatabase();
@@ -65,8 +76,7 @@ describe("agent 预设 CRUD", () => {
     expect(created.name).toBe("中医助手");
     expect(created.toolNames).toEqual(["timeNow", "catalogGetFang", "catalogGetYao"]);
     expect(created.enabled).toBe(true);
-    expect((await listAgentPresetsHandler(db)).entries.filter((entry) => !entry.builtin))
-      .toHaveLength(1);
+    expect((await listAgentPresetsHandler(db)).entries).toHaveLength(1);
     expect((await getAgentPreset(db, created.id))?.instructions).toBe(VALID_BODY.instructions);
   });
 
@@ -138,10 +148,8 @@ describe("对话页下拉窄端点（ADR-0097）", () => {
 
     const {entries} = await listAgentOptionsHandler(db);
     expect(entries.map((entry) => entry.name)).toEqual(["可用助手"]);
-    // 全量列表仍能看到停用的那条（管理页要能重新启用），软删两条都看不到；
-    // 列表首位是合成的内置默认条目，不计入预设数。
-    expect((await listAgentPresetsHandler(db)).entries.filter((entry) => !entry.builtin))
-      .toHaveLength(2);
+    // 全量列表仍能看到停用的那条（管理页要能重新启用），软删两条都看不到。
+    expect((await listAgentPresetsHandler(db)).entries).toHaveLength(2);
   });
 });
 
@@ -171,11 +179,12 @@ describe("agent 预设白名单与 fast-fail", () => {
     })).rejects.toThrow();
   });
 
-  it("空人设 / 空名 / 空载荷都拒", async () => {
+  it("空名拒收；空人设允许（只用共享底座）", async () => {
     const db = emptyPiDatabase();
-    await expect(createAgentPresetHandler(db, {...VALID_BODY, instructions: "   "})).rejects.toThrow();
     await expect(createAgentPresetHandler(db, {...VALID_BODY, name: ""})).rejects.toThrow();
     await expect(updateAgentPresetHandler(db, "x", {})).rejects.toThrow();
+    const created = await createAgentPresetHandler(db, {...VALID_BODY, instructions: ""});
+    expect(created.instructions).toBe("");
   });
 
   it("编辑时传坏工具名同样拒收，旧值不被覆盖", async () => {
@@ -189,29 +198,22 @@ describe("agent 预设白名单与 fast-fail", () => {
 });
 
 describe("全局默认指针（ADR-0098）", () => {
-  it("空库列表只有内置条目，且它被标成当前默认", async () => {
+  it("空库没有任何预设行，列表为空", async () => {
     const db = emptyPiDatabase();
     const {entries} = await listAgentPresetsHandler(db);
-    expect(entries).toHaveLength(1);
-    const builtin = entries[0];
-    if (!builtin) throw new Error("列表首位应是内置默认条目");
-    expect(builtin.builtin).toBe(true);
-    expect(builtin.id).toBe("");
-    expect(builtin.isDefault).toBe(true);
-    // 内置默认的工具就是对话全量集，不复制执行器专用工具。
-    expect(builtin.toolNames).toEqual([...PI_TOOL_NAMES]);
+    // ADR-0099 起默认助手是一条真实行，由迁移 0222 插入，不再由 handler 合成。
+    expect(entries).toHaveLength(0);
+    expect((await listAgentOptionsHandler(db)).defaultPreset).toBeNull();
   });
 
-  it("设为默认后内置条目让位，默认行带 isDefault 且下拉能读到", async () => {
+  it("设为默认后默认标记落在目标行，下拉能读到", async () => {
     const db = emptyPiDatabase();
     const target = await createAgentPresetHandler(db, VALID_BODY);
     await setDefaultAgentPresetHandler(db, target.id);
 
     const {entries} = await listAgentPresetsHandler(db);
-    expect(entries[0]?.builtin).toBe(true);
-    expect(entries[0]?.isDefault).toBe(false);
-    expect(entries[1]?.id).toBe(target.id);
-    expect(entries[1]?.isDefault).toBe(true);
+    expect(entries[0]?.id).toBe(target.id);
+    expect(entries[0]?.isDefault).toBe(true);
     expect((await listAgentOptionsHandler(db)).defaultPreset?.id).toBe(target.id);
   });
 
@@ -263,6 +265,61 @@ describe("全局默认指针（ADR-0098）", () => {
   it("设为默认对不存在的 id 返回 404（null）", async () => {
     const db = emptyPiDatabase();
     await expect(setDefaultAgentPresetHandler(db, "nope")).rejects.toThrow();
+  });
+});
+
+describe("默认助手行（ADR-0099）", () => {
+  it("作用域 all 时读回 registry 全量名单，人设附加段为空", async () => {
+    const db = emptyPiDatabase();
+    await seedDefaultRow(db);
+    const preset = await getAgentPreset(db, "pi-default");
+    expect(preset?.isDefault).toBe(true);
+    expect(preset?.instructions).toBe("");
+    expect(preset?.toolNames).toEqual([...PI_TOOL_NAMES]);
+  });
+
+  it("可以改名字与人设，改完仍是默认行", async () => {
+    const db = emptyPiDatabase();
+    await seedDefaultRow(db);
+    const updated = await updateAgentPresetHandler(db, "pi-default", {
+      name: "总助手",
+      instructions: "优先查典籍",
+    });
+    expect(updated.name).toBe("总助手");
+    expect(updated.instructions).toBe("优先查典籍");
+    expect(updated.isDefault).toBe(true);
+  });
+
+  it("只改名字不把工具清单冻成快照，新增工具仍能自动获得", async () => {
+    const db = emptyPiDatabase();
+    await seedDefaultRow(db);
+    await updateAgentPresetHandler(db, "pi-default", {name: "总助手"});
+    const row = await db.prepare(
+      "SELECT tool_scope, tool_names FROM pi_agent_preset WHERE id = ?",
+    ).bind("pi-default").first();
+    expect(row?.tool_scope).toBe("all");
+    expect(row?.tool_names).toBe("[]");
+  });
+
+  it("显式提交工具后作用域转 custom，精确按勾选装配", async () => {
+    const db = emptyPiDatabase();
+    await seedDefaultRow(db);
+    const updated = await updateAgentPresetHandler(db, "pi-default", {
+      toolNames: ["timeNow", "catalogGetFang"],
+    });
+    expect(updated.toolNames).toEqual(["timeNow", "catalogGetFang"]);
+    const row = await db.prepare(
+      "SELECT tool_scope FROM pi_agent_preset WHERE id = ?",
+    ).bind("pi-default").first();
+    expect(row?.tool_scope).toBe("custom");
+  });
+
+  it("默认行仍不能停用、不能删除", async () => {
+    const db = emptyPiDatabase();
+    await seedDefaultRow(db);
+    await expect(toggleAgentPresetHandler(db, "pi-default", {enabled: false})).rejects.toThrow();
+    await expect(deleteAgentPresetHandler(db, "pi-default")).rejects.toThrow();
+    expect((await getAgentPreset(db, "pi-default"))?.enabled).toBe(true);
   });
 });
 
