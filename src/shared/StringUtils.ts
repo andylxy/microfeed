@@ -551,6 +551,14 @@ export const ADMIN_URLS = {
     adminUrl(`ajax/pi/providers/${id}`, browserAdminPath()),
   ajaxPiProviderToggle: (id: string) =>
     adminUrl(`ajax/pi/providers/${id}/toggle`, browserAdminPath()),
+  // ADR-0096：agent 预设 CRUD + 会话内切换。
+  ajaxPiAgents: () => adminUrl("ajax/pi/agents", browserAdminPath()),
+  ajaxPiAgent: (id: string) =>
+    adminUrl(`ajax/pi/agents/${id}`, browserAdminPath()),
+  ajaxPiAgentToggle: (id: string) =>
+    adminUrl(`ajax/pi/agents/${id}/toggle`, browserAdminPath()),
+  ajaxPiSessionAgent: (sessionId: string) =>
+    adminUrl(`ajax/pi/${sessionId}/agent`, browserAdminPath()),
   // 对话页模型下拉数据源（Workers AI 默认 + 启用的第三方，全站共享）。
   ajaxPiModels: () => adminUrl("ajax/pi/models", browserAdminPath()),
   // 独立「药材别名」模块（ADR-0064）：分组纯 UI 派生，无 groups/reassign 端点。

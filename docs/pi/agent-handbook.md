@@ -178,7 +178,7 @@ flowchart TD
 
 **时间口径（① 中）**：涉及 `writeTask.dueAt`、`once` 提醒、理解「今天 / 明天 / 早上 8 点」都必须先调 `timeNow` 拿日期与时区偏移，不凭记忆猜；落库一律 UTC（`Asia/Shanghai` 本地时间减 8 小时）。
 
-**多人格 agent 的限制**：SDK 的 per-conversation `instructions`（`AgentState.instructions`）本仓 0 处使用，三段提示词全部写死在常量。若要做多人格切换，需新增 `defineExtension`（各自带 `section` 人设 + 工具子集）并按会话 `configure()`，属于开发任务，走第五篇工作流门禁。
+**多人格 agent（ADR-0096，已实现）**：通过 `@earendil-works/pi-durable` 的 `Conversation.configure({instructions, modelTools})` 在同一会话内切换身份，数据不隔离、不清空；agent 预设全站共享、超管在 `pi/agents` 第 10 页配置，普通用户在 chat 页下拉选用。工具名必须先映射成 `ToolRegistration` 对象（SDK 的 `names()` 取 `item.name`，传字符串会得到 `[undefined]`），切换记录写 `pi_session.ext1` 而非 transcript entry（避开 `state.ts:32` 的 409 快照守卫）。共享底座 `SYSTEM_PROMPT` 不再写死工具名清单，避免与切换后的工具子集矛盾。
 
 ---
 
@@ -380,4 +380,5 @@ export function xxxTool(context: PiToolContext) {
 - 加工具/扩展立项模板：`docs/pi/pi-tool-template.md`
 - 部署验证清单：`docs/pi/deploy-verify.md`
 - 执行器 ADR：`docs/novel-cms/adr/0089` / `0090` / `0091`
+- 多 agent 会话身份 ADR：`docs/novel-cms/adr/0096-pi-multi-agent-session-identity.md`
 - 功能进程日志：`docs/plan/featureList.md`、`docs/plan/feature-template.md`

@@ -110,6 +110,8 @@ export const RBAC_PERMISSIONS: RbacPermissionDef[] = [
   {code: "content:pi-providers:manage", name: "Pi AI 提供商维护"},
   {code: "content:pi-usage:read", name: "Pi 用量查看"},
   {code: "content:pi-usage:manage", name: "Pi 用量维护"},
+  {code: "content:pi-agents:read", name: "Pi Agent 查看"},
+  {code: "content:pi-agents:manage", name: "Pi Agent 维护"},
   {code: "system:device:read", name: "设备查看"},
   {code: "system:device:manage", name: "设备管理"},
   {code: "system:app-version:read", name: "版本查看"},

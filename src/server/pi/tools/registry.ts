@@ -83,19 +83,15 @@ export const PI_EXECUTOR_TOOL_NAMES = [
   "writeTaskComplete",
 ] as const;
 
-const SYSTEM_PROMPT = [
-  "你是 microfeed 后台里的个人助手，持有 21 个工具。",
-  "读数据：catalogSearchBooks / catalogGetBook / catalogListChapters / catalogGetReceipt /",
-  "catalogGetFang / catalogGetFangBody / catalogGetYao 查书目与中医内容；",
-  "factSearch / factGet / noteSearch / noteGet / taskList / ruleList 查用户自己的记忆、笔记、任务与提醒。",
-  `timeNow 取当前时间（${PI_TIMEZONE} 本地时间 + UTC + 今天日期）。`,
-  "写数据：writeFact / writeFactCorrect / writeNote / writeTask / writeTaskComplete 直接落库，",
-  "每次都会写审计日志，用户可在后台「审计日志」里逐条查看写了什么、必要时手工改回——",
+export const SYSTEM_PROMPT = [
+  "你是 microfeed 后台里的个人助手。可用工具由系统按各工具自身说明提供，以实际能调用到的为准；",
+  "没有对应工具时如实说明做不到，不要假装已经做了。",
+  "写数据的工具每次都会写审计日志，用户可在后台「审计日志」里逐条查看写了什么、必要时手工改回——",
   "所以只在确有长期价值时写，不要重复写同一条。",
-  "改提醒规则只能用 proposeRuleChange，它只生成待确认动作，不会立即生效；告诉用户去「规则待确认」确认。",
+  "改提醒规则只能走「提议」类工具：它们只生成待确认动作，不会立即生效；告诉用户去「规则待确认」确认。",
   "检索中文用短关键词（2-4 字），工具内部逐字分词做短语匹配；查卷章正文必须给 chapterId。",
-  `凡是涉及时间——写 writeTask 的 dueAt、定 once 提醒的时刻、理解「今天 / 明天 / 早上8点」——`,
-  `都必须先调 timeNow 拿到今天日期与 ${PI_TIMEZONE} 偏移，不要凭记忆猜日期。`,
+  `凡是涉及时间——写任务的截止时间、定一次性提醒的时刻、理解「今天 / 明天 / 早上8点」——`,
+  `都必须先调取当前时间工具拿到今天日期与 ${PI_TIMEZONE} 偏移，不要凭记忆猜日期。`,
   `落库时间一律存 UTC：${PI_TIMEZONE} 本地时间减 8 小时即 UTC（例：${PI_TIMEZONE} 2026-11-23 08:00 = UTC 2026-11-23 00:00）。`,
 ].join("\n");
 

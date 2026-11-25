@@ -80,4 +80,5 @@ export const ADMIN_PAGE_GUARDS: Readonly<Record<string, PermissionCode>> = {
   'pi/pending': PERMISSION_CODES.CONTENT_PI_PENDING_READ,
   'pi/providers': PERMISSION_CODES.CONTENT_PI_PROVIDERS_READ,
   'pi/usage': PERMISSION_CODES.CONTENT_PI_USAGE_READ,
+  'pi/agents': PERMISSION_CODES.CONTENT_PI_AGENTS_READ,
 };

@@ -692,6 +692,28 @@ export const RBAC_PERMISSION_DOCS: Readonly<Record<string, RbacPermissionDoc>> =
     caveats: ["只授 super_admin（走通配 *）。", "与其他 8 页的 :manage 码对称保留，避免角色编辑器里用量页只有读没有写。"],
   },
 
+  "content:pi-agents:read": {
+    summary: "打开 Pi Agent 管理页并读取全站 agent 预设列表。没有这个码，pi/agents 被拒（403）。",
+    gates: ["页面 pi/agents", "读类 ajax（agents）"],
+    caveats: ["只授 super_admin（走通配 *）。", "预设全站共享、无 owner 隔离；本码是唯一读取闸门。"],
+  },
+  "content:pi-agents:manage": {
+    summary: "Pi Agent 预设的新建 / 编辑 / 启停 / 删除。没有这个码，写端点返回 403，普通用户在 chat 页仍可选用已有预设。",
+    gates: ["接口 /ajax/pi/agents（POST）— 新建预设", "接口 /ajax/pi/agents/[id]（PATCH/DELETE）— 编辑 / 删除", "接口 /ajax/pi/agents/[id]/toggle（POST）— 启停"],
+    caveats: ["只授 super_admin（走通配 *）。", "与 read 码分开授权：能看不等于能改。", "ADR-0096：工具名在 handler 做 22 名白名单校验，退役工具名直接 400。"],
+  },
+
+  "content:pi-agents:read": {
+    summary: "打开 Pi Agent 管理页并读取全站 agent 预设列表。没有这个码，pi/agents 被拒（403）。",
+    gates: ["页面 pi/agents", "读类 ajax（agents）"],
+    caveats: ["只授 super_admin（走通配 *）。", "预设全站共享、无 owner 隔离；本码是唯一读取闸门。"],
+  },
+  "content:pi-agents:manage": {
+    summary: "Pi Agent 预设的新建 / 编辑 / 启停 / 删除。没有这个码，写端点返回 403，普通用户在 chat 页仍可选用已有预设。",
+    gates: ["接口 /ajax/pi/agents（POST）— 新建预设", "接口 /ajax/pi/agents/[id]（PATCH/DELETE）— 编辑 / 删除", "接口 /ajax/pi/agents/[id]/toggle（POST）— 启停"],
+    caveats: ["只授 super_admin（走通配 *）。", "与 read 码分开授权：能看不等于能改。", "ADR-0096：工具名在 handler 做 22 名白名单校验，退役工具名直接 400。"],
+  },
+
   // ── 通配 ────────────────────────────────────────────────────
   "*": {
     summary: "超级管理员：持有即通过所有权限检查（通配）。",

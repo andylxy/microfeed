@@ -28,6 +28,8 @@ const MIGRATIONS = [
   // 必须进单测库：否则「同规则同周期只建一条任务」只验到应用层先查后插，
   // DB 级硬幂等（ADR-0090 D2）完全没被测到。
   "0214_schema_pi_executor_idempotency.sql",
+  // 0219 建 pi_agent_preset（ADR-0096）；同文件里的权限码 INSERT 不被 piDdl() 抽取。
+  "0219_schema_pi_agent_preset.sql",
 ];
 
 /** 从迁移文件里抽出 `pi_*` 的建表/建索引语句（跳过虚拟表与触发器）。 */

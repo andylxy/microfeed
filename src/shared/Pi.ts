@@ -765,16 +765,40 @@ export type PiActionSource = "agent" | "user" | "cron" | "rule";
 
 export const PI_ACTION_SOURCES = ["agent", "user", "cron", "rule"] as const;
 
+/**
+ * 会被审计的 4 张目标表（唯一真源）。`action-log.ts` 的快照列 map 用
+ * `Record<PiAuditTargetTable, …>` 约束，键少了或多了都编译不过。
+ */
+export const PI_AUDIT_TARGET_TABLES = ["pi_fact", "pi_note", "pi_task", "pi_rule"] as const;
+
+export type PiAuditTargetTable = typeof PI_AUDIT_TARGET_TABLES[number];
+
+/** 目标表白名单判定（handler 的 400 校验与 store 的断言共用这一个谓词）。 */
+export function isPiAuditTargetTable(value: string): value is PiAuditTargetTable {
+  return (PI_AUDIT_TARGET_TABLES as readonly string[]).includes(value);
+}
+
+/**
+ * 审计筛选里文本类参数（工具名 / 操作人 / 关键词）的统一上限。
+ * 校验层截断与 store 层截断共用同一个数，避免两处各写一个 64 后走散。
+ */
+export const PI_AUDIT_FILTER_TEXT_MAX = 64;
+
 export interface PiActionLog {
   id: string;
+  /** 该次写入所属账号；列表是管理员全量视图，所以每行都带归属（ADR-0095 D2）。 */
+  ownerUserId: string;
+  /** 展示名：`auth_user.name` → `email` → 原始 id 三级回落。 */
+  ownerLabel: string;
   tool: string;
   targetTable: string;
   targetId: string;
-  /** 目标行写入前的快照 JSON；新增为 null（回滚语义 = 撤销新增）。 */
+  /** 目标行写入前的快照 JSON；新增为 null。`flag=delete` 时是整行快照。 */
   beforeJson: string | null;
   afterJson: string | null;
   source: PiActionSource;
   flag: PiActionFlag;
+  /** 历史回滚标记；ADR-0095 起不再写入，仅用于读旧数据。 */
   rolledBackAt: string | null;
   writtenAt: string;
 }
@@ -903,6 +927,28 @@ export interface PiModelOption {
   isDefault: boolean;
 }
 
+/**
+ * 全站共享的 agent 预设（ADR-0096）：超管配人设与工具子集，普通用户选用。
+ * `toolNames` 是工具名字符串数组，装配时由 server 映射回 ToolRegistration 对象。
+ */
+export interface PiAgentPreset {
+  id: string;
+  name: string;
+  description: string;
+  instructions: string;
+  toolNames: string[];
+  enabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** 人设长度上限：挡住整篇文档粘贴进 single textarea，22 工具的描述合计也在此量级。 */
+export const PI_AGENT_INSTRUCTIONS_MAX = 8000;
+export const PI_AGENT_NAME_MAX = 100;
+export const PI_AGENT_DESCRIPTION_MAX = 500;
+/** 单个预设可勾选的工具数上限 = 22 个唯一工具（21 对话 ∪ 5 执行器去重 4）。 */
+export const PI_AGENT_TOOLS_MAX = 22;
+
 export const PI_AI_PROVIDER_NAME_MAX = 100;
 export const PI_AI_PROVIDER_URL_MAX = 500;
 export const PI_AI_PROVIDER_MODEL_MAX = 200;
@@ -1000,6 +1046,27 @@ export const piAiProviderCreateSchema = z.object(piAiProviderBaseFields).strict(
 export const piAiProviderUpdateSchema = z.object(piAiProviderBaseFields).partial().strict();
 
 export const piAiProviderToggleSchema = z.object({enabled: z.boolean()}).strict();
+
+/**
+ * agent 预设的载荷形状（ADR-0096）。工具名白名单**不在这里校验**——
+ * `PI_TOOL_NAMES` 在 server 层，shared 不能向下依赖；白名单由 server handler
+ * 对 22 个唯一名做正面清单校验后拒 400。schema 只挡空串与超长数组。
+ */
+export const piAgentPresetCreateSchema = z.object({
+  name: z.string().trim().min(1).max(PI_AGENT_NAME_MAX),
+  description: z.string().trim().max(PI_AGENT_DESCRIPTION_MAX).optional(),
+  instructions: z.string().trim().min(1).max(PI_AGENT_INSTRUCTIONS_MAX),
+  toolNames: z.array(z.string().trim().min(1)).max(PI_AGENT_TOOLS_MAX),
+  enabled: z.boolean().optional(),
+}).strict();
+
+export const piAgentPresetUpdateSchema = piAgentPresetCreateSchema.partial().strict();
+
+export const piAgentPresetToggleSchema = z.object({enabled: z.boolean()}).strict();
+
+export const piAgentSelectSchema = z.object({
+  presetId: z.string().trim().min(1),
+}).strict();
 
 /** 对话页手动选模型：provider 与 id 必须同时给（缺一即 400，避免半截选择）。 */
 export const piModelSelectSchema = z.object({

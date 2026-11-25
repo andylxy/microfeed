@@ -14,6 +14,7 @@
  * 走 callWithFallback（agent_prompt 规则用）。
  */
 
+import {BACKGROUND_CONTEXT} from "@earendil-works/chord/context";
 import {DurableObject} from "cloudflare:workers";
 import {Lifecycle, type LifecycleObject} from "agents/lifecycle";
 import {
@@ -23,16 +24,27 @@ import {
   type PiSession,
 } from "agents/harness/pi";
 import {createPiAI} from "./ai-transport";
-import {createRegistry, Harness} from "@earendil-works/pi-durable";
+import {createRegistry, Harness, type Registry} from "@earendil-works/pi-durable";
 import {AppError} from "@/shared/errors";
 import {piDebug, piDebugEnabled} from "../debug";
 import {PI_ERRORS} from "./errors";
 import {buildModels, modelTargets, pickPreferredThirdParty, providerDefect} from "./providers";
+import {
+  applyAgentToConversation,
+  resolveToolRegistrations,
+  writeSwitchRecord,
+} from "./agent-switch";
 import {buildStreamEvent, extractPartialParts, type PiLiveForStream} from "./piStream";
 import {getAiProvider, nowIso} from "./store";
 import {installPiTools} from "./tools";
 import type {PiDb} from "./types";
-import type {PiAgentState, PiEntry, PiPendingOperation, PiStreamEvent} from "@/shared/Pi";
+import type {
+  PiAgentPreset,
+  PiAgentState,
+  PiEntry,
+  PiPendingOperation,
+  PiStreamEvent,
+} from "@/shared/Pi";
 
 /** DO storage 内 transcript_epoch 的键名（与 D1 的 pi_session.transcript_epoch 比对）。 */
 const EPOCH_KEY = "transcript_epoch";
@@ -49,6 +61,8 @@ export class PiAssistant extends DurableObject<Env> implements LifecycleObject<E
   private appliedModel: PiModel = {provider: "", id: ""};
   /** 当前活跃 SSE 流的收尾闭包（streamState 登记、streamAbort 调用）；null = 无活跃流。 */
   private activeStreamStop: (() => Promise<void>) | null = null;
+  /** harness 工厂建的 registry，供切 agent 时把工具名映射成 ToolRegistration（ADR-0096 D2）。 */
+  private toolRegistry: Registry | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -75,6 +89,7 @@ export class PiAssistant extends DurableObject<Env> implements LifecycleObject<E
       defaults: {model: this.model, maxTurns: 12},
       harness: async ({storage, context, onWake}) => {
         const registry = createRegistry();
+        this.toolRegistry = registry;
         const db = this.env.FEED_DB as unknown as PiDb;
         // 21 个工具在这里装配：ownerUserId 来自 claimOwner() 固化的闭包，不来自模型参数。
         installPiTools(registry, db, this.ownerUserId);
@@ -248,6 +263,32 @@ export class PiAssistant extends DurableObject<Env> implements LifecycleObject<E
     ).bind(model.id, nowIso(), ownerUserId, sessionId).run();
     // 手动选定的模型优先：置位后 ensurePreferredModel 不再把它覆盖回第三方。
     this.prefModelApplied = true;
+  }
+
+  /**
+   * 切 agent（ADR-0096）：预设由 ajax 层读好传入，本层只做 SDK 原子替换 + 记录。
+   * 工具名映射回 ToolRegistration 对象后才能进 configure()——传字符串会得到 [undefined]，
+   * 工具全失。切换记录写 pi_session.ext1，不写 transcript entry（避开 state.ts:32 的 409 守卫）。
+   */
+  async setAgent(
+    ownerUserId: string,
+    sessionId: string,
+    preset: PiAgentPreset,
+  ): Promise<void> {
+    this.claimOwner(ownerUserId);
+    await this.ensureStarted();
+    if (!this.toolRegistry) throw new AppError(PI_ERRORS.invalidInput, 400);
+    const registered = this.toolRegistry.snapshot().tools().map((entry) => entry.tool);
+    const tools = resolveToolRegistrations(registered, preset.toolNames);
+    const pi = await this.harness.pi();
+    const conversation = await pi.root(BACKGROUND_CONTEXT);
+    if (!conversation) throw new AppError(PI_ERRORS.notFound, 404);
+    await applyAgentToConversation(conversation, preset, tools);
+    await writeSwitchRecord(this.env.FEED_DB as unknown as PiDb, ownerUserId, sessionId, {
+      presetId: preset.id,
+      presetName: preset.name,
+      switchedAt: nowIso(),
+    });
   }
 
   /** 首次提交前把 D1 的 transcript_epoch 写进 DO storage（快照丢失第二判据，方案 §17-A6）。

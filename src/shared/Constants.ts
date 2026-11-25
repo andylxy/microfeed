@@ -273,6 +273,7 @@ export const ADMIN_MENU_CODES = {
   PI_PENDING: 'pi_pending',
   PI_PROVIDERS: 'pi_providers',
   PI_USAGE: 'pi_usage',
+  PI_AGENTS: 'pi_agents',
 } as const;
 
 /**
@@ -369,6 +370,9 @@ export const PERMISSION_CODES = {
   CONTENT_PI_PROVIDERS_MANAGE: 'content:pi-providers:manage',
   CONTENT_PI_USAGE_READ: 'content:pi-usage:read',
   CONTENT_PI_USAGE_MANAGE: 'content:pi-usage:manage',
+  // ADR-0096：第 10 个 Pi 页，agent 预设由超管配置，普通用户只读选用。
+  CONTENT_PI_AGENTS_READ: 'content:pi-agents:read',
+  CONTENT_PI_AGENTS_MANAGE: 'content:pi-agents:manage',
   // Device management + app version/rollout administration. Both boards live
   // under the operations group (`group_operations`, migration 0089) and are
   // admin-only: `:read` opens the board, `:manage` unlocks revoke/restore and

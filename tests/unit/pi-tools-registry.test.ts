@@ -174,3 +174,19 @@ describe("executorToolset（执行器白名单，ADR-0090 D4）", () => {
     }
   });
 });
+
+describe("共享底座 prompt（ADR-0096 D3）", () => {
+  it("不再写死任何工具名清单，切 agent 后不会与工具子集矛盾", async () => {
+    const {SYSTEM_PROMPT} = await import("@/server/pi/tools/registry");
+    for (const name of PI_TOOL_NAMES) {
+      expect(SYSTEM_PROMPT).not.toContain(name);
+    }
+  });
+
+  it("保留写库审计、时间口径与中文短关键词的通用说明", async () => {
+    const {SYSTEM_PROMPT} = await import("@/server/pi/tools/registry");
+    expect(SYSTEM_PROMPT).toContain("审计日志");
+    expect(SYSTEM_PROMPT).toContain("UTC");
+    expect(SYSTEM_PROMPT).toContain("短关键词");
+  });
+});

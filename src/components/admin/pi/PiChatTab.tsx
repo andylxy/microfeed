@@ -23,6 +23,7 @@ import {Input} from "@/components/ui/input";
 import {Textarea} from "@/components/ui/textarea";
 import {ADMIN_URLS} from "@/shared/StringUtils";
 import type {
+  PiAgentPreset,
   PiAgentState,
   PiEntry,
   PiModelOption,
@@ -125,6 +126,9 @@ export function PiChatTab({sessions, currentId, onSelect, onRefreshSessions}: Pr
   /** 模型下拉：可选项（owner 级，加载一次）+ 用户显式选择（null = 跟随会话默认）。 */
   const [models, setModels] = useState<PiModelOption[]>([]);
   const [selectedModel, setSelectedModel] = useState<{provider: string; id: string} | null>(null);
+  /** ADR-0096：agent 下拉。普通用户只能选用，配置入口在 pi/agents 页按权限码挡。 */
+  const [agents, setAgents] = useState<PiAgentPreset[]>([]);
+  const [selectedAgentId, setSelectedAgentId] = useState<string>("");
   /** 已复制回复的消息 id，1.5 秒后复原，用于切换图标。 */
   const [copiedId, setCopiedId] = useState("");
   /** 每条 assistant 消息已揭示的字符数：新消息从 0 开始逐字，历史消息初次加载即全文。 */
@@ -320,6 +324,24 @@ export function PiChatTab({sessions, currentId, onSelect, onRefreshSessions}: Pr
     };
   }, []);
 
+  // ADR-0096：agent 预设列表（全站共享、只列启用的）。拉不到不打断对话，下拉仅剩「默认助手」。
+  useEffect(() => {
+    let alive = true;
+    void (async () => {
+      try {
+        const res = await fetch(ADMIN_URLS.ajaxPiAgents(), {cache: "no-store"});
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = (await res.json()) as {entries: PiAgentPreset[]};
+        if (alive) setAgents((data.entries ?? []).filter((entry) => entry.enabled));
+      } catch {
+        if (alive) setAgents([]);
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, []);
+
   // 打字机：单一稳定 interval，随会话启停；每 tick 只读 ref 镜像推进，
   // 不把 revealed/entries 放进依赖，避免每 25ms 重建 ticker 与轮询抢渲染。
   useEffect(() => {
@@ -471,6 +493,35 @@ export function PiChatTab({sessions, currentId, onSelect, onRefreshSessions}: Pr
   const modelSelectValue = modelSelectOptions.find(
     (option) => option.value === (selectedModel ? modelOptionValue(selectedModel) : sessionModelKey),
   ) ?? modelSelectOptions[0] ?? null;
+
+  /** ADR-0096：第一项「默认助手」= 未切过 agent（ext1 无记录）；其余为启用的预设。 */
+  const agentSelectOptions: AdminSelectOption[] = [
+    {value: "", label: t("pi.agents.defaultAgent")},
+    ...agents.map((preset) => ({value: preset.id, label: preset.name})),
+  ];
+  const agentSelectValue = agentSelectOptions.find(
+    (option) => option.value === selectedAgentId,
+  ) ?? agentSelectOptions[0] ?? null;
+
+  /** ADR-0096：把选定 agent 应用到当前会话；切换不动会话数据，只换人设与工具子集。 */
+  const pickAgent = useCallback(async (presetId: string) => {
+    if (!currentId || busy || !presetId) return;
+    try {
+      const res = await fetch(ADMIN_URLS.ajaxPiSessionAgent(currentId), {
+        method: "POST",
+        headers: {"content-type": "application/json"},
+        body: JSON.stringify({presetId}),
+      });
+      if (!res.ok) {
+        showToast(await readErrorMessage(res, t("common.networkError")), "error");
+        return;
+      }
+      setSelectedAgentId(presetId);
+      showToast(t("common.updated"), "success");
+    } catch {
+      showToast(t("common.networkError"), "error");
+    }
+  }, [busy, currentId, t]);
 
   /** 把选定模型应用到会话；失败交给调用方决定是否继续（提交场景会中止）。 */
   const setSessionModel = useCallback(async (
@@ -866,6 +917,19 @@ export function PiChatTab({sessions, currentId, onSelect, onRefreshSessions}: Pr
                     options={modelSelectOptions}
                     value={modelSelectValue}
                     onChange={(option) => pickModel(option)}
+                  />
+                </div>
+              </div>
+              <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground sm:max-w-[14rem]">
+                <Bot className="size-3.5 shrink-0" />
+                <span className="shrink-0">{t("pi.agents.currentAgent")}</span>
+                <div className="min-w-0 flex-1">
+                  <AdminSelect
+                    ariaLabel={t("pi.agents.selectAgent")}
+                    disabled={busy || !currentId}
+                    options={agentSelectOptions}
+                    value={agentSelectValue}
+                    onChange={(option) => void pickAgent(option.value)}
                   />
                 </div>
               </div>
