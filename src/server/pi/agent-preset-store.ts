@@ -7,9 +7,11 @@
  * 不能向下依赖），本文件只负责读写与行形状还原。
  */
 
+import {AppError} from "@/shared/errors";
 import {randomShortUUID} from "@/shared/StringUtils";
 import type {PiAgentPreset} from "@/shared/Pi";
 
+import {PI_ERRORS} from "./errors";
 import {nowIso} from "./store";
 import type {PiDb} from "./types";
 
@@ -122,10 +124,15 @@ function toPreset(row: Record<string, unknown>): PiAgentPreset {
 
 function parseToolNames(value: unknown): string[] {
   if (typeof value !== "string" || value === "") return [];
+  let parsed: unknown;
   try {
-    const parsed: unknown = JSON.parse(value);
-    return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === "string") : [];
+    parsed = JSON.parse(value);
   } catch {
-    return [];
+    // 脏 JSON 就地抛，不静默回落空工具集——那会让「工具全失」看起来像正常配置。
+    throw new AppError(PI_ERRORS.invalidInput, 400);
   }
+  if (!Array.isArray(parsed) || !parsed.every((v) => typeof v === "string")) {
+    throw new AppError(PI_ERRORS.invalidInput, 400);
+  }
+  return parsed;
 }

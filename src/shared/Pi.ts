@@ -744,8 +744,8 @@ export const piNotificationReadSchema = z.union([
 
 // ── 审计（pi_action_log）──────────────────────────────────────
 /**
- * flag 五值：normal 正常写；supersede 退役旧行；delete 物理删除；cross_project 跨项目写；
- * rollback 由回滚动作自身产生的新行。`PI_ACTION_FLAG_RULES` 是判定的三档，另两档是基线。
+ * flag 五值：normal 正常写；supersede 退役旧行；delete 物理删除；cross_project 跨项目写
+ * （枚举保留、无产出）；rollback 历史回滚行（ADR-0095 起不再写入，只读历史数据）。
  */
 export type PiActionFlag = "normal" | "supersede" | "delete" | "cross_project" | "rollback";
 
@@ -758,8 +758,8 @@ export const PI_ACTION_FLAGS = [
 ] as const;
 
 /**
- * source 四值：agent = 自动写工具；user = 后台人工（含回滚）；cron = 定时触发；
- * rule = 执行器跑完一轮后自动闭环（ADR-0091，区别于人确认的 `user`）。
+ * source 四值：agent = 自动写工具；user = 后台人工（含历史回滚行）；cron = 定时触发
+ * （枚举保留、无产出）；rule = 执行器跑完一轮后自动闭环（ADR-0091，区别于人确认的 `user`）。
  */
 export type PiActionSource = "agent" | "user" | "cron" | "rule";
 
@@ -786,19 +786,14 @@ export const PI_AUDIT_FILTER_TEXT_MAX = 64;
 
 export interface PiActionLog {
   id: string;
-  /** 该次写入所属账号；列表是管理员全量视图，所以每行都带归属（ADR-0095 D2）。 */
-  ownerUserId: string;
-  /** 展示名：`auth_user.name` → `email` → 原始 id 三级回落。 */
-  ownerLabel: string;
   tool: string;
   targetTable: string;
   targetId: string;
-  /** 目标行写入前的快照 JSON；新增为 null。`flag=delete` 时是整行快照。 */
+  /** 目标行写入前的快照 JSON；新增为 null（回滚语义 = 撤销新增）。 */
   beforeJson: string | null;
   afterJson: string | null;
   source: PiActionSource;
   flag: PiActionFlag;
-  /** 历史回滚标记；ADR-0095 起不再写入，仅用于读旧数据。 */
   rolledBackAt: string | null;
   writtenAt: string;
 }
@@ -946,8 +941,8 @@ export interface PiAgentPreset {
 export const PI_AGENT_INSTRUCTIONS_MAX = 8000;
 export const PI_AGENT_NAME_MAX = 100;
 export const PI_AGENT_DESCRIPTION_MAX = 500;
-/** 单个预设可勾选的工具数上限 = 22 个唯一工具（21 对话 ∪ 5 执行器去重 4）。 */
-export const PI_AGENT_TOOLS_MAX = 22;
+/** 单次提交的工具数上限（防超长载荷）；实际白名单 22 名在 server handler 校验。 */
+export const PI_AGENT_TOOLS_MAX = 64;
 
 export const PI_AI_PROVIDER_NAME_MAX = 100;
 export const PI_AI_PROVIDER_URL_MAX = 500;

@@ -31,6 +31,7 @@ import {PI_ERRORS} from "./errors";
 import {buildModels, modelTargets, pickPreferredThirdParty, providerDefect} from "./providers";
 import {
   applyAgentToConversation,
+  readSwitchRecord,
   resolveToolRegistrations,
   writeSwitchRecord,
 } from "./agent-switch";
@@ -283,8 +284,12 @@ export class PiAssistant extends DurableObject<Env> implements LifecycleObject<E
     const pi = await this.harness.pi();
     const conversation = await pi.root(BACKGROUND_CONTEXT);
     if (!conversation) throw new AppError(PI_ERRORS.notFound, 404);
+    const db = this.env.FEED_DB as unknown as PiDb;
+    const previous = await readSwitchRecord(db, ownerUserId, sessionId);
     await applyAgentToConversation(conversation, preset, tools);
-    await writeSwitchRecord(this.env.FEED_DB as unknown as PiDb, ownerUserId, sessionId, {
+    await writeSwitchRecord(db, ownerUserId, sessionId, {
+      fromPresetId: previous?.presetId ?? "",
+      fromPresetName: previous?.presetName ?? "",
       presetId: preset.id,
       presetName: preset.name,
       switchedAt: nowIso(),
