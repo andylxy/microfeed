@@ -24,16 +24,24 @@ import {
   type PiSession,
 } from "agents/harness/pi";
 import {createPiAI} from "./ai-transport";
-import {createRegistry, Harness, type Registry} from "@earendil-works/pi-durable";
+import {
+  createRegistry,
+  Harness,
+  type AgentChange,
+  type Registry,
+  type ToolRegistration,
+} from "@earendil-works/pi-durable";
 import {AppError} from "@/shared/errors";
 import {piDebug, piDebugEnabled} from "../debug";
 import {PI_ERRORS} from "./errors";
 import {buildModels, modelTargets, pickPreferredThirdParty, providerDefect} from "./providers";
 import {
   applyAgentToConversation,
-  readSwitchRecord,
+  buildAgentChange,
+  buildBuiltinAgentChange,
+  readAgentIdentity,
   resolveToolRegistrations,
-  writeSwitchRecord,
+  writeAgentIdentity,
 } from "./agent-switch";
 import {buildStreamEvent, extractPartialParts, type PiLiveForStream} from "./piStream";
 import {getAiProvider, nowIso} from "./store";
@@ -269,7 +277,8 @@ export class PiAssistant extends DurableObject<Env> implements LifecycleObject<E
   /**
    * 切 agent（ADR-0096）：预设由 ajax 层读好传入，本层只做 SDK 原子替换 + 记录。
    * 工具名映射回 ToolRegistration 对象后才能进 configure()——传字符串会得到 [undefined]，
-   * 工具全失。切换记录写 pi_session.ext1，不写 transcript entry（避开 state.ts:32 的 409 守卫）。
+   * 工具全失。身份写 pi_session 的身份列（ADR-0098），不写 transcript entry（避开
+   * state.ts 的 409 守卫）。
    */
   async setAgent(
     ownerUserId: string,
@@ -278,22 +287,50 @@ export class PiAssistant extends DurableObject<Env> implements LifecycleObject<E
   ): Promise<void> {
     this.claimOwner(ownerUserId);
     await this.ensureStarted();
-    if (!this.toolRegistry) throw new AppError(PI_ERRORS.invalidInput, 400);
-    const registered = this.toolRegistry.snapshot().tools().map((entry) => entry.tool);
+    const registered = this.registeredTools();
     const tools = resolveToolRegistrations(registered, preset.toolNames);
+    const db = this.env.FEED_DB as unknown as PiDb;
+    const previous = await readAgentIdentity(db, ownerUserId, sessionId);
+    await this.configureConversation(buildAgentChange(preset, tools));
+    await writeAgentIdentity(db, ownerUserId, sessionId, {
+      presetId: preset.id,
+      presetName: preset.name,
+      fromPresetId: previous?.presetId ?? "",
+      fromPresetName: previous?.presetName ?? "",
+      switchedAt: nowIso(),
+    });
+  }
+
+  /**
+   * 回内置默认（ADR-0098 D5）：`instructions` 置空、工具还原全量，身份列写成「无预设」。
+   * `from*` 记切换前的预设，便于追溯这次回退是从谁切走的。
+   */
+  async clearAgent(ownerUserId: string, sessionId: string): Promise<void> {
+    this.claimOwner(ownerUserId);
+    await this.ensureStarted();
+    const db = this.env.FEED_DB as unknown as PiDb;
+    const previous = await readAgentIdentity(db, ownerUserId, sessionId);
+    await this.configureConversation(buildBuiltinAgentChange(this.registeredTools()));
+    await writeAgentIdentity(db, ownerUserId, sessionId, {
+      presetId: "",
+      presetName: "",
+      fromPresetId: previous?.presetId ?? "",
+      fromPresetName: previous?.presetName ?? "",
+      switchedAt: nowIso(),
+    });
+  }
+
+  /** registry 里的工具对象；未装配（构造未完成）时抛，不返回空数组冒充「没有工具」。 */
+  private registeredTools(): ToolRegistration[] {
+    if (!this.toolRegistry) throw new AppError(PI_ERRORS.invalidInput, 400);
+    return this.toolRegistry.snapshot().tools().map((entry) => entry.tool);
+  }
+
+  private async configureConversation(change: AgentChange): Promise<void> {
     const pi = await this.harness.pi();
     const conversation = await pi.root(BACKGROUND_CONTEXT);
     if (!conversation) throw new AppError(PI_ERRORS.notFound, 404);
-    const db = this.env.FEED_DB as unknown as PiDb;
-    const previous = await readSwitchRecord(db, ownerUserId, sessionId);
-    await applyAgentToConversation(conversation, preset, tools);
-    await writeSwitchRecord(db, ownerUserId, sessionId, {
-      fromPresetId: previous?.presetId ?? "",
-      fromPresetName: previous?.presetName ?? "",
-      presetId: preset.id,
-      presetName: preset.name,
-      switchedAt: nowIso(),
-    });
+    await applyAgentToConversation(conversation, change);
   }
 
   /** 首次提交前把 D1 的 transcript_epoch 写进 DO storage（快照丢失第二判据，方案 §17-A6）。

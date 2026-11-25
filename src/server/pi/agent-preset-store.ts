@@ -18,10 +18,51 @@ import type {PiDb} from "./types";
 /** 列表只取启用且未删的行；全站数据量小（超管手工配），按名称排序走复合索引。 */
 export async function listAgentPresets(db: PiDb): Promise<PiAgentPreset[]> {
   const result = await db.prepare(
-    "SELECT id, name, description, instructions, tool_names, enabled, created_at, updated_at " +
-      "FROM pi_agent_preset WHERE deleted_at IS NULL ORDER BY enabled DESC, name ASC",
+    "SELECT id, name, description, instructions, tool_names, default_key, enabled, " +
+      "created_at, updated_at " +
+      "FROM pi_agent_preset WHERE deleted_at IS NULL " +
+      "ORDER BY (default_key IS NOT NULL) DESC, enabled DESC, name ASC",
   ).all();
   return result.results.map(toPreset);
+}
+
+/**
+ * 全局默认预设（ADR-0098）：`default_key = 'default'` 走唯一索引等值点查，扫 1 行。
+ *
+ * 软删行按「无默认」处理（写入侧已禁止删默认行，这里是读侧兜底）。
+ */
+export async function getDefaultAgentPreset(db: PiDb): Promise<PiAgentPreset | null> {
+  const row = await db.prepare(
+    "SELECT id, name, description, instructions, tool_names, default_key, enabled, " +
+      "created_at, updated_at " +
+      "FROM pi_agent_preset WHERE default_key = 'default' AND deleted_at IS NULL",
+  ).first();
+  return row ? toPreset(row) : null;
+}
+
+/**
+ * 把某条预设设为全局默认（ADR-0098 D2）。
+ *
+ * 两条 UPDATE 放进同一个 `db.batch`：先清旧默认再置新默认，单批事务，绝不会同时存在
+ * 两条 `default_key = 'default'`（唯一索引是第二道闸）。行不存在返回 null，停用行由
+ * handler 拦（store 只负责数据形态）。
+ */
+export async function setDefaultAgentPreset(
+  db: PiDb,
+  id: string,
+): Promise<PiAgentPreset | null> {
+  const current = await getAgentPreset(db, id);
+  if (!current) return null;
+  await db.batch([
+    db.prepare(
+      "UPDATE pi_agent_preset SET default_key = NULL WHERE default_key = 'default' AND id <> ?",
+    ).bind(id),
+    db.prepare(
+      "UPDATE pi_agent_preset SET default_key = 'default', updated_at = ? " +
+        "WHERE id = ? AND deleted_at IS NULL",
+    ).bind(nowIso(), id),
+  ]);
+  return getAgentPreset(db, id);
 }
 
 /**
@@ -47,7 +88,8 @@ export async function getAgentPreset(
   id: string,
 ): Promise<PiAgentPreset | null> {
   const row = await db.prepare(
-    "SELECT id, name, description, instructions, tool_names, enabled, created_at, updated_at " +
+    "SELECT id, name, description, instructions, tool_names, default_key, enabled, " +
+      "created_at, updated_at " +
       "FROM pi_agent_preset WHERE id = ? AND deleted_at IS NULL",
   ).bind(id).first();
   return row ? toPreset(row) : null;
@@ -135,6 +177,8 @@ function toPreset(row: Record<string, unknown>): PiAgentPreset {
     instructions: String(row.instructions ?? ""),
     toolNames: parseToolNames(row.tool_names),
     enabled: Number(row.enabled) === 1,
+    isDefault: String(row.default_key ?? "") === "default",
+    builtin: false,
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
   };

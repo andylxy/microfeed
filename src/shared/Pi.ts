@@ -925,6 +925,9 @@ export interface PiModelOption {
 /**
  * 全站共享的 agent 预设（ADR-0096）：超管配人设与工具子集，普通用户选用。
  * `toolNames` 是工具名字符串数组，装配时由 server 映射回 ToolRegistration 对象。
+ *
+ * `isDefault`（ADR-0098）：该行是全局默认，新建会话首条消息前套用。
+ * `builtin`：列表里合成出来的内置默认条目（id 为空串），不对应库内行，不可编辑删除。
  */
 export interface PiAgentPreset {
   id: string;
@@ -933,6 +936,8 @@ export interface PiAgentPreset {
   instructions: string;
   toolNames: string[];
   enabled: boolean;
+  isDefault: boolean;
+  builtin: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -947,6 +952,18 @@ export interface PiAgentOption {
   id: string;
   name: string;
   description: string;
+}
+
+/**
+ * 会话当前的 agent 身份（ADR-0098）：存 `pi_session` 的 5 个专用列，不再写 ext1。
+ * `presetId` 空串 = 内置默认；`switchedAt` 空串 = 该会话从未切换过身份。
+ */
+export interface PiAgentIdentity {
+  presetId: string;
+  presetName: string;
+  fromPresetId: string;
+  fromPresetName: string;
+  switchedAt: string;
 }
 
 /** 人设长度上限：挡住整篇文档粘贴进 single textarea，22 工具的描述合计也在此量级。 */

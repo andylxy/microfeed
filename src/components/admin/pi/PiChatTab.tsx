@@ -23,6 +23,7 @@ import {Input} from "@/components/ui/input";
 import {Textarea} from "@/components/ui/textarea";
 import {ADMIN_URLS} from "@/shared/StringUtils";
 import type {
+  PiAgentIdentity,
   PiAgentOption,
   PiAgentState,
   PiEntry,
@@ -44,6 +45,8 @@ import {
 interface StateResponse {
   state: PiAgentState;
   entries: PiEntry[];
+  /** 会话当前身份（ADR-0098）；null = 从未切换过，下拉显示「默认助手」。 */
+  agent: PiAgentIdentity | null;
 }
 
 interface Props {
@@ -128,6 +131,8 @@ export function PiChatTab({sessions, currentId, onSelect, onRefreshSessions}: Pr
   const [selectedModel, setSelectedModel] = useState<{provider: string; id: string} | null>(null);
   /** ADR-0096：agent 下拉。普通用户只能选用，配置入口在 pi/agents 页按权限码挡。 */
   const [agents, setAgents] = useState<PiAgentOption[]>([]);
+  /** ADR-0098：全局默认预设（null = 没有预设被设为默认，由内置默认回答）。 */
+  const [defaultPreset, setDefaultPreset] = useState<PiAgentOption | null>(null);
   const [selectedAgentId, setSelectedAgentId] = useState<string>("");
   /** 已复制回复的消息 id，1.5 秒后复原，用于切换图标。 */
   const [copiedId, setCopiedId] = useState("");
@@ -197,6 +202,8 @@ export function PiChatTab({sessions, currentId, onSelect, onRefreshSessions}: Pr
       setEntries(nextEntries);
       syncReveal(nextEntries);
       setState(data.state ?? null);
+      // ADR-0098：身份来自 pi_session 的专用列，刷新与切会话都能回显；空串 = 内置默认。
+      setSelectedAgentId(data.agent?.presetId ?? "");
       const assistantCount = nextEntries.filter((entry) => entry.role === "assistant").length;
       const replyLanded = assistantCount > replyBaselineRef.current;
       return shouldStopPolling({
@@ -326,16 +333,26 @@ export function PiChatTab({sessions, currentId, onSelect, onRefreshSessions}: Pr
 
   // ADR-0097：下拉走窄端点（守 pi-chat:read，只返 id / name / description），
   // 全量预设端点只授超管。拉不到不打断对话，下拉仅剩「默认助手」。
+  // ADR-0098：响应另带 defaultPreset，用来把首项标成「默认助手 · <名称>」。
   useEffect(() => {
     let alive = true;
     void (async () => {
       try {
         const res = await fetch(ADMIN_URLS.ajaxPiAgentOptions(), {cache: "no-store"});
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = (await res.json()) as {entries: PiAgentOption[]};
-        if (alive) setAgents(data.entries ?? []);
+        const data = (await res.json()) as {
+          entries: PiAgentOption[];
+          defaultPreset: PiAgentOption | null;
+        };
+        if (alive) {
+          setAgents(data.entries ?? []);
+          setDefaultPreset(data.defaultPreset ?? null);
+        }
       } catch {
-        if (alive) setAgents([]);
+        if (alive) {
+          setAgents([]);
+          setDefaultPreset(null);
+        }
       }
     })();
     return () => {
@@ -495,24 +512,36 @@ export function PiChatTab({sessions, currentId, onSelect, onRefreshSessions}: Pr
     (option) => option.value === (selectedModel ? modelOptionValue(selectedModel) : sessionModelKey),
   ) ?? modelSelectOptions[0] ?? null;
 
-  /** ADR-0096：第一项「默认助手」= 未切过 agent（ext1 无记录）；其余为启用的预设。 */
+  /**
+   * ADR-0096 / ADR-0098：第一项「默认助手」= 跟随全局默认，有默认预设时带上它的名称，
+   * 让用户知道实际是谁在回答；其余为启用的预设。
+   */
+  const defaultAgentLabel = defaultPreset
+    ? `${t("pi.agents.defaultAgent")} · ${defaultPreset.name}`
+    : t("pi.agents.defaultAgent");
   const agentSelectOptions: AdminSelectOption[] = [
-    {value: "", label: t("pi.agents.defaultAgent")},
+    {value: "", label: defaultAgentLabel},
     ...agents.map((preset) => ({value: preset.id, label: preset.name})),
   ];
   const agentSelectValue = agentSelectOptions.find(
     (option) => option.value === selectedAgentId,
   ) ?? agentSelectOptions[0] ?? null;
 
-  /** ADR-0096：把选定 agent 应用到当前会话；切换不动会话数据，只换人设与工具子集。 */
+  /**
+   * 把选定 agent 应用到当前会话；切换不动会话数据，只换人设与工具子集。
+   * 选「默认助手」发 DELETE 清身份（ADR-0098 D5），其余发 POST 写预设身份。
+   */
   const pickAgent = useCallback(async (presetId: string) => {
-    if (!currentId || busy || !presetId) return;
+    if (!currentId || busy) return;
     try {
-      const res = await fetch(ADMIN_URLS.ajaxPiSessionAgent(currentId), {
-        method: "POST",
-        headers: {"content-type": "application/json"},
-        body: JSON.stringify({presetId}),
-      });
+      const url = ADMIN_URLS.ajaxPiSessionAgent(currentId);
+      const res = presetId
+        ? await fetch(url, {
+          method: "POST",
+          headers: {"content-type": "application/json"},
+          body: JSON.stringify({presetId}),
+        })
+        : await fetch(url, {method: "DELETE"});
       if (!res.ok) {
         showToast(await readErrorMessage(res, t("common.networkError")), "error");
         return;

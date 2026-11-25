@@ -3,6 +3,7 @@ import type {APIRoute} from "astro";
 
 import {jsonResponse, serviceError} from "@/server/http";
 import type {PiDb} from "@/server/pi/types";
+import {applyDefaultAgentIfNeeded} from "@/server/pi/agent-preset-handlers";
 import {
   parsePiPrompt,
   requireActivePiSession,
@@ -27,6 +28,10 @@ export const POST: APIRoute = async ({locals, params, request}) => {
     const stub = env.PI_ASSISTANT.getByName(session.doName);
     // 首次提交时把 D1 的 transcript_epoch 写进 DO meta，作快照丢失的第二判据。
     await stub.initTranscript(owner, session.transcriptEpoch);
+    // ADR-0098 D4：新会话首条消息前套全局默认 agent（切过身份的会话在函数内被跳过）。
+    if (!session.lastOperationId) {
+      await applyDefaultAgentIfNeeded(db, owner, id, stub);
+    }
     const receipt = await stub.submitPrompt(owner, input.text, input.operationId, session.modelId);
     // DO 提交成功后再记 D1；失败时 last_operation_id 陈旧 1 值，客户端不据它判成功。
     await touchPiSessionOperationHandler(

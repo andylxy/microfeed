@@ -1,11 +1,12 @@
 /**
- * 会话内切 agent 的数据完整性（ADR-0096 D2/D5）。
+ * 会话内切 agent 的数据完整性（ADR-0096 D2/D5；ADR-0098 D3 改专用列）。
  *
- * 覆盖三件容易退化的行为：
+ * 覆盖四件容易退化的行为：
  * 1. 工具名必须映射成 ToolRegistration 对象；漏映射直接抛，不静默变 [undefined]；
  * 2. buildAgentChange 把人设与工具过滤放进同一次变更（SDK 原子写 pi.agent）；
- * 3. 切换记录写 pi_session.ext1 单值覆写，transcript entries 数量不变
- *    （否则 state.ts:32 的「lastOperationId 非空且 entries=0」409 守卫被掩盖）。
+ * 3. 身份写 pi_session 的 5 个专用列，transcript entries / epoch / 回执数量不变
+ *    （否则 state.ts 的「lastOperationId 非空且 entries=0」409 守卫被掩盖）；
+ * 4. ext1 不被身份写入占用（用户明确要求备用列留给后续用途）。
  */
 
 import {describe, expect, it} from "vitest";
@@ -14,9 +15,10 @@ import {defineTool, type ToolRegistration} from "@earendil-works/pi-durable";
 
 import {
   buildAgentChange,
-  readSwitchRecord,
+  buildBuiltinAgentChange,
+  readAgentIdentity,
   resolveToolRegistrations,
-  writeSwitchRecord,
+  writeAgentIdentity,
 } from "@/server/pi/agent-switch";
 import type {PiAgentPreset} from "@/shared/Pi";
 import {emptyPiDatabase} from "./support/pi-sqlite-db";
@@ -38,9 +40,20 @@ const PRESET: PiAgentPreset = {
   instructions: "你是中医典籍助手。",
   toolNames: ["timeNow", "catalogGetFang"],
   enabled: true,
+  isDefault: false,
+  builtin: false,
   createdAt: "2026-11-25T00:00:00",
   updatedAt: "2026-11-25T00:00:00",
 };
+
+async function seedSession(id = "s1", owner = "owner1"): Promise<ReturnType<typeof emptyPiDatabase>> {
+  const db = emptyPiDatabase();
+  await db.prepare(
+    "INSERT INTO pi_session (id, owner_user_id, title, do_name, created_at, updated_at) " +
+      "VALUES (?, ?, ?, ?, ?, ?)",
+  ).bind(id, owner, "会话", `pi:${id}`, "2026-11-25T00:00:00", "2026-11-25T00:00:00").run();
+  return db;
+}
 
 describe("工具名映射到 ToolRegistration", () => {
   it("按 name 映射成对象，顺序按预设保留", () => {
@@ -65,31 +78,47 @@ describe("工具名映射到 ToolRegistration", () => {
       .toEqual(["timeNow", "catalogGetFang"]);
     expect(change.modelTools).toHaveLength(tools.length);
   });
+
+  it("回内置默认的变更：人设空串（SDK 按清空处理）+ 全量工具", () => {
+    const all = [makeTool("timeNow"), makeTool("catalogGetFang"), makeTool("writeFact")];
+    const change = buildBuiltinAgentChange(all);
+    expect(change.instructions).toBe("");
+    expect((change.modelTools as ToolRegistration[]).map((tool) => tool.name))
+      .toEqual(["timeNow", "catalogGetFang", "writeFact"]);
+  });
 });
 
-describe("切换记录写 ext1，不碰 transcript", () => {
-  it("ext1 覆写为单值，重复切换只留最后一条", async () => {
-    const db = emptyPiDatabase();
-    await db.prepare(
-      "INSERT INTO pi_session (id, owner_user_id, title, do_name, created_at, updated_at) " +
-        "VALUES (?, ?, ?, ?, ?, ?)",
-    ).bind("s1", "owner1", "会话", "pi:s1", "2026-11-25T00:00:00", "2026-11-25T00:00:00").run();
+describe("会话身份写专用列，不碰 transcript 与 ext1", () => {
+  it("覆写单值，重复切换只留最后一次", async () => {
+    const db = await seedSession();
 
-    await writeSwitchRecord(db, "owner1", "s1", {
-      fromPresetId: "", fromPresetName: "", presetId: "p1", presetName: "写作助手", switchedAt: "2026-11-25T00:00:00",
+    await writeAgentIdentity(db, "owner1", "s1", {
+      presetId: "p1", presetName: "写作助手",
+      fromPresetId: "", fromPresetName: "", switchedAt: "2026-11-25T00:00:00",
     });
-    await writeSwitchRecord(db, "owner1", "s1", {
-      fromPresetId: "p1", fromPresetName: "写作助手", presetId: "p2", presetName: "中医助手",
-      switchedAt: "2026-11-25T01:00:00",
+    await writeAgentIdentity(db, "owner1", "s1", {
+      presetId: "p2", presetName: "中医助手",
+      fromPresetId: "p1", fromPresetName: "写作助手", switchedAt: "2026-11-25T01:00:00",
     });
 
-    const row = await db.prepare("SELECT ext1 FROM pi_session WHERE id = ?").bind("s1").first();
-    const record = JSON.parse(String(row?.ext1));
-    expect(record.presetId).toBe("p2");
-    expect(record.presetName).toBe("中医助手");
+    const identity = await readAgentIdentity(db, "owner1", "s1");
+    expect(identity?.presetId).toBe("p2");
+    expect(identity?.presetName).toBe("中医助手");
+    expect(identity?.fromPresetId).toBe("p1");
+    expect(identity?.switchedAt).toBe("2026-11-25T01:00:00");
   });
 
-  it("transcript_epoch 与 last_operation_id 不被切换记录改动", async () => {
+  it("ext1 保持为空，备用列没被占用", async () => {
+    const db = await seedSession();
+    await writeAgentIdentity(db, "owner1", "s1", {
+      presetId: "p1", presetName: "写作助手",
+      fromPresetId: "", fromPresetName: "", switchedAt: "2026-11-25T00:00:00",
+    });
+    const row = await db.prepare("SELECT ext1 FROM pi_session WHERE id = ?").bind("s1").first();
+    expect(row?.ext1).toBeNull();
+  });
+
+  it("transcript_epoch 与 last_operation_id 不被身份写入改动", async () => {
     const db = emptyPiDatabase();
     await db.prepare(
       "INSERT INTO pi_session " +
@@ -99,8 +128,9 @@ describe("切换记录写 ext1，不碰 transcript", () => {
       "s1", "owner1", "会话", "pi:s1", 123456, "op1",
       "2026-11-25T00:00:00", "2026-11-25T00:00:00",
     ).run();
-    await writeSwitchRecord(db, "owner1", "s1", {
-      fromPresetId: "", fromPresetName: "", presetId: "p1", presetName: "写作助手", switchedAt: "2026-11-25T00:00:00",
+    await writeAgentIdentity(db, "owner1", "s1", {
+      presetId: "p1", presetName: "写作助手",
+      fromPresetId: "", fromPresetName: "", switchedAt: "2026-11-25T00:00:00",
     });
     const row = await db.prepare(
       "SELECT transcript_epoch, last_operation_id FROM pi_session WHERE id = ?",
@@ -110,41 +140,30 @@ describe("切换记录写 ext1，不碰 transcript", () => {
   });
 
   it("写别的账号会话影响 0 行（账号隔离）", async () => {
-    const db = emptyPiDatabase();
-    await db.prepare(
-      "INSERT INTO pi_session (id, owner_user_id, title, do_name, created_at, updated_at) " +
-        "VALUES (?, ?, ?, ?, ?, ?)",
-    ).bind("s1", "owner1", "会话", "pi:s1", "2026-11-25T00:00:00", "2026-11-25T00:00:00").run();
-    await writeSwitchRecord(db, "other", "s1", {
-      fromPresetId: "", fromPresetName: "", presetId: "p1", presetName: "写作助手", switchedAt: "2026-11-25T00:00:00",
+    const db = await seedSession();
+    await writeAgentIdentity(db, "other", "s1", {
+      presetId: "p1", presetName: "写作助手",
+      fromPresetId: "", fromPresetName: "", switchedAt: "2026-11-25T00:00:00",
     });
-    const row = await db.prepare("SELECT ext1 FROM pi_session WHERE id = ?").bind("s1").first();
-    expect(row?.ext1).toBeNull();
+    expect(await readAgentIdentity(db, "owner1", "s1")).toBeNull();
+  });
+
+  it("从未切换过返回 null；回内置后 presetId 变空串但 switchedAt 保留", async () => {
+    const db = await seedSession();
+    expect(await readAgentIdentity(db, "owner1", "s1")).toBeNull();
+
+    await writeAgentIdentity(db, "owner1", "s1", {
+      presetId: "p1", presetName: "写作助手",
+      fromPresetId: "", fromPresetName: "", switchedAt: "2026-11-25T00:00:00",
+    });
+    await writeAgentIdentity(db, "owner1", "s1", {
+      presetId: "", presetName: "",
+      fromPresetId: "p1", fromPresetName: "写作助手", switchedAt: "2026-11-25T02:00:00",
+    });
+
+    const identity = await readAgentIdentity(db, "owner1", "s1");
+    expect(identity?.presetId).toBe("");
+    expect(identity?.fromPresetId).toBe("p1");
+    expect(identity?.switchedAt).toBe("2026-11-25T02:00:00");
   });
 });
-
-  it("切换记录含 from/to/时间，二次切换 from 是上一次的 preset", async () => {
-    const db = emptyPiDatabase();
-    await db.prepare(
-      "INSERT INTO pi_session (id, owner_user_id, title, do_name, created_at, updated_at) " +
-        "VALUES (?, ?, ?, ?, ?, ?)",
-    ).bind("s1", "owner1", "会话", "pi:s1", "2026-11-25T00:00:00", "2026-11-25T00:00:00").run();
-
-    const first = await readSwitchRecord(db, "owner1", "s1");
-    expect(first).toBeNull();
-
-    await writeSwitchRecord(db, "owner1", "s1", {
-      fromPresetId: "", fromPresetName: "", presetId: "p1", presetName: "写作助手",
-      switchedAt: "2026-11-25T00:00:00",
-    });
-    const previous = await readSwitchRecord(db, "owner1", "s1");
-    expect(previous?.presetId).toBe("p1");
-
-    await writeSwitchRecord(db, "owner1", "s1", {
-      fromPresetId: previous?.presetId ?? "", fromPresetName: previous?.presetName ?? "",
-      presetId: "p2", presetName: "中医助手", switchedAt: "2026-11-25T01:00:00",
-    });
-    const latest = await readSwitchRecord(db, "owner1", "s1");
-    expect(latest?.fromPresetId).toBe("p1");
-    expect(latest?.presetId).toBe("p2");
-  });

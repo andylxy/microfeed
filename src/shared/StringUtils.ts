@@ -559,6 +559,9 @@ export const ADMIN_URLS = {
     adminUrl(`ajax/pi/agents/${id}`, browserAdminPath()),
   ajaxPiAgentToggle: (id: string) =>
     adminUrl(`ajax/pi/agents/${id}/toggle`, browserAdminPath()),
+  // ADR-0098：把某条预设设为全局默认（新建会话首条消息前套用）。
+  ajaxPiAgentDefault: (id: string) =>
+    adminUrl(`ajax/pi/agents/${id}/default`, browserAdminPath()),
   ajaxPiSessionAgent: (sessionId: string) =>
     adminUrl(`ajax/pi/${sessionId}/agent`, browserAdminPath()),
   // 对话页模型下拉数据源（Workers AI 默认 + 启用的第三方，全站共享）。

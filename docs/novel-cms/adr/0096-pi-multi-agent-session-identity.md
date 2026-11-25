@@ -15,7 +15,7 @@ Pi 目前只有一个硬编码身份（`SYSTEM_PROMPT` 写死「你是 microfeed
 - 会话仍是数据的唯一容器：transcript 在 DO 内 SQLite，记忆 / 笔记 / 任务 / 审计按 `owner_user_id` 挂在账号下。切 agent 时这些数据一律不动——这是用户明确要求。
 - Do 路由 `pi:<sessionId>` 不变；一个会话始终是一个 DO 实例。
 - 账号隔离继续按 `ownerUserId` 闭包，不引入 agent 维度的隔离键。RED LINE #1 不松动。
-- **量化**：`pi_session` 现有 21 列，含 `deleted_at`（0203:39）与 `ext1`~`ext10` 预留列；本决策只借用其中 1 列存切换记录，不加 agent 隔离键、不加会话表。
+- **量化**：`pi_session` 现有 21 列，含 `deleted_at`（0203:39）与 `ext1`~`ext10` 预留列；本决策不加 agent 隔离键、不加会话表。切换记录所占的列，**ADR-0098 修订**为 5 个专用列（`agent_preset_id` / `agent_preset_name` / `agent_from_preset_id` / `agent_from_preset_name` / `agent_switched_at`），`ext1`~`ext10` 保持备用。
 
 **明确否掉的方案**：每个 agent 一套独立会话 / 记忆 / 权限 / DO 路由（最初评估的 B「独立助手实例」）。用户纠正后确认不需要——「数据还是可以共用」「agent 只是在会话层切换」。分层会让同一账号的文件在 agent 间不可见，与用户要求相反。
 
@@ -50,7 +50,9 @@ SDK 的 prompt 渲染顺序是「extension sections → `instructions`」（`typ
 
 ### D5 切换记录写会话字段，不写 transcript entry
 
-切换时把「从哪个 agent 切到哪个 + 时间」写进 `pi_session.ext1`（JSON，与 `pi_note.ext1` 标签 JSON 同范式），**不往 transcript 追加 entry**。历史消息全文保留、仍注入上下文。不做按 agent 的历史过滤，也不清空上下文——用户第 6 问选 A，理由是「数据不要因切换丢失」。
+切换时把「从哪个 agent 切到哪个 + 时间」写进会话行，**不往 transcript 追加 entry**。历史消息全文保留、仍注入上下文。不做按 agent 的历史过滤，也不清空上下文——用户第 6 问选 A，理由是「数据不要因切换丢失」。
+
+> **ADR-0098 修订**：记录不再写 `pi_session.ext1`（用户要求备用列不占用），改为 5 个专用列 `agent_preset_id` / `agent_preset_name` / `agent_from_preset_id` / `agent_from_preset_name` / `agent_switched_at`；本节的「不写 transcript entry」「覆写单值」「两条守卫判据不受影响」三条理由继续成立。
 
 - **为什么不能写 transcript**：`src/pages/[adminPath]/ajax/pi/[sessionId]/state.ts:32` 有守卫 `if (session.lastOperationId && entries.length === 0)` → 409 `transcriptMissing`（快照恢复后对话丢失的判据）。若切换标记写成 transcript entry，快照恢复导致 transcript 全丢时 entries 仍有这条标记，`length !== 0`，409 守卫被掩盖——数据不完整会被静默吞掉。写 `ext1` 不碰 entries，判据不受影响。
 - **增长上限**：transcript entry 只增不删，若每次切换 +1 条会无限增长；写 `ext1` 是**覆写单值**，切换记录恒为 1 条，无增长问题。
@@ -64,7 +66,7 @@ SDK 的 prompt 渲染顺序是「extension sections → `instructions`」（`typ
 
 ### D7 审计边界
 
-`pi_action_log` 当前为纯只读追溯（ADR-0095，在途 0218）：11 列、flag 5 值（`Pi.ts:752-758`）、KEEP 2000 条、快照列 7/4/7/7（`action-log.ts:47-52`）。`configure()` 的切换属于会话配置变更，**不写 pi_action_log**——它不是工具写库动作，没有目标表/目标行可记；切换记录按 D5 写 `pi_session.ext1` 即可。编辑器二次写守卫（`handlers.ts:589-594`）不覆盖 configure 路径，因为切换不是任务状态回退。
+`pi_action_log` 当前为纯只读追溯（ADR-0095，在途 0218）：11 列、flag 5 值（`Pi.ts:752-758`）、KEEP 2000 条、快照列 7/4/7/7（`action-log.ts:47-52`）。`configure()` 的切换属于会话配置变更，**不写 pi_action_log**——它不是工具写库动作，没有目标表/目标行可记；切换记录按 D5 写会话身份列（ADR-0098 修订后的 5 个专用列）。编辑器二次写守卫（`handlers.ts:589-594`）不覆盖 configure 路径，因为切换不是任务状态回退。
 
 ## 后果
 

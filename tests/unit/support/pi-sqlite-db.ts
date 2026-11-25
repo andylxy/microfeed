@@ -30,6 +30,8 @@ const MIGRATIONS = [
   "0214_schema_pi_executor_idempotency.sql",
   // 0219 建 pi_agent_preset（ADR-0096）；同文件里的权限码 INSERT 不被 piDdl() 抽取。
   "0219_schema_pi_agent_preset.sql",
+  // 0221 建默认标记唯一索引（ADR-0098）；同文件的 7 条 ALTER 在 emptyPiDatabase() 里补。
+  "0221_schema_pi_agent_default.sql",
 ];
 
 /** 从迁移文件里抽出 `pi_*` 的建表/建索引语句（跳过虚拟表与触发器）。 */
@@ -122,6 +124,11 @@ export class PiSqliteDb implements PiDb {
 export function emptyPiDatabase(): PiSqliteDb {
   const db = new PiSqliteDb();
   for (const statement of piDdl()) db.database.exec(statement);
+  // 审计列表 LEFT JOIN auth_user 取操作人（ADR-0095 D2）。真实表在上游 0001 建，
+  // 这里只补取名字用到的三列，够验 name → email → id 的回落链。
+  db.database.exec(
+    "CREATE TABLE IF NOT EXISTS auth_user (id TEXT PRIMARY KEY, name TEXT, email TEXT)",
+  );
   // piDdl() 只抽 CREATE TABLE，不含 ALTER；0208 的两列在这里补上，
   // 与真实迁移后的表结构一致（api_key_cipher / api_key_hint）。
   db.database.exec("ALTER TABLE pi_ai_provider ADD COLUMN api_key_cipher TEXT");
@@ -131,5 +138,13 @@ export function emptyPiDatabase(): PiSqliteDb {
   // 0217 的 ALTER（ADR-0094）：pi_task.start_at / task_type，同样补在这里。
   db.database.exec("ALTER TABLE pi_task ADD COLUMN start_at TEXT");
   db.database.exec("ALTER TABLE pi_task ADD COLUMN task_type TEXT NOT NULL DEFAULT 'normal'");
+  // 0221 的 ALTER（ADR-0098）：预设的全局默认标记 + 会话身份的 5 个专用列。
+  // 唯一索引由 piDdl() 从迁移文件里抽出来建，这里只补 piDdl() 抽不到的 ADD COLUMN。
+  db.database.exec("ALTER TABLE pi_agent_preset ADD COLUMN default_key TEXT");
+  db.database.exec("ALTER TABLE pi_session ADD COLUMN agent_preset_id TEXT");
+  db.database.exec("ALTER TABLE pi_session ADD COLUMN agent_preset_name TEXT");
+  db.database.exec("ALTER TABLE pi_session ADD COLUMN agent_from_preset_id TEXT");
+  db.database.exec("ALTER TABLE pi_session ADD COLUMN agent_from_preset_name TEXT");
+  db.database.exec("ALTER TABLE pi_session ADD COLUMN agent_switched_at TEXT");
   return db;
 }
