@@ -24,6 +24,28 @@ import {
   PI_TOOL_NAMES,
 } from "@/server/pi/tools";
 import type {PiToolContext} from "@/server/pi/tools";
+import {timeNowTool} from "@/server/pi/tools/time/now";
+import {catalogSearchBooksTool} from "@/server/pi/tools/catalog/search-books";
+import {catalogGetBookTool} from "@/server/pi/tools/catalog/get-book";
+import {catalogListChaptersTool} from "@/server/pi/tools/catalog/list-chapters";
+import {catalogGetReceiptTool} from "@/server/pi/tools/catalog/get-receipt";
+import {catalogGetFangTool} from "@/server/pi/tools/catalog/get-fang";
+import {catalogGetFangBodyTool} from "@/server/pi/tools/catalog/get-fang-body";
+import {catalogGetYaoTool} from "@/server/pi/tools/catalog/get-yao";
+import {factSearchTool} from "@/server/pi/tools/memory/fact-search";
+import {factGetTool} from "@/server/pi/tools/memory/fact-get";
+import {noteSearchTool} from "@/server/pi/tools/memory/note-search";
+import {noteGetTool} from "@/server/pi/tools/memory/note-get";
+import {writeFactTool} from "@/server/pi/tools/memory/write-fact";
+import {writeFactCorrectTool} from "@/server/pi/tools/memory/write-fact-correct";
+import {writeNoteTool} from "@/server/pi/tools/memory/write-note";
+import {taskListTool} from "@/server/pi/tools/task/task-list";
+import {ruleListTool} from "@/server/pi/tools/task/rule-list";
+import {writeTaskTool} from "@/server/pi/tools/task/write-task";
+import {writeTaskCompleteTool} from "@/server/pi/tools/task/write-task-complete";
+import {writeTaskUpdateTool} from "@/server/pi/tools/task/write-task-update";
+import {proposeRuleChangeTool} from "@/server/pi/tools/proposal/propose-rule-change";
+import {proposeTaskCompleteTool} from "@/server/pi/tools/proposal/propose-task-complete";
 import {emptyPiDatabase} from "./support/pi-sqlite-db";
 
 const OWNER = "u1";
@@ -80,6 +102,40 @@ describe("installPiTools", () => {
       return;
     }
     throw new Error("空账号没有被拒");
+  });
+
+  it("每工具一文件：22 个 builder 产出的 name 集合 = 两份名单并集去重（22 个）", () => {
+    // 21 个接 context 的工具 builder 各调一次，取 name。
+    const context: PiToolContext = {db: emptyPiDatabase(), ownerUserId: OWNER};
+    const builtNames = [
+      catalogSearchBooksTool(context),
+      catalogGetBookTool(context),
+      catalogListChaptersTool(context),
+      catalogGetReceiptTool(context),
+      catalogGetFangTool(context),
+      catalogGetFangBodyTool(context),
+      catalogGetYaoTool(context),
+      factSearchTool(context),
+      factGetTool(context),
+      noteSearchTool(context),
+      noteGetTool(context),
+      writeFactTool(context),
+      writeFactCorrectTool(context),
+      writeNoteTool(context),
+      taskListTool(context),
+      ruleListTool(context),
+      writeTaskTool(context),
+      writeTaskCompleteTool(context),
+      writeTaskUpdateTool(context),
+      proposeRuleChangeTool(context),
+      proposeTaskCompleteTool(context),
+    ].map(({name}) => name);
+    // timeNowTool 是唯一不接 context 的工具，单独调用。
+    const timeNowName = timeNowTool().name;
+
+    const expected = new Set<string>([...PI_TOOL_NAMES, ...PI_EXECUTOR_TOOL_NAMES]);
+    expect(expected.size).toBe(22);
+    expect([...builtNames, timeNowName].sort()).toEqual([...expected].sort());
   });
 });
 

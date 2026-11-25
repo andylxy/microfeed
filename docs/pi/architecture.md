@@ -24,24 +24,43 @@ flowchart TD
 | ------ | ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | ① 入口   | `src/pages/[adminPath]/ajax/pi/**` | 48 个 handler，每个各自 `requireRbac`；`content:pi:read` 看、`content:pi:manage` 写，`super_admin` 靠 `*` 放行                                                         |
 | ② 会话装配 | `PiAssistant.ts:40`（DO）            | `claimOwner()` 固化账号闭包；`Lifecycle.install` → `use(PiHarness)`；harness 工厂 `:74-85` 建 registry、装工具、装配模型、`Harness.open`；`maxTurns=12`；transcript 在 DO SQLite |
-| ③ 能力   | `tools.ts`                         | 1 个扩展 `pi.tools`；21 工具；1 段 prompt section；执行器另有 5 工具白名单                                                                                                  |
+| ③ 能力   | `tools/`（2026-11-25 起每工具一文件）       | 1 个扩展 `pi.tools`；21 工具；1 段 prompt section；执行器另有 5 工具白名单                                                                                                  |
 | ④ 模型   | `providers.ts` + `ai-transport.ts` | Workers AI 第 1 顺位 + 第三方 priority 升序；坏行跳过；失败切换后聚合 502                                                                                                     |
 
 **四类运行路径**：① 对话（DO，完整 Harness）② `agent_prompt`（cron，一次裸调用）③ `executor`（cron，5 工具循环）④ `digest`（cron，聚合不调 AI）。前两条路径之外，③ 是事实上的「第二 agent」，但走独立 cron 路径，不能从对话界面切过去。
 
 ## 2. 工具与扩展
 
+### 2.0 目录结构（2026-11-25 每工具一文件拆分）
+
+工具实现不再堆在单个 `tools.ts`，而是拆到 `src/server/pi/tools/` 子目录。`tools.ts` 本身退成纯 re-export barrel（19 行），保持 3 个调用方的 import 路径不变。
+
+```
+src/server/pi/
+├── tools.ts                 barrel：仅 re-export 5 值符号 + PiToolContext type
+└── tools/
+    ├── shared.ts            共享辅助（LIST_LIMIT/BODY_LIMIT/text/clampText/all/auditAndUsage…）+ PiToolContext
+    ├── registry.ts          两份名单 + SYSTEM_PROMPT + businessReadTools/writeTools 聚合器 + 两个装配器
+    ├── catalog/             7 文件：search-books / get-book / list-chapters / get-receipt / get-fang / get-fang-body / get-yao
+    ├── memory/              7 文件：fact-search / fact-get / note-search / note-get / write-fact / write-fact-correct / write-note
+    ├── task/                5 文件：task-list / rule-list / write-task / write-task-complete / write-task-update
+    ├── proposal/            2 文件：propose-rule-change / propose-task-complete
+    └── time/now.ts          1 文件：timeNow（唯一不接 context 的工具）
+```
+
+22 个工具文件 ↔ 22 个唯一工具名（`PI_TOOL_NAMES` 21 ∪ `PI_EXECUTOR_TOOL_NAMES` 5，去重 4 个重合 = 22）一一对应。每个工具文件导出一个 `xxxTool(context)` builder（`timeNowTool()` 例外，不接 context），文件之间禁止互相 import，依赖只指向 `shared.ts`、`@/shared/*`、npm 包与少数 `../` sibling。
+
 ### 2.1 扩展的两个扩展位
 
 `pi-durable` 的 `Extension` 有 `tools` / `sections` / `hooks` / `wraps` / `tasks` 五个扩展位。本仓只用了前两个：
 
-| 扩展位                         | 本仓内容                                            | 位置                   |
-| --------------------------- | ----------------------------------------------- | -------------------- |
-| `tools`                     | 21 个工具（14 只读 + 5 自动写 + 2 提议）                    | `tools.ts:1011-1018` |
-| `sections`                  | 1 段 `section("pi-system", () => SYSTEM_PROMPT)` | `tools.ts:1019`      |
-| `hooks` / `wraps` / `tasks` | 未使用                                             | —                    |
+| 扩展位                         | 本仓内容                                            | 位置                            |
+| --------------------------- | ----------------------------------------------- | ----------------------------- |
+| `tools`                     | 21 个工具（14 只读 + 5 自动写 + 2 提议）                    | `tools/registry.ts:167-184`   |
+| `sections`                  | 1 段 `section("pi-system", () => SYSTEM_PROMPT)` | `tools/registry.ts:185`       |
+| `hooks` / `wraps` / `tasks` | 未使用                                             | —                             |
 
-扩展名 `PI_TOOL_EXTENSION = "pi.tools"`（`tools.ts:54`），registry 内唯一；`HarnessSettings.extensions` 缺省时「已安装即选中」。section key 不能带点号（`pi.system` 会抛错）。
+扩展名 `PI_TOOL_EXTENSION = "pi.tools"`（`tools/registry.ts:47`），registry 内唯一；`HarnessSettings.extensions` 缺省时「已安装即选中」。section key 不能带点号（`pi.system` 会抛错）。
 
 ### 2.2 21 工具分组
 
@@ -53,7 +72,7 @@ flowchart TD
 
 ### 2.3 执行器白名单（另一条装配）
 
-`executorToolset(context)`（`tools.ts:925-933`）返回 5 个工具：`timeNow`、`taskList`、`writeTask`、`writeTaskUpdate`、`writeTaskComplete`。它**不进 registry**，由 `providers.ts:482` 的 `createExecutorRunner` 直接取用，走手写 toolCall 循环；复用同一批 builder，但 `execute` 只能用 `args`（`api`/`context` 传桩）。
+`executorToolset(context)`（`tools/registry.ts:144-152`）返回 5 个工具：`timeNow`、`taskList`、`writeTask`、`writeTaskUpdate`、`writeTaskComplete`。它**不进 registry**，由 `providers.ts:482` 的 `createExecutorRunner` 直接取用，走手写 toolCall 循环；复用同一批 builder，但 `execute` 只能用 `args`（`api`/`context` 传桩）。
 
 越权工具（`writeFact` / `writeNote` / `proposeRuleChange` / `proposeTaskComplete` / `catalog*` / `factSearch` / `noteSearch`）刻意不给——cron 无人监督跑，最小权限。
 
@@ -127,7 +146,7 @@ Workers AI 免费 10,000 Neurons/天（UTC 00:00 重置），推理限速 300 rp
 
 | # | 名称                       | 位置                     | 注入方式                                                             | 内容                                                    |
 | - | ------------------------ | ---------------------- | ---------------------------------------------------------------- | ----------------------------------------------------- |
-| ① | `SYSTEM_PROMPT`          | `tools.ts:969-983`     | `section("pi-system", () => SYSTEM_PROMPT)` → registry → Harness | 21 工具清单、写库策略、提醒确认流程、中文短关键词检索、时间口径                     |
+| ① | `SYSTEM_PROMPT`          | `tools/registry.ts:86-100` | `section("pi-system", () => SYSTEM_PROMPT)` → registry → Harness | 21 工具清单、写库策略、提醒确认流程、中文短关键词检索、时间口径                     |
 | ② | `EXECUTOR_SYSTEM_PROMPT` | `providers.ts:540-548` | `models.complete({systemPrompt})`，手写循环                           | 任务域工具说明、最小权限、干活顺序（先 `taskList` 读状态）                   |
 | ③ | 规则 message               | `providers.ts:397-420` | 无 system prompt，直接作 user 消息                                      | `rule.message` 或 `rule.name`，2000 字符上限（存库约束），AI 输出无上限 |
 

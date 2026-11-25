@@ -121,13 +121,19 @@
 
 ### 完成记录（做完后补，必须绑真实证据）
 
-- 实际改动文件：<贴 `git diff --stat` 输出，与「影响面」对一下>
-- 证据（至少其一，禁止只写「已完成」）：
-  - 改动文件 diff：`git diff --stat` 输出
-  - 测试 / 构建：须来自用户手动触发的门禁真实输出
+- 实际改动文件（拆分实现域，`git diff --numstat HEAD` 实测）：
+  - 新增 `src/server/pi/tools/` 24 个 `.ts`：22 个工具文件（`catalog/` 7 + `memory/` 7 + `task/` 5 + `proposal/` 2 + `time/` 1）+ `shared.ts` + `registry.ts`。
+  - 改造 `src/server/pi/tools.ts`：1021 行 → 19 行纯 re-export barrel（numstat `14 ++ / 1015 --`）。
+  - 测试 `tests/unit/pi-tools-registry.test.ts`：+56 行，原 8 条断言不动，新增 1 条「22 个 builder 产出 name 集合 = 两份名单并集去重（22 个）」（共 9 条 `it`）。
+  - 同步文档 `docs/pi/architecture.md` / `docs/pi/add-tools-and-extensions.md`（目录结构、行号、场景 A/B/C 新增文件口径）。
+  - `src/server/pi` 域文件总数 18 → 42，与「影响面」一致。
+- 证据：
+  - `tsc --noEmit` = 0 error（拆分首轮暴露 41 处：TS1484 `PiToolContext` 需 type-only import × 22、TS2307 二级目录 sibling 路径 `../`→`../../` × 15、TS6133 `shared.ts` 未使用 import × 4，已全部修复后归零）。
+  - `eslint`（`tools/**` + `tools.ts` + 测试）= 0 告警。
+  - **名单零漂移**：`git show 33a4146^` 取拆分前 `PI_TOOL_NAMES` / `PI_EXECUTOR_TOOL_NAMES`，与 `tools/registry.ts` 逐字 diff —— 对话 21 / 21、执行器 5 / 5，两侧 diff 均为空。
   - commit hash：<已提交则填>
-- 结果：<一句话结论>
-- 遗留：<未尽事项，没有写「无」>
+- 结果：纯物理重组完成，工具名集合与装配行为零变更，调用点 3 处经 barrel 转出零改动。
+- 遗留：本沙箱未跑单测/构建（门禁只由用户手动触发）；`docs:build` 因 `astro build` 清空 `docs/dist` 调 `genie-trash` 在本沙箱必然失败（环境问题，非内容错误），文档同步已过 `astro check`。
 
 > ⚠️ 状态标 ✅ 已完成前，上面「证据」必须有真实内容。没有证据 = 虚假报备，会被 `/process-log-audit` 抽查打回。完成后还需回写 `docs/plan/featureList.md` 该行状态为 ✅。
 
