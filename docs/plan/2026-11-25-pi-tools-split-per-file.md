@@ -131,7 +131,7 @@
   - `tsc --noEmit` = 0 error（拆分首轮暴露 41 处：TS1484 `PiToolContext` 需 type-only import × 22、TS2307 二级目录 sibling 路径 `../`→`../../` × 15、TS6133 `shared.ts` 未使用 import × 4，已全部修复后归零）。
   - `eslint`（`tools/**` + `tools.ts` + 测试）= 0 告警。
   - **名单零漂移**：`git show 33a4146^` 取拆分前 `PI_TOOL_NAMES` / `PI_EXECUTOR_TOOL_NAMES`，与 `tools/registry.ts` 逐字 diff —— 对话 21 / 21、执行器 5 / 5，两侧 diff 均为空。
-  - commit hash：<已提交则填>
+  - commit hash：`e0ba6c5`（`refactor(pi): 工具层按每工具一文件拆分`，29 files changed, +1327/−1049；仅含拆分实现域，未混入在途 audit-readonly-log 改动）
 - 结果：纯物理重组完成，工具名集合与装配行为零变更，调用点 3 处经 barrel 转出零改动。
 - 遗留：本沙箱未跑单测/构建（门禁只由用户手动触发）；`docs:build` 因 `astro build` 清空 `docs/dist` 调 `genie-trash` 在本沙箱必然失败（环境问题，非内容错误），文档同步已过 `astro check`。
 
