@@ -3,7 +3,7 @@ title: Pi agent 开发手册
 description: 后台 Pi agent 能力开发的唯一权威手册——架构参考、加工具/扩展的操作步骤、必须遵守的开发规范，三合一。基于 @earendil-works/pi-durable 官方扩展模型 + 本仓 2026-11-25 源码核对。
 ---
 
-本文是 `docs/pi/index.md` 的**开发手册分册**，也是 Pi agent 能力开发的**唯一权威来源**。它把原先分散在三册的内容（架构描述 / 加工具操作 / 开发规范）合成一份，消除「同一事实写在三处、改一漏二」的同步负担。
+本文是 `docs/pi/index.md` 的**开发手册分册**，也是 Pi agent 能力开发的**唯一权威来源**。
 
 **行号核对于 2026-11-25。行号会漂移，以函数名 / 常量名为稳定锚点。**
 
@@ -38,16 +38,17 @@ flowchart TD
     E --> D
 ```
 
-| 层 | 载体 | 关键事实 |
-| --- | --- | --- |
-| ① 入口 | `src/pages/[adminPath]/ajax/pi/**` | 48 个 handler，各自 `requireRbac`；`content:pi:read` 看、`content:pi:manage` 写，`super_admin` 靠 `*` 放行 |
-| ② 会话装配 | `PiAssistant.ts:40`（DO） | `claimOwner()` 固化账号闭包；`Lifecycle.install` → `use(PiHarness)`；harness 工厂 `:74-85` 建 registry、装工具、装配模型、`Harness.open`；`maxTurns=12`；transcript 在 DO SQLite |
-| ③ 能力 | `tools/`（每工具一文件） | 1 个扩展 `pi.tools`；22 个唯一工具；1 段 prompt section；执行器另有 5 工具白名单 |
-| ④ 模型 | `providers.ts` + `ai-transport.ts` | Workers AI 第 1 顺位 + 第三方 priority 升序；坏行跳过；失败切换后聚合 502 |
+| 层      | 载体                                 | 关键事实                                                                                                                                                     |
+| ------ | ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ① 入口   | `src/pages/[adminPath]/ajax/pi/**` | 48 个 handler，各自 `requireRbac`；`content:pi:read` 看、`content:pi:manage` 写，`super_admin` 靠 `*` 放行                                                           |
+| ② 会话装配 | `PiAssistant.ts:40`（DO）            | `claimOwner()` 固化账号闭包；`Lifecycle.install` → `use(PiHarness)`；harness 工厂 `:74-85` 建 registry、装工具、装配模型、`Harness.open`；`maxTurns=12`；transcript 在 DO SQLite |
+| ③ 能力   | `tools/`（每工具一文件）                   | 1 个扩展 `pi.tools`；22 个唯一工具；1 段 prompt section；执行器另有 5 工具白名单                                                                                               |
+| ④ 模型   | `providers.ts` + `ai-transport.ts` | Workers AI 第 1 顺位 + 第三方 priority 升序；坏行跳过；失败切换后聚合 502                                                                                                     |
 
 **四类运行路径**：① 对话（DO，完整 Harness，21 工具）② `agent_prompt`（cron，一次裸调用，0 工具）③ `executor`（cron，5 工具循环）④ `digest`（cron，聚合不调 AI）。② ③ 走独立 cron 路径，不能从对话界面切过去。
 
 **本手册怎么用**：
+
 - 想理解它怎么跑 → 读第二篇。
 - 要加一个工具 / 扩展 → 读第三篇（操作步骤），边做边对照第四篇（规范红线）。
 - 提交前 → 过第五篇自检清单。
@@ -82,11 +83,11 @@ src/server/pi/
 
 `pi-durable` 的 `Extension` 有 `tools` / `sections` / `hooks` / `wraps` / `tasks` 五个扩展位，本仓只用前两个：
 
-| 扩展位 | 本仓内容 | 位置 |
-| --- | --- | --- |
-| `tools` | 对话 21 个（14 只读 + 5 自动写 + 2 提议） | `tools/registry.ts:167-184` |
-| `sections` | 1 段 `section("pi-system", () => SYSTEM_PROMPT)` | `tools/registry.ts:185` |
-| `hooks` / `wraps` / `tasks` | 未使用 | — |
+| 扩展位                         | 本仓内容                                            | 位置                          |
+| --------------------------- | ----------------------------------------------- | --------------------------- |
+| `tools`                     | 对话 21 个（14 只读 + 5 自动写 + 2 提议）                   | `tools/registry.ts:167-184` |
+| `sections`                  | 1 段 `section("pi-system", () => SYSTEM_PROMPT)` | `tools/registry.ts:185`     |
+| `hooks` / `wraps` / `tasks` | 未使用                                             | —                           |
 
 - 扩展名 `PI_TOOL_EXTENSION = "pi.tools"`（`tools/registry.ts:47`），registry 内唯一；`HarnessSettings.extensions` 缺省时「已安装即选中」。
 - **section key 不能带点号**（`pi.system` 会抛错，历史踩坑，故用 `pi-system`）。
@@ -94,11 +95,11 @@ src/server/pi/
 
 #### 22 工具分类
 
-| 类别 | 数量 | `replay` | 语义 | 工具名 |
-| --- | --- | --- | --- | --- |
-| 只读 | 14 | `"safe"` | 只查不写，崩溃重跑安全 | `timeNow`、`catalog*`(7)、`factSearch/Get`、`noteSearch/Get`、`taskList`、`ruleList` |
-| 自动写 | 6 | 不标 | 业务写 + 审计 + 用量塞进同一 `db.batch` | `writeFact`、`writeFactCorrect`、`writeNote`、`writeTask`、`writeTaskComplete`、`writeTaskUpdate`（仅执行器） |
-| 提议 | 2 | 不标 | 不立即生效，走 `pi_pending_action`，人工确认后生效，TTL 14 天 | `proposeRuleChange`、`proposeTaskComplete` |
+| 类别  | 数量 | `replay` | 语义                                           | 工具名                                                                                                |
+| --- | -- | -------- | -------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| 只读  | 14 | `"safe"` | 只查不写，崩溃重跑安全                                  | `timeNow`、`catalog*`(7)、`factSearch/Get`、`noteSearch/Get`、`taskList`、`ruleList`                    |
+| 自动写 | 6  | 不标       | 业务写 + 审计 + 用量塞进同一 `db.batch`                 | `writeFact`、`writeFactCorrect`、`writeNote`、`writeTask`、`writeTaskComplete`、`writeTaskUpdate`（仅执行器） |
+| 提议  | 2  | 不标       | 不立即生效，走 `pi_pending_action`，人工确认后生效，TTL 14 天 | `proposeRuleChange`、`proposeTaskComplete`                                                          |
 
 14 + 6 + 2 = 22。注意 `writeTaskUpdate` 是第 6 个自动写工具但**只在执行器白名单**，不进对话 21 工具集——所以对话集口径是「14 只读 + 5 自动写 + 2 提议 = 21」。**全系统 6 个自动写，对话集 5 个，别混用。**
 
@@ -135,11 +136,11 @@ flowchart TD
 
 **物理通道**（`ai-transport.ts:23-35`）：
 
-| `PI_CLOUDFLARE_API_TOKEN` | `MICROFEED_CLOUDFLARE_ACCOUNT_ID` | 结果 |
-| --- | --- | --- |
-| 空 | 任意 | `binding`（`env.AI`），生产默认 |
-| 非空 | 非空 | `REST`（公网 + Bearer） |
-| 非空 | 空 | 抛 500，配置矛盾 |
+| `PI_CLOUDFLARE_API_TOKEN` | `MICROFEED_CLOUDFLARE_ACCOUNT_ID` | 结果                       |
+| ------------------------- | --------------------------------- | ------------------------ |
+| 空                         | 任意                                | `binding`（`env.AI`），生产默认 |
+| 非空                        | 非空                                | `REST`（公网 + Bearer）      |
+| 非空                        | 空                                 | 抛 500，配置矛盾               |
 
 不能同时传 binding 与 `{accountId, apiToken}` 两份 settings，否则 REST 永不生效。
 
@@ -147,33 +148,33 @@ flowchart TD
 
 **`callWithFallback`**（`providers.ts:340-391`）：
 
-| 上游返回 | 处理 |
-| --- | --- |
-| 429 / 5xx / 超时（无 status） | 切下一家 |
-| 400 / 401 / 403 及其它 4xx | 立即抛，不切 |
-| 其它 5xx（501 等）、未知错误 | 保守不切（可能已在别处扣费） |
-| 全部失败 | 502 `errors.pi.allProvidersFailed`，reason 聚合每家失败信息 |
+| 上游返回                     | 处理                                                 |
+| ------------------------ | -------------------------------------------------- |
+| 429 / 5xx / 超时（无 status） | 切下一家                                               |
+| 400 / 401 / 403 及其它 4xx  | 立即抛，不切                                             |
+| 其它 5xx（501 等）、未知错误       | 保守不切（可能已在别处扣费）                                     |
+| 全部失败                     | 502 `errors.pi.allProvidersFailed`，reason 聚合每家失败信息 |
 
 切换前把失败原因写进该 provider 行的 `last_error`。循环上限 = 启用 provider 数，不无限重试。
 
 **四条消费路径**：
 
-| 路径 | 入口 | 工具 | system prompt | 备注 |
-| --- | --- | --- | --- | --- |
-| ① 对话 | `PiAssistant.submitPrompt`（`:190-211`） | 21 | `SYSTEM_PROMPT`（经 section） | 可会话内 `setModel`；自动偏好切第三方 |
-| ② `agent_prompt` | `createAgentPromptRunner`（`providers.ts:397-420`） | 0 | 无 | `rule.message` 作 user 消息；只输出 text block；摘要写 `pi_rule_run.result` |
-| ③ `executor` | `createExecutorRunner`（`:469-537`） | 5 | `EXECUTOR_SYSTEM_PROMPT` | 指令来自 `task.description`（ADR-0094），规则 message 不发给 AI；跑成功即标完成 |
-| ④ `digest` | cron 聚合 | — | — | 不调 AI |
+| 路径               | 入口                                                | 工具 | system prompt              | 备注                                                               |
+| ---------------- | ------------------------------------------------- | -- | -------------------------- | ---------------------------------------------------------------- |
+| ① 对话             | `PiAssistant.submitPrompt`（`:190-211`）            | 21 | `SYSTEM_PROMPT`（经 section） | 可会话内 `setModel`；自动偏好切第三方                                         |
+| ② `agent_prompt` | `createAgentPromptRunner`（`providers.ts:397-420`） | 0  | 无                          | `rule.message` 作 user 消息；只输出 text block；摘要写 `pi_rule_run.result` |
+| ③ `executor`     | `createExecutorRunner`（`:469-537`）                | 5  | `EXECUTOR_SYSTEM_PROMPT`   | 指令来自 `task.description`（ADR-0094），规则 message 不发给 AI；跑成功即标完成      |
+| ④ `digest`       | cron 聚合                                           | —  | —                          | 不调 AI                                                            |
 
 **配额**：Workers AI 免费 10,000 Neurons/天（UTC 00:00 重置），推理限速 300 rpm，`maxTurns=12`，提示词上限 `PI_PROMPT_MAX_LENGTH=8000` 字符。实际请求速率 0.1507 次/分 vs 300 rpm，余量 1,991 倍——配额先于限速成为瓶颈。21 工具的 schema token 数**未实测**（`docs/pi/deploy-verify.md` §4 标为缺数据）。
 
 ### 2.3 三段提示词
 
-| # | 名称 | 位置 | 注入方式 | 内容 |
-| --- | --- | --- | --- | --- |
-| ① | `SYSTEM_PROMPT` | `tools/registry.ts:86-100` | `section("pi-system", () => SYSTEM_PROMPT)` → registry → Harness | 22 工具清单、写库策略、提醒确认流程、中文短关键词检索、时间口径 |
-| ② | `EXECUTOR_SYSTEM_PROMPT` | `providers.ts:540-548` | `models.complete({systemPrompt})`，手写循环 | 任务域工具说明、最小权限、干活顺序（先 `taskList` 读状态） |
-| ③ | 规则 message | `providers.ts:397-420` | 无 system prompt，直接作 user 消息 | `rule.message` 或 `rule.name`，2000 字符上限（存库约束），AI 输出无上限 |
+| # | 名称                       | 位置                         | 注入方式                                                             | 内容                                                    |
+| - | ------------------------ | -------------------------- | ---------------------------------------------------------------- | ----------------------------------------------------- |
+| ① | `SYSTEM_PROMPT`          | `tools/registry.ts:86-100` | `section("pi-system", () => SYSTEM_PROMPT)` → registry → Harness | 22 工具清单、写库策略、提醒确认流程、中文短关键词检索、时间口径                     |
+| ② | `EXECUTOR_SYSTEM_PROMPT` | `providers.ts:540-548`     | `models.complete({systemPrompt})`，手写循环                           | 任务域工具说明、最小权限、干活顺序（先 `taskList` 读状态）                   |
+| ③ | 规则 message               | `providers.ts:397-420`     | 无 system prompt，直接作 user 消息                                      | `rule.message` 或 `rule.name`，2000 字符上限（存库约束），AI 输出无上限 |
 
 **时间口径（① 中）**：涉及 `writeTask.dueAt`、`once` 提醒、理解「今天 / 明天 / 早上 8 点」都必须先调 `timeNow` 拿日期与时区偏移，不凭记忆猜；落库一律 UTC（`Asia/Shanghai` 本地时间减 8 小时）。
 
@@ -185,11 +186,11 @@ flowchart TD
 
 ### 3.1 先纠正三个口径
 
-| 常见误解 | 事实（已核对源码） |
-| --- | --- |
+| 常见误解                    | 事实（已核对源码）                                                                                       |
+| ----------------------- | ----------------------------------------------------------------------------------------------- |
 | 包名是 `@mariozechner/pi*` | 本仓是 `@earendil-works/chord` / `pi-ai` / `pi-durable` / `pi-schema`（均 `~1.5.0`）+ `agents@0.33.0` |
-| 加工具要改包或 `yarn add` 新依赖 | 扩展点是包已导出的 `defineTool` / `defineExtension` / `section`，在**本仓源码**里定义并 `registry.install()`；不需要新包 |
-| 对话 19 个工具、执行器 4 个 | 对话 **21** 个、执行器 **5** 个、唯一工具 **22** 个（见文末速查） |
+| 加工具要改包或 `yarn add` 新依赖  | 扩展点是包已导出的 `defineTool` / `defineExtension` / `section`，在**本仓源码**里定义并 `registry.install()`；不需要新包 |
+| 对话 19 个工具、执行器 4 个       | 对话 **21** 个、执行器 **5** 个、唯一工具 **22** 个（见文末速查）                                                    |
 
 ### 3.2 两条链路
 
@@ -210,13 +211,15 @@ flowchart TD
 
 代码规范之外，项目另外两道硬规则套在外面：**开工前置门**（先确认再动代码）与**进程日志闭环**（状态必须绑真实证据）。
 
-| 步骤 | 负责人 | 必做动作 |
-| --- | --- | --- |
-| 1 提需求 | 你 | 给出工具名、读写语义、挂对话还是执行器 |
-| 2 出方案 | agent | 查重（给证据）→ 细化到文件与函数名 → 方案落 `.tasks/` |
+> 建议直接复制 `docs/pi/pi-tool-template.md`（Pi 域专用骨架：立项字段 + 只读/写库两版工具文件代码骨架 + 三处接入清单 + 验证段）建 plan，而非通用 `feature-template.md`。本节讲「为什么这么做」，模板给「复制即填的骨架」。
+
+| 步骤      | 负责人         | 必做动作                                                                                          |
+| ------- | ----------- | --------------------------------------------------------------------------------------------- |
+| 1 提需求   | 你           | 给出工具名、读写语义、挂对话还是执行器                                                                           |
+| 2 出方案   | agent       | 查重（给证据）→ 细化到文件与函数名 → 方案落 `.tasks/`                                                            |
 | 3 开工前置门 | agent 出、你确认 | `docs/plan/featureList.md` 加一行（📋规划中）→ 复制 `docs/plan/feature-template.md` 建 plan 并回填链接 → 交你确认 |
-| 4 进入执行 | agent | 改工具层与装配、补测试、同步文档 |
-| 5 验证收口 | 你跑、agent 回写 | 你手动跑门禁 → agent 在 plan「完成记录」贴证据 → 列表行改 ✅ |
+| 4 进入执行  | agent       | 改工具层与装配、补测试、同步文档                                                                              |
+| 5 验证收口  | 你跑、agent 回写 | 你手动跑门禁 → agent 在 plan「完成记录」贴证据 → 列表行改 ✅                                                       |
 
 第 3 步与第 5 步不可跳过：状态标 ✅ 不靠口头叙述，plan 完成记录必须贴 `git diff --stat` / 测试输出 / commit hash 至少其一，用户可抽查打回。
 
@@ -242,6 +245,7 @@ flowchart TD
 4. 更新 `EXECUTOR_SYSTEM_PROMPT`（`providers.ts:540-548`）。
 5. `callWithFallback` 的 toolCall 循环（`providers.ts:504-531`）**不用改**：它从 `executorToolset` 自动派生 `tools` 与 `toolMap`，名单外的调用会得到「未知工具」结果。
 6. 在 `tests/unit/pi-tools-registry.test.ts` 核对执行器名单断言与越权工具 banned 列表。
+
 
 #### 场景 C：加一个插件（新 extension）
 
@@ -288,12 +292,12 @@ export function xxxTool(context: PiToolContext) {
 
 **规范 4.1.2（依赖方向）**：工具文件之间**禁止互相 import**。依赖只允许指向四类：
 
-| 允许的依赖 | 例 |
-| --- | --- |
-| `./shared`（同能力目录）或 `../shared`（跨到 `tools/` 根） | `PiToolContext` / `text` / `all` / `auditAndUsage` |
-| `@/shared/*` | `AppError` / `randomShortUUID` / `PI_TASK_STATUSES` |
-| npm 包 | `@earendil-works/pi-durable` / `pi-schema` |
-| 少数 sibling（二级目录用 `../../`，一级用 `../`） | `../../errors` / `../../store` / `../../pending-actions` / `../../action-log` / `../../types` |
+| 允许的依赖                                         | 例                                                                                             |
+| --------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `./shared`（同能力目录）或 `../shared`（跨到 `tools/` 根） | `PiToolContext` / `text` / `all` / `auditAndUsage`                                            |
+| `@/shared/*`                                  | `AppError` / `randomShortUUID` / `PI_TASK_STATUSES`                                           |
+| npm 包                                         | `@earendil-works/pi-durable` / `pi-schema`                                                    |
+| 少数 sibling（二级目录用 `../../`，一级用 `../`）          | `../../errors` / `../../store` / `../../pending-actions` / `../../action-log` / `../../types` |
 
 路径深度按文件所在层取：`tools/<能力目录>/x.ts`（二级）用 `../../`；`tools/shared.ts`、`tools/registry.ts`（一级）用 `../`。写完用 `tsc --noEmit` 验（`TS2307 Cannot find module` = 深度写错）。
 
@@ -301,12 +305,12 @@ export function xxxTool(context: PiToolContext) {
 
 ### 4.2 `defineTool` 字段标准
 
-| 字段 | 规范要求 |
-| --- | --- |
-| `name` | 与两份名单之一**逐字一致**；命名用动作语义（`writeFact` 非 `factWrite`） |
-| `description` | 写给**模型**看，不是写给未来的自己。必须让模型判断「何时该调」；测试要求长度 > 8 字符。反例「估算工时用的工具」→ 正例「根据任务描述和历史迭代速度估算工时，当用户询问需要多长时间时使用」 |
-| `parameters` | 用 `pi-schema` 的 `obj` / `str` / `int` / `bool` / `oneOf` / `opt`。**禁用** TypeBox `Type`。枚举字段用 `oneOf`，不用字面量 union（跨模型兼容） |
-| `execute(args, api, context)` | 返回 `{output, details}` 或抛错。**禁止**返回 error-shaped 对象（不会置错误标志）——工具真的失败就 `throw new AppError(...)` |
+| 字段                            | 规范要求                                                                                                                    |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `name`                        | 与两份名单之一**逐字一致**；命名用动作语义（`writeFact` 非 `factWrite`）                                                                      |
+| `description`                 | 写给**模型**看，不是写给未来的自己。必须让模型判断「何时该调」；测试要求长度 > 8 字符。反例「估算工时用的工具」→ 正例「根据任务描述和历史迭代速度估算工时，当用户询问需要多长时间时使用」                      |
+| `parameters`                  | 用 `pi-schema` 的 `obj` / `str` / `int` / `bool` / `oneOf` / `opt`。**禁用** TypeBox `Type`。枚举字段用 `oneOf`，不用字面量 union（跨模型兼容） |
+| `execute(args, api, context)` | 返回 `{output, details}` 或抛错。**禁止**返回 error-shaped 对象（不会置错误标志）——工具真的失败就 `throw new AppError(...)`                         |
 
 **规范 4.2.1（输出双层）**：`output`（`content`）是**模型看到的**，保持短、人类可读；机器可读的完整载荷放 `details`。本仓用 `text(value)`（`shared.ts:46`）构造 `content`，长文本用 `clampText`（`shared.ts:55`）截断到 `BODY_LIMIT`。
 
@@ -332,7 +336,7 @@ export function xxxTool(context: PiToolContext) {
 
 ### 5.1 开发工作流门禁（项目硬规则）
 
-**门禁 1（开工前置门）**：动代码前必须走完——① `docs/plan/featureList.md` 加一行（📋规划中）→ ② 复制 `docs/plan/feature-template.md` 建 plan 并回填链接 → ③ 交用户确认。**先出方案待用户「进入执行」才动代码**。
+**门禁 1（开工前置门）**：动代码前必须走完——① `docs/plan/featureList.md` 加一行（📋规划中）→ ② 复制 `docs/pi/pi-tool-template.md`（Pi 专用骨架，内含工具文件代码骨架与接入清单）建 plan 并回填链接 → ③ 交用户确认。**先出方案待用户「进入执行」才动代码**。
 
 **门禁 2（进程日志闭环）**：状态标 ✅ 不靠口头叙述。plan「完成记录」必须贴 `git diff --stat` / 测试构建真实输出 / commit hash 至少其一；用户可 `/process-log-audit` 抽查打回。
 
@@ -359,20 +363,21 @@ export function xxxTool(context: PiToolContext) {
 
 ## 附：易混淆口径速查
 
-| 口径 | 值 | 说明 |
-| --- | --- | --- |
-| 唯一工具总数 | **22** | `PI_TOOL_NAMES`(21) ∪ `PI_EXECUTOR_TOOL_NAMES`(5) 去重 4 = 22，↔ 22 个工具文件 |
-| 对话集工具数 | **21** | `installPiTools` 装的全量集 = 14 只读 + 5 自动写 + 2 提议 |
-| 执行器白名单 | **5** | `executorToolset` = `timeNow`/`taskList`/`writeTask`/`writeTaskUpdate`/`writeTaskComplete` |
-| 自动写工具 | **全系统 6 / 对话集 5** | 第 6 个是 `writeTaskUpdate`，仅执行器 |
-| 只读工具 | **14** | 全部标 `replay: "safe"` |
-| 提议工具 | **2** | `proposeRuleChange` / `proposeTaskComplete`，走 `pi_pending_action` |
-| 审计 | **`pi_action_log` 可回滚** | 当前状态：自动写记审计流水，可按 log id 回滚；ADR-0095（纯只读追溯、删回滚原语）**在途未提交**，提交后需同步本行 |
-| 包名 | `@earendil-works/*` | 非 `@mariozechner/pi*` |
+| 口径     | 值                       | 说明                                                                                         |
+| ------ | ----------------------- | ------------------------------------------------------------------------------------------ |
+| 唯一工具总数 | **22**                  | `PI_TOOL_NAMES`(21) ∪ `PI_EXECUTOR_TOOL_NAMES`(5) 去重 4 = 22，↔ 22 个工具文件                     |
+| 对话集工具数 | **21**                  | `installPiTools` 装的全量集 = 14 只读 + 5 自动写 + 2 提议                                              |
+| 执行器白名单 | **5**                   | `executorToolset` = `timeNow`/`taskList`/`writeTask`/`writeTaskUpdate`/`writeTaskComplete` |
+| 自动写工具  | **全系统 6 / 对话集 5**       | 第 6 个是 `writeTaskUpdate`，仅执行器                                                              |
+| 只读工具   | **14**                  | 全部标 `replay: "safe"`                                                                       |
+| 提议工具   | **2**                   | `proposeRuleChange` / `proposeTaskComplete`，走 `pi_pending_action`                          |
+| 审计     | **`pi_action_log` 可回滚** | 当前状态：自动写记审计流水，可按 log id 回滚；ADR-0095（纯只读追溯、删回滚原语）**在途未提交**，提交后需同步本行                         |
+| 包名     | `@earendil-works/*`     | 非 `@mariozechner/pi*`                                                                      |
 
 ## 相关
 
 - 模块总览：`docs/pi/index.md`
+- 加工具/扩展立项模板：`docs/pi/pi-tool-template.md`
 - 部署验证清单：`docs/pi/deploy-verify.md`
 - 执行器 ADR：`docs/novel-cms/adr/0089` / `0090` / `0091`
 - 功能进程日志：`docs/plan/featureList.md`、`docs/plan/feature-template.md`

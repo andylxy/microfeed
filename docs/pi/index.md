@@ -156,6 +156,7 @@ D7 新增的是一层 provider 装配（`createProvider` + 自建 registry），
 ## 相关
 
 - 开发手册（架构参考 + 加工具操作 + 开发规范 RED LINE，三合一）：`docs/pi/agent-handbook.md`
+- 加工具/扩展立项模板（复制即填的骨架）：`docs/pi/pi-tool-template.md`
 - ADR-0077：`docs/novel-cms/adr/0077-standalone-pi-module.md`
 - 技术规范：`.tasks/2026-11-09-pi-ai-module-spec.md`
 - 部署验证清单：`docs/pi/deploy-verify.md`
