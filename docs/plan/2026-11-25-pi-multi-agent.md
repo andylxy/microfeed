@@ -75,6 +75,10 @@ Pi 只有一个硬编码身份（`SYSTEM_PROMPT` 写死 21 工具），无 agent
 - 迁移只读探针（`node:sqlite` 内存库，跑两遍验幂等）5/5 PASS：授权 4 行 / editor 快照 4 码含新两码 / readonly 快照 3 码含新两码 / 无关账号 1 码不变 / 快照行数 3 不变
 
 ### 完成记录
-- **完成证据**：`git diff --stat` 见本次提交（10 文件，含 3 新增）；`git log --oneline -1` 取本次 commit hash
-- **门禁**：测试只写不跑；待用户手动触发 `.microfeed-gate-subset` 后按真实输出回写
+- **实现提交**：`caa2a20`（feat(rbac): Pi 对话两码向编辑角色开放（ADR-0097），13 files changed, +324/−25，含 3 个新增文件）
+- **实际改动**：13 文件 = 新增 3（ADR-0097 / 迁移 0220 / 窄端点 `agent-options.ts`）+ 改 10（seed / store / handlers / Pi.ts / StringUtils / PiChatTab / RbacPermissionDocs / plan + 2 个测试）
+- **工作树隔离**：工作树同时存在在途的 ADR-0095（Pi 审计只读化）改动，`git add` 会把 audit 域混进本次提交。用「HEAD blob 重建 + 只应用本任务改动 + `git hash-object -w` + `git update-index --cacheinfo`」精确暂存 4 个共享文件（Pi.ts / StringUtils.ts / seed.ts / RbacPermissionDocs.ts），工作树的 audit 改动原样未动。
+- **顺带修复**：`RbacPermissionDocs.ts` 里 `content:pi-agents:read` 与 `content:pi-agents:manage` 各存在两份对象键（字面量后者覆盖前者），本轮合并为一份；`rbac:check` 与 `tsc` 均通过。
+- **完成证据**：commit hash `caa2a20`（`git show --stat caa2a20` 可复核 13 文件改动）
+- **门禁**：测试只写不跑；待用户手动触发 `.microfeed-gate-subset` 后按真实输出回写（未触发前不宣称测试通过）
 - **遗留**：远端 D1 的 0220 待 deploy 时自动应用；本地实例库如需立即生效需对该实例库单独 `d1 migrations apply`（属用户手动触发动作）
