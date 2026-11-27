@@ -72,3 +72,7 @@ export function writeFactCorrectTool(context: PiToolContext) {
     },
   });
 }
+
+// 三属性全关：写内部 D1 表，不读 key / base_url / headers_cipher（ADR-0106）。
+/** ENDPOINT = ""; —— 不连外部端点（url: false），无默认地址。 */
+writeFactCorrectTool.config = {key: false, url: false, headers: false} as const;

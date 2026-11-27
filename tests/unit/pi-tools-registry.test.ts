@@ -65,7 +65,8 @@ function install() {
 }
 
 function executorContext(): PiToolContext {
-  return {db: emptyPiDatabase(), ownerUserId: OWNER, env: testProviderKeyEnv()};
+  // 执行器路径恒传空 resolvedKeys（ADR-0105 D5），与 providers.ts 一致。
+  return {db: emptyPiDatabase(), ownerUserId: OWNER, env: testProviderKeyEnv(), resolvedKeys: {}};
 }
 
 /** `obj()` 产出的 JSON Schema；取 `properties` 的键名集合即工具的可写面。 */
@@ -110,7 +111,9 @@ describe("installPiTools", () => {
 
   it("每工具一文件：23 个 builder 产出的 name 集合 = 两份名单并集去重（23 个）", () => {
     // 22 个接 context 的工具 builder 各调一次，取 name。
-    const context: PiToolContext = {db: emptyPiDatabase(), ownerUserId: OWNER, env: testProviderKeyEnv()};
+    const context: PiToolContext = {
+      db: emptyPiDatabase(), ownerUserId: OWNER, env: testProviderKeyEnv(), resolvedKeys: {},
+    };
     const builtNames = [
       catalogSearchBooksTool(context),
       catalogGetBookTool(context),

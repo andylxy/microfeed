@@ -240,7 +240,7 @@ const endpoint = (await readToolBaseUrl(db, "weatherCurrent")) ?? OPEN_METEO_END
 |---|---|---|
 | 1 | `migrations/0230_schema_pi_tool_url_headers.sql` | 新建，加 12 列（2 专用 + ext1-10） |
 | 2 | `docs/novel-cms/adr/0103-pi-tool-url-headers.md` | 新建，Accepted |
-| 3 | `src/server/pi/tools/registry.ts` | `PI_TOOL_KEY_REQUIREMENTS` 扩展为 `PI_TOOL_CONFIG_REQUIREMENTS`（三类）+ `unusableConfigToolNames` 门控分流（url 宽 / key·header 严）+ `installPiTools` 过滤改名 |
+| 3 | `src/server/pi/tools/registry.ts` | `PI_TOOL_KEY_REQUIREMENTS` 扩展为 `PI_TOOL_CONFIG_REQUIREMENTS`（三类）+ `resolveToolConfigs` 门控分流（url 宽 / key·header 严）+ `installPiTools` 过滤改名 |
 | 4 | `src/server/pi/tool-registry-store.ts` | `PiToolRegistryRow` 加 `baseUrl`/`headersNames`（后者从 `headers_cipher` 的键派生）；`listToolRegistry` SELECT 加列；加 `readToolBaseUrl`/`setToolBaseUrl`/`readToolHeadersCipher`/`setToolHeaders`/`decryptToolHeaders`/`readToolRequestHeaders` |
 | 5 | `src/server/pi/agent-preset-handlers.ts` | 加 `setPiToolUrlHandler`/`setPiToolHeadersHandler`（合并写 + `remove`）；`listPiToolsHandler` 加 `needsUrl`/`baseUrl`/`headersMode`/`headersNames`/`hasExternalConfig`；key 判断改走 `PI_TOOL_CONFIG_REQUIREMENTS` |
 | 6 | `src/pages/[adminPath]/ajax/pi/tools/[name]/url.ts`（新） | POST 填 url 端点 |

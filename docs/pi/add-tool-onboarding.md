@@ -170,18 +170,19 @@ PI_TOOL_CATEGORIES 与 PI_TOOL_NAMES 不一致：未归类 [yourNewTool]，...
 
 > 普通新工具**不用走这三步**——挂进现有分类的 `names` 数组即可。只有开一个全新的域（天气相对书目/记忆/任务都是新域）才需要新增分类。
 
-### 2.4 在 `PI_TOOL_CONFIG_REQUIREMENTS` 登记一行（`:116-139`）
+### 2.4 在工具文件末尾挂 `.config`（ADR-0105 D2，三属性必填见 ADR-0106）
+
+配置声明**不再写在 registry.ts 的清单里**——清单由 builder 派生。你在第 2.1 步建的工具文件末尾加一行，**三个属性都写出来**：
 
 ```typescript
-export const PI_TOOL_CONFIG_REQUIREMENTS: Record<PiToolName, PiToolConfigRequirement> = {
-  // …existing tools
-  yourNewTool: {},          // 不调外部服务：写空对象，也必须占一行
-  // 或调外部服务时按需声明（详见 §7.5）：
-  // yourNewTool: {key: true, url: true, headers: "optional"},
-};
+// 不调外部服务：三类全关，也必须三个键都写
+yourNewTool.config = {key: false, url: false, headers: false};
+
+// 调外部服务时按真消费的那几类开 true / "optional" / "required"（详见 §7.5）：
+// yourNewTool.config = {key: true, url: true, headers: "optional"};
 ```
 
-**这行不能省，省了两处同时报错**：类型是 `Record<PiToolName, …>`，漏一行 tsc 报「属性缺失」；`yarn pi:config-check` 同时报 PITOOLCFG-001。反过来给不存在的工具登记会被 PITOOLCFG-002 抓。声明了什么类型，工具源码就必须真调用对应的读取函数，否则 PITOOLCFG-004 报错（ADR-0104）。
+**这行不能省、三个键也不能省，漏了三处同时报错**：类型 `BuilderWithConfig.config` 必需且三字段全部必填，漏挂漏写 tsc 报「属性缺失」；`registry.ts` 装载自检 `assertEveryBuilderHasConfig()` 在 import 期抛「工具 builder 的 config 声明不合规：<工具名>: 缺少 X」；`yarn pi:config-check` 报 PITOOLCFG-008（整行没挂）或 PITOOLCFG-009（三键缺项、键名或值写错）。开了哪类配置，工具源码就必须真读对应配置，否则 PITOOLCFG-004 报错。
 
 ### 2.5 （仅当工具也要给执行器用）加进 `PI_EXECUTOR_TOOL_NAMES`
 
@@ -195,7 +196,7 @@ export const PI_TOOL_CONFIG_REQUIREMENTS: Record<PiToolName, PiToolConfigRequire
 
 > 注：barrel 只 re-export `registry.ts` 的几个聚合导出（`installPiTools`/`executorToolset` 等），**单个 builder 不走 barrel**——builder 直接被 `registry.ts` import（第 2.1 步）。所以这一步对「新增单个对话工具」通常**无需改动**，barrel 已覆盖。
 >
-> 只有当你新增的是**新的聚合入口**（比如新加一个 `businessReadTools` 级别的聚合器）时，才需要在 barrel 补导出。普通新工具跳过这步。
+> 只有当你新增的是**新的聚合入口**（比如再造一张 `CONVERSATION_BUILDERS` 级别的工具表）时，才需要在 barrel 补导出。普通新工具跳过这步。
 
 ---
 
@@ -277,7 +278,7 @@ ADR-0101 把默认助手纳入第二级管理后，默认行不再「自动获�
 - [ ] **② registry.ts 加 import**（`:18-54` 区）。
 - [ ] **③ registry.ts 加进 `PI_TOOL_NAMES`**（`:60-83`）——名字逐字一致。
 - [ ] **④ registry.ts 归入 `PI_TOOL_CATEGORIES`**（`:182-214`）——漏了首次加载 `assertCategoriesCoverAllTools()`（`:240`）就抛错。
-- [ ] **⑤ registry.ts 在 `PI_TOOL_CONFIG_REQUIREMENTS` 加一行**（`:116-139`）——不需要外部配置也写 `{}`；漏了 tsc 报属性缺失、`yarn pi:config-check` 报 PITOOLCFG-001（ADR-0104）。
+- [ ] **⑤ 工具文件末尾挂 `.config`**——三个属性都写，不需要的写 `false`；漏挂漏写 tsc 报属性缺失、装载自检抛「config 声明不合规」、`yarn pi:config-check` 报 PITOOLCFG-008/009（ADR-0105 D2、ADR-0106）。
 - [ ] **⑥ 验证**：跑 `yarn pi:config-check`，再起 dev 开 `/admin/pi/tools` 看新工具出现（配置卡片显示对应状态）、`/admin/pi/agents` 编辑页看它进可勾选清单。
 - [ ] **⑦（可选）默认助手**：要在默认助手上用，去 agents 页勾选默认行加上它。
 - [ ] **⑧（仅执行器工具）** 加 `PI_EXECUTOR_TOOL_NAMES` + `executorToolset`。
@@ -290,8 +291,12 @@ ADR-0101 把默认助手纳入第二级管理后，默认行不再「自动获�
 | 症状                                                       | 根因                                                             | 出错位置                                     |
 | -------------------------------------------------------- | -------------------------------------------------------------- | ---------------------------------------- |
 | 首次加载就抛「PI_TOOL_CATEGORIES 与 PI_TOOL_NAMES 不一致：未归类 [...]」 | 加了 `PI_TOOL_NAMES` 忘了归 `PI_TOOL_CATEGORIES`                    | `registry.ts:240` 自检                     |
-| `yarn typecheck` 报「属性缺失」/ 门禁报 PITOOLCFG-001                    | 加了 `PI_TOOL_NAMES` 忘了在 `PI_TOOL_CONFIG_REQUIREMENTS` 登记（写 `{}` 也算） | `registry.ts:116-139`                    |
-| 门禁报 PITOOLCFG-004「声明了 X，但源码里没有调用 read…」                    | 声明了配置类型但工具没消费                                              | 工具文件 `execute`                          |
+| `yarn typecheck` 报「属性缺失」/ 装载期抛「工具 builder 的 config 声明不合规：[工具名: 缺少 X]」 | 新建工具文件忘了挂 `.config`，或三个属性没写全 | 工具文件末尾 + `assertEveryBuilderHasConfig()` 自检 |
+| 门禁报 PITOOLCFG-008「builder 缺少 .config = 声明」 | 整行 `.config` 都没挂（注释里写一句不算） | 工具文件末尾 |
+| 门禁报 PITOOLCFG-009「缺少 key / url / headers」 | `.config` 漏写某个属性（`false` 也必须写出来） | 工具文件 `.config` 行 |
+| 门禁报 PITOOLCFG-009「未定义键 / 值只能是 true / false」 | `.config` 里拼错键名（`keys`）或值写成 `"true"` / `1` / `headers: true` | 工具文件 `.config` 行 |
+| 门禁报 PITOOLCFG-009「挂在 xxx 上，应挂在 yyy」 | `.config` 挂到了同文件另一个 builder 上 | 工具文件 `.config` 行 |
+| 门禁报 PITOOLCFG-004「声明了 X，但源码里没有调用 read…」                    | 某类配置开了（`true` / 非 `false`）但工具没消费                                              | 工具文件 `execute`                          |
 | 工具在 tools 页看不到                                           | 名字没加进 `PI_TOOL_NAMES`                                          | `registry.ts:60-83`                      |
 | 工具在 agents 页可勾选清单看不到                                     | 同上（`listAvailableTools` 从 `piToolMeta` 现算，源头是 `PI_TOOL_NAMES`） | `registry.ts:60-83`                      |
 | 提交预设时报 400 invalidInput                                  | 工具名不在 `ALLOWED_TOOL_NAMES`（= 没加进 `PI_TOOL_NAMES`）              | `agent-preset-handlers.ts:67-75`         |
@@ -301,53 +306,98 @@ ADR-0101 把默认助手纳入第二级管理后，默认行不再「自动获�
 
 ---
 
-## 7.5 需要外部配置的工具：三类声明（ADR-0102 / ADR-0103 / ADR-0104）
+## 7.5 连接配置声明：三属性必填（ADR-0102 / ADR-0103 / ADR-0105 / ADR-0106）
 
-工具要调外部服务时，「密钥 / 请求地址 / 自定义请求头」都不写死在代码里，而是在 `registry.ts` 的 `PI_TOOL_CONFIG_REQUIREMENTS` 一张表里声明（`defineTool` 的 ToolRegistration 无自定义字段可挂，故只能在外围建单一真源）。
-
-这张表是**按工具名全集强制完整**的：`Record<PiToolName, …>`，22 个对话工具每个必须占一行，不调外部服务的工具写 `{}`（ADR-0104）。
+声明写在**工具文件末尾**、挂在 builder 上；`PI_TOOL_CONFIG_REQUIREMENTS` 由 `CONVERSATION_BUILDERS` 的 `.config` 派生，不手写（ADR-0105 D2）。
 
 ```ts
-export const PI_TOOL_CONFIG_REQUIREMENTS: Record<PiToolName, PiToolConfigRequirement> = {
-  timeNow: {},
-  catalogSearchBooks: {},
-  // …其余内部数据工具一律 {}
-  weatherCurrent: {url: true, headers: "optional"},
-};
+// 内部数据工具（21 个）：三类都显式写 false —— 完全不读这三列
+timeNowTool.config = {key: false, url: false, headers: false};
+
+// 外部服务工具：按真消费的那几类开 true / "optional" / "required"
+// src/server/pi/tools/weather/current.ts 末尾
+weatherCurrentTool.config = {key: false, url: true, headers: "optional"};
 ```
 
-| 声明 | 存哪（`pi_tool_registry`） | 装配门控 |
-|---|---|---|
-| `key: true` | `api_key_cipher`（密文）+ `api_key_hint`（末四位） | 缺或解不开 → **跳过** |
-| `url: true` | `base_url`（明文，仅 https） | 空 → **照常注册**（execute 回落默认）；非 https → 跳过 |
-| `headers: "optional"` | `headers_cipher`（`{名:密文}` JSON，名字即键） | 缺 → **照常注册**（不发自定义头）；坏 → 跳过 |
-| `headers: "required"` | 同上 | 缺或坏 → **跳过** |
+三个键**一个都不能省**（ADR-0106）。`false` 是「明确不读」，漏写是「没说清」——可选字段形态下两者在派生层分不出来，管理页也就没法给每个子区一句确定的话。类型（`PiToolConfigRequirement` 三个字段全部必需）先拦一次，装载自检 `assertEveryBuilderHasConfig()` 与 PITOOLCFG-009 再各拦一次。
 
-`optional` / `required` 的差别只在「缺了怎么办」：`optional` 是「填了更好」（例如自建网关的鉴权头），`required` 是「没它跑不起来」。两者「填了却解不开」都跳过——配错的头会静默变成空头、请求照发只收到 401，fail-closed 更符合 fast-fail。
+三条硬规则：
+
+1. **三个键都写，不读的那类写 `false`**。漏写 → tsc 报「属性缺失」+ 装载自检抛「config 声明不合规」+ PITOOLCFG-009 报「缺少 X」。
+2. **`.config` 必须挂在 `CONVERSATION_BUILDERS` 里登记的那个 builder 上**，挂到同文件的另一个 builder 上 TS 不报错但派生表读不到，PITOOLCFG-009 抓这一类。
+3. **`true` 必须有消费端**。`key: true` 承诺 execute 里读 `resolvedKeys[TOOL_NAME]`、`url: true` 承诺读 `readToolBaseUrl`、`headers` 不等于 `false` 承诺读 `readToolRequestHeaders`。开了却没有消费点 → PITOOLCFG-004 报红。
+
+### 三个属性的取值与后果
+
+| 属性 | 存哪（`pi_tool_registry`） | `true` / 非 `false` | `false` |
+|---|---|---|---|
+| `key` | `api_key_cipher`（AES-GCM 密文）+ `api_key_hint`（末四位） | 需要外部密钥。装配期解密一次注入 `resolvedKeys`；密文缺或解不开 → **跳过该工具** | 不读该列，不参与解密，也不进键数恒等式 |
+| `url` | `base_url`（明文，仅 https） | 端点可外置。execute 读库，空 → 回落 `ENDPOINT`；非空非 https → **跳过**（SSRF） | 不读该列，管理页填了也不生效 |
+| `headers` | `headers_cipher`（`{名: 密文}` JSON，名字即键） | `"optional"`：缺 → 照常、坏 → **跳过**；`"required"`：缺或坏都 **跳过** | 不读该列，不发自定义头 |
+
+**`key` —— 外部 API 密钥**
+
+- 写 `true` 时：`installPiTools` 装配期解密**一次**，明文放进 `PiToolContext.resolvedKeys[工具名]`，之后每次 `execute` 直接取，不再解密（ADR-0105 D1）。DO 实例复用期间不会重复解密。
+- 工具内怎么读：`const apiKey = resolvedKeys[TOOL_NAME];`，取不到（`undefined`）就 `throw AppError(PI_ERRORS.invalidInput, 401)`，禁把 `undefined` 拼进请求。
+- 该写 `true`：OpenAI、高德、和风天气这类必须带 key 的服务。
+- 该写 `false`：免密钥服务（Open-Meteo、公开 RSS）、纯内部数据工具。写了 `true` 却没有 `resolvedKeys[` 消费点 → PITOOLCFG-004 报红；即使绕过门禁，装配门控也会因为库里没有该工具的 `api_key_cipher` 把它跳过，工具从所有助手里消失。
+
+**`url` —— 请求端点可外置**
+
+- 写 `true` 时：管理员可以在页面把默认端点换掉（自建网关、代理、灰度环境），代码里必须有 `const ENDPOINT = "https://…"` 作为回落值。
+- 工具内怎么读：每次 `execute` 都读一次库——`const stored = await readToolBaseUrl(db, TOOL_NAME); const endpoint = stored === null || stored === "" ? ENDPOINT : stored;`，然后用 `new URL(endpoint)` + `searchParams.set` 拼参。
+- 该写 `true`：端点可能被替换的外部服务。
+- 该写 `false`：纯内部数据查询（不联网，`base_url` 填了也没处用）。此时源码写**块注释占位** `ENDPOINT = ""` 声明「不连外部端点」——`astro/tsconfigs/strictest` 开了 `noUnusedLocals`，未引用的 `const ENDPOINT = ""` 会报 `TS6133`，故用注释占位；占位缺失与「漏写」不可区分，PITOOLCFG-010 报红。
+
+**`ENDPOINT` —— 标准端点常量名（PITOOLCFG-010）**
+
+- 端点常量一律叫 `ENDPOINT`，禁个性名（`OPEN_METEO_ENDPOINT`、`WEATHER_BASE_URL` 这类），每个工具同名、只值不同。
+- 两种形态按 `url` 声明二选一，缺一即报，形态与声明不符也报（`url: true` 却写注释占位、`url: false` 却留代码态常量，都是矛盾）。
+
+**`headers` —— 自定义请求头**
+
+- 写 `"optional"` / `"required"` 时：目标服务需要的非标准头（网关鉴权、租户标识、灰度标记）。值是机密，逐值加密存。
+- 工具内怎么读：`const headers = await readToolRequestHeaders(db, env, TOOL_NAME);` 返回可直接交给 `fetch` 的扁平对象，未配置是 `{}`。**每次 execute 都会解密一次**，与 key 的「装配期一次」不同。
+- `optional` / `required` 的差别只在「缺了怎么办」：`optional` 是「填了更好」，`required` 是「没它跑不起来」。两者「填了却解不开」都跳过——配错的头会静默变成空头、请求照发只收到 401，fail-closed 更符合 fast-fail。
+- 该写 `"optional"`：头是加分项。该写 `"required"`：头是前提。该写 `false`：不需要任何自定义头——此时 `headers_cipher` 里有残值也不读。
+
+### 为什么天气工具是 `{key: false, url: true, headers: "optional"}`
+
+`weatherCurrent` 走 Open-Meteo，该服务**免密钥**（`tools/weather/current.ts:12` 注释写明），所以 `key` 这一格只能写 `false`。写成 `true` 会同时触发三件事：
+
+1. `yarn pi:config-check` 报 PITOOLCFG-004 红：`weather/current.ts` 里没有 `resolvedKeys[` 消费点，EXIT 1。
+2. 装配门控把工具跳过：`resolveToolConfigs` 读 `api_key_cipher` 得到 NULL → 进 `unusable` → 天气工具从所有 agent 的工具集里消失（`registry.ts:365-377`）。
+3. 管理页被迫要求管理员填一个服务端根本不校验的密钥。
+
+「三属性齐全」说的是**三个键都要出现**，不是**三个都要开**：`key: false` 与 `url: true` 同样是合规声明。
 
 **接入步骤**（在 §1~§4 之外）：
 
-1. **登记一行**：新增工具必须在表里加一行——即使完全不需要外部配置也写 `{}`。漏写会立刻被两处拦下：tsc 报「属性缺失」（`Record<PiToolName, …>` 的完整性约束），`yarn pi:config-check` 报 PITOOLCFG-001。需要哪类配置就在这一行里加字段，只声明该工具真会消费的类型。
-2. **页面填写**：`/admin/pi/tools` 选中该工具，右栏「连接配置」卡片按声明出现「API 密钥 / 请求地址 / 自定义请求头」三个子区；没声明的工具显示「内置数据」徽章 + 说明。三个 POST 端点分别是 `ajax/pi/tools/[name]/key|url|headers`，handler 收明文立即处理：key 与每个 header 值走 AES-GCM 加密（`key-crypto.ts`，KEK 复用 `UPLOAD_SIGNING_KEY`）、url 走 `isSafePiProviderUrl` 校验 https 后明文存。**明文不落库/日志/响应**。header 写端点是**合并语义**（`{headers, remove}`）：没提交的名字原样保留，删除只能走 `remove`——值不回显，整组覆盖写会把没重填的旧头静默删掉。
-3. **门控自动生效**：`installPiTools` 装配前调 `unusableConfigToolNames`，按上表分流。配错不会拖垮其它工具——只跳过这一个。
-4. **工具内消费**：`PiToolContext` 带 `db`、`ownerUserId`、`env`（ADR-0103 起有 env，解密 KEK 从这里取）。
-   - url：`const stored = await readToolBaseUrl(db, name); const endpoint = stored ?? 代码默认值;`
-   - headers：`const headers = await readToolRequestHeaders(db, env, name);` 返回可直接交给 `fetch` 的扁平对象，未配置是 `{}`。
-   - key：`decryptProviderKey(ctx.env, cipher)`。
+1. **挂 `.config`**：新增工具必须在工具文件末尾挂一行，**三个属性都写出来**，不需要的写 `false`。漏挂漏写被三处拦下：tsc（`BuilderWithConfig.config` 必需、三字段全部必填）、装载自检（`assertEveryBuilderHasConfig()` 校验三键齐全 + 值合法）、PITOOLCFG-009。开了哪一类，就必须在那类的消费点里真读——PITOOLCFG-004 判谎报（PITOOLCFG-008 兜「整行都没挂」）。
+2. **声明 `ENDPOINT`**：与 `.config` 同一处——`url: true` 写代码行 `const ENDPOINT = "https://…"`；`url: false` 写块注释占位 `ENDPOINT = ""` 声明不连外部端点。端点常量名只能是 `ENDPOINT`，PITOOLCFG-010 守（缺形态、形态与 `url` 矛盾、个性名都报）。
+3. **页面填写**：`/admin/pi/tools` 选中该工具，右栏「连接配置」卡片固定渲染「API 密钥 / 请求地址 / 自定义请求头」三个子区（22 个工具同构，PITOOLCFG-005 守），未声明该类的工具在对应子区标注「本工具不读取」。三个 POST 端点分别是 `ajax/pi/tools/[name]/key|url|headers`，handler 收明文立即处理：key 与每个 header 值走 AES-GCM 加密（`key-crypto.ts`，KEK 复用 `UPLOAD_SIGNING_KEY`）、url 走 `isSafePiProviderUrl` 校验 https 后明文存。**明文不落库/日志/响应**。header 写端点是**合并语义**（`{headers, remove}`）：没提交的名字原样保留，删除只能走 `remove`——值不回显，整组覆盖写会把没重填的旧头静默删掉。
+4. **门控自动生效**：`installPiTools` 装配前调 `resolveToolConfigs`，按上表分流。配错不会拖垮其它工具——只跳过这一个。
+5. **工具内消费**：`PiToolContext` 带 `db`、`ownerUserId`、`env`、`resolvedKeys`。
+   - url：`const stored = await readToolBaseUrl(db, TOOL_NAME); const endpoint = stored === null || stored === "" ? ENDPOINT : stored;`
+   - headers：`const headers = await readToolRequestHeaders(db, env, TOOL_NAME);` 返回可直接交给 `fetch` 的扁平对象，未配置是 `{}`。
+   - key：`const apiKey = resolvedKeys[TOOL_NAME];`，缺失抛 401。明文由装配期一次性注入，execute 里**不再**调 `decryptProviderKey`。
    - 拼 query 用 `new URL(endpoint)` + `searchParams.set`，别用字符串拼 `?`——base_url 自带 query 时会拼出第二个 `?`。
-5. **不得手填密文列**：不要直接改 `api_key_cipher` / `headers_cipher`——AES-GCM 三段 JSON 手写必失败，且门控 fail-closed 会跳过该工具。
+6. **不得手填密文列**：不要直接改 `api_key_cipher` / `headers_cipher`——AES-GCM 三段 JSON 手写必失败，且门控 fail-closed 会跳过该工具。
 
-> **声明了就必须有消费端**：`yarn pi:config-check` 的 PITOOLCFG-004 会检查「声明了 key/url/headers 的工具，源码里是否真调用了对应的 `readToolKeyCipher` / `readToolBaseUrl` / `readToolRequestHeaders`」。只声明不消费会在管理页长出一个填了也不生效的输入框。
+> **开了就必须有消费端**：`yarn pi:config-check` 的 PITOOLCFG-004 会检查「`key` / `url` 为 `true`、`headers` 不为 `false` 的工具，源码里是否有对应消费」——key 查 `resolvedKeys[`（明文由装配期注入，execute 不再解密）、url 查 `readToolBaseUrl`、headers 查 `readToolRequestHeaders`。开了不消费会同时被门禁拦下、被装配门控跳过。
 
-### 7.5.1 不漂移的三重保障
+### 7.5.1 不漂移的五重保障
 
 | 保障 | 何时生效 | 拦住什么 |
 |---|---|---|
-| `Record<PiToolName, …>` 类型约束 | 编辑器 / `yarn typecheck` | 漏登记、登记陌生名字 |
-| `assertConfigRequirementsCoverAllTools()` 装载自检 | 模块加载 | `as any` 绕过类型、模块被整体替换 |
-| `yarn pi:config-check` 门禁 | `yarn gate:subset`（第 7 项）、`yarn dev` 启动前 | builder 缺失（003）、声明无消费端（004） |
+| `BuilderWithConfig.config` 类型 | 编辑器 / `yarn typecheck` | 漏挂 `.config`、漏写某个属性（三字段全部必需） |
+| `assertEveryBuilderHasConfig()` 装载自检 | 模块加载 | 漏挂、`config` 被挂成非对象、三键缺项、值不合法（`"true"` / `1` / `headers: true`） |
+| PITOOLCFG-008 | `yarn gate:subset`（第 7 项）、`yarn dev` 启动前 | 文件里没有 `.config =` 代码行（注释里写一句不算） |
+| PITOOLCFG-009 | 同上 | 三键缺项、键名拼错（`keys`）、值写错、同一键重复声明、挂到同文件另一个 builder 上 |
+| PITOOLCFG-004 | 同上 | 开了某类配置但源码没有对应消费端 |
+| PITOOLCFG-010 | 同上 | `ENDPOINT` 标准常量缺失（`url: true` 无代码态真值 / `url: false` 无注释占位）、形态与 `url` 声明矛盾、用了个性端点名 |
 
-当前只有天气工具声明 `{url: true, headers: "optional"}`；`key` 无任何工具声明，是纯预留（改造动机与验证见 `docs/plan/2026-11-27-pi-tool-key-management.md`，url/header 见 `docs/plan/2026-11-27-pi-tool-url-headers.md`，清单完整性见 `docs/novel-cms/adr/0104-pi-tool-config-requirements-completeness.md`）。
+当前 22 个工具里 21 个是 `{key: false, url: false, headers: false}`（纯内部 D1 读写）；只有 `weatherCurrent` 是 `{key: false, url: true, headers: "optional"}`（免密钥数据源，端点可外置、允许自定义头）。`key` 没有任何工具写 `true`，属于已建成但无使用方的能力（改造动机与验证见 `docs/plan/2026-11-27-pi-tool-key-management.md`，url/header 见 `docs/plan/2026-11-27-pi-tool-url-headers.md`，清单完整性见 `docs/novel-cms/adr/0104-pi-tool-config-requirements-completeness.md`，单次解密见 `docs/novel-cms/adr/0105-pi-tool-key-single-decrypt-context.md`，三属性必填见 `docs/novel-cms/adr/0106-pi-tool-config-three-required-attributes.md`）。
 
 ---
 

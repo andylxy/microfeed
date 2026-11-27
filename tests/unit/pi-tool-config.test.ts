@@ -9,9 +9,10 @@
  * 3. **装配门控按敏感度分流**：url 宽（base_url 空 → 照常注册 + 工具内回落默认；非 https → 跳过）、
  *    headers `required` 缺或坏 → 跳过、headers `optional` 缺 → 照常注册、坏 → 跳过。
  * 4. **工具内消费**：readToolRequestHeaders 逐值解密返回可交给 fetch 的扁平对象，未配置返回 {}。
- * 5. **天气工具 url 回落**：声明 url 但 base_url 空时照常注册（execute 内回落 `OPEN_METEO_ENDPOINT`）。
+ * 5. **天气工具 url 回落**：声明 url 但 base_url 空时照常注册（execute 内回落 `ENDPOINT`）。
  *
- * `PI_TOOL_CONFIG_REQUIREMENTS` 现含 `weatherCurrent: {url: true, headers: "optional"}`（全局真源）。
+ * `PI_TOOL_CONFIG_REQUIREMENTS` 现含 `weatherCurrent: {key: false, url: true, headers: "optional"}`
+ * 与 21 条 `{key: false, url: false, headers: false}`（三属性必填，ADR-0106）。
  * 用例需要 `required` 语义时临时改写 weatherCurrent 的 headers 值，夹具的 afterEach 负责复位。
  */
 
@@ -176,7 +177,7 @@ describe("setPiToolUrlHandler / setPiToolHeadersHandler 校验与加密", () => 
   });
 
   it("required 声明同样开放写入入口", async () => {
-    PI_TOOL_CONFIG_REQUIREMENTS["weatherCurrent"] = {url: true, headers: "required"};
+    PI_TOOL_CONFIG_REQUIREMENTS["weatherCurrent"] = {key: false, url: true, headers: "required"};
     const db = emptyPiDatabase();
     const result = await setPiToolHeadersHandler(
       db, testProviderKeyEnv(), "weatherCurrent", {headers: {"X-Key": "v"}},
@@ -272,15 +273,25 @@ describe("配置清单完整性（ADR-0104）", () => {
     expect(declared).toEqual([...PI_TOOL_NAMES].sort());
   });
 
-  it("只有天气工具声明外部配置，其余 21 个都是空需求", () => {
+  it("只有天气工具开了外部配置，其余 21 个三属性全关", () => {
     const withConfig = PI_TOOL_NAMES.filter((name) =>
       hasExternalToolConfig(PI_TOOL_CONFIG_REQUIREMENTS[name]),
     );
     expect(withConfig).toEqual(["weatherCurrent"]);
+    // ADR-0106：三属性必填，21 个内部工具都必须写出三条 false（不是空对象）。
+    const internal = PI_TOOL_NAMES.filter((name) => name !== "weatherCurrent");
+    expect(internal).toHaveLength(PI_TOOL_NAMES.length - 1);
+    for (const name of internal) {
+      expect(PI_TOOL_CONFIG_REQUIREMENTS[name]).toEqual({
+        key: false, url: false, headers: false,
+      });
+    }
   });
 
   it("piToolConfigRequirement 对陌生名字返回 undefined（旧版本残留行不炸）", () => {
-    expect(piToolConfigRequirement("weatherCurrent")).toEqual({url: true, headers: "optional"});
+    expect(piToolConfigRequirement("weatherCurrent")).toEqual({
+      key: false, url: true, headers: "optional",
+    });
     expect(piToolConfigRequirement("noSuchTool")).toBeUndefined();
   });
 });
@@ -323,7 +334,7 @@ describe("installPiTools 装配门控（url 宽 / headers 分 optional·required
   });
 
   it("headers required 且缺密文：跳过", async () => {
-    PI_TOOL_CONFIG_REQUIREMENTS["weatherCurrent"] = {url: true, headers: "required"};
+    PI_TOOL_CONFIG_REQUIREMENTS["weatherCurrent"] = {key: false, url: true, headers: "required"};
     const db = emptyPiDatabase();
     const registry = createRegistry();
     await installPiTools(registry, db, "u1", testProviderKeyEnv());
@@ -333,7 +344,7 @@ describe("installPiTools 装配门控（url 宽 / headers 分 optional·required
 
   it("headers 密文可解：注册（optional 与 required 都注册）", async () => {
     for (const strength of ["optional", "required"] as const) {
-      PI_TOOL_CONFIG_REQUIREMENTS["weatherCurrent"] = {url: true, headers: strength};
+      PI_TOOL_CONFIG_REQUIREMENTS["weatherCurrent"] = {key: false, url: true, headers: strength};
       const db = emptyPiDatabase();
       const encrypted = await encryptProviderKey(testProviderKeyEnv(), "Bearer sk-token");
       await setToolHeaders(

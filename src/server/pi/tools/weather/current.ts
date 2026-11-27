@@ -13,7 +13,7 @@ import {readToolBaseUrl, readToolRequestHeaders} from "../../tool-registry-store
  * 标 `replay: "safe"`；不写库、不产生审计。
  *
  * ADR-0103：请求端点与自定义头都外置——execute 读 `pi_tool_registry.base_url` 与
- * `headers_cipher`（管理员在 tools 页填）。url 读不到回落硬编码默认 `OPEN_METEO_ENDPOINT`
+ * `headers_cipher`（管理员在 tools 页填）。url 读不到回落代码默认 `ENDPOINT`
  * （url 宽门控：不填不报错、照常跑）；header 未配置解得空对象、照常请求。非空但非 https
  * 的 base_url 已在装配门控被拦（SSRF 红线），此处只处理空。
  *
@@ -22,7 +22,8 @@ import {readToolBaseUrl, readToolRequestHeaders} from "../../tool-registry-store
  * （fast-fail）；输入参数错误才用 `invalidInput`（400）。
  */
 
-const OPEN_METEO_ENDPOINT = "https://api.open-meteo.com/v1/forecast";
+/** 要连的 url（默认值，db 未配置时用它）。 */
+const ENDPOINT = "https://api.open-meteo.com/v1/forecast";
 const REQUEST_TIMEOUT_MS = 8000;
 /** 本工具名：装配门控、库读写、配置清单三处都靠这个名字对齐，只在此处写一次。 */
 const TOOL_NAME = "weatherCurrent";
@@ -79,7 +80,7 @@ export function weatherCurrentTool({db, env}: PiToolContext) {
       }
       // ADR-0103：外置 url 回落默认（空 = 未配置，照常跑）；非 https 已被装配门控拦。
       const stored = await readToolBaseUrl(db, TOOL_NAME);
-      const endpoint = stored === null || stored === "" ? OPEN_METEO_ENDPOINT : stored;
+      const endpoint = stored === null || stored === "" ? ENDPOINT : stored;
       // 用 URL 拼参：base_url 自带 query（自建网关常见 `?apikey=…`）时，字符串拼接会拼出
       // 第二个 `?`，整条 query 被吃进参数值里。
       const url = new URL(endpoint);
@@ -122,3 +123,7 @@ export function weatherCurrentTool({db, env}: PiToolContext) {
     },
   });
 }
+
+// 三属性全显式（ADR-0106）：免密钥源故 key 关闭（不读 api_key_cipher）、端点可外置、
+// 允许自定义头且填不填都能跑。
+weatherCurrentTool.config = {key: false, url: true, headers: "optional"} as const;

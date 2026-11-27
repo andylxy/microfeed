@@ -7,6 +7,9 @@
  *
  * `PI_TOOL_CONFIG_REQUIREMENTS` 是模块级单例：门控用例需要临时改某个工具的声明
  * （例如给 weatherCurrent 加 key 需求），改完必须还原，否则污染同文件后续用例。
+ * ADR-0105 起该对象从 builder 的 `.config` 派生，但仍是普通对象——用例直接改
+ * `PI_TOOL_CONFIG_REQUIREMENTS[name]` 即可驱动门控，还原靠本夹具逐键写回。
+ * 注意：这只改运行时派生表，不改工具源码；门禁 008 读源码不受影响。
  */
 
 import {afterEach} from "vitest";

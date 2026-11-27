@@ -82,7 +82,7 @@ describe("setPiToolKeyHandler 明文加密", () => {
   });
 
   it("填 key 后库里只有密文 + hint，明文不落库且可解密，响应回 hint", async () => {
-    PI_TOOL_CONFIG_REQUIREMENTS["weatherCurrent"] = {key: true};
+    PI_TOOL_CONFIG_REQUIREMENTS["weatherCurrent"] = {key: true, url: false, headers: false};
     const db = emptyPiDatabase();
     const plaintext = "sk-1234567890abcd";
     const result = await setPiToolKeyHandler(
@@ -99,7 +99,7 @@ describe("setPiToolKeyHandler 明文加密", () => {
   });
 
   it("空 key / 非字符串 / 超长 400", async () => {
-    PI_TOOL_CONFIG_REQUIREMENTS["weatherCurrent"] = {key: true};
+    PI_TOOL_CONFIG_REQUIREMENTS["weatherCurrent"] = {key: true, url: false, headers: false};
     const db = emptyPiDatabase();
     for (const bad of [{apiKey: ""}, {apiKey: "   "}, {apiKey: 42}, {apiKey: "x".repeat(513)}]) {
       await expect(
@@ -111,7 +111,7 @@ describe("setPiToolKeyHandler 明文加密", () => {
 
 describe("listPiToolsHandler 列表下发", () => {
   it("needsKey 从映射查、apiKeyHint 只回末四位，密文/明文不进响应", async () => {
-    PI_TOOL_CONFIG_REQUIREMENTS["weatherCurrent"] = {key: true};
+    PI_TOOL_CONFIG_REQUIREMENTS["weatherCurrent"] = {key: true, url: false, headers: false};
     const db = emptyPiDatabase();
     await setToolKey(db, "weatherCurrent", {cipher: "cipher-secret", hint: "…abcd"});
     const {entries} = await listPiToolsHandler(db);
@@ -126,7 +126,7 @@ describe("listPiToolsHandler 列表下发", () => {
 
 describe("installPiTools 密钥门控（双条件）", () => {
   it("声明需要 key 但缺 key：跳过该工具，其余照常注册", async () => {
-    PI_TOOL_CONFIG_REQUIREMENTS["weatherCurrent"] = {key: true};
+    PI_TOOL_CONFIG_REQUIREMENTS["weatherCurrent"] = {key: true, url: false, headers: false};
     const db = emptyPiDatabase();
     const registry = createRegistry();
     await installPiTools(registry, db, "u1", testProviderKeyEnv());
@@ -137,7 +137,7 @@ describe("installPiTools 密钥门控（双条件）", () => {
   });
 
   it("填了可用 key：工具注册成功", async () => {
-    PI_TOOL_CONFIG_REQUIREMENTS["weatherCurrent"] = {key: true};
+    PI_TOOL_CONFIG_REQUIREMENTS["weatherCurrent"] = {key: true, url: false, headers: false};
     const db = emptyPiDatabase();
     await setToolKey(
       db, "weatherCurrent", await encryptProviderKey(testProviderKeyEnv(), "sk-valid-key"),
@@ -150,7 +150,7 @@ describe("installPiTools 密钥门控（双条件）", () => {
   });
 
   it("密文不可解（坏密文/错 KEK）：fail-closed 跳过", async () => {
-    PI_TOOL_CONFIG_REQUIREMENTS["weatherCurrent"] = {key: true};
+    PI_TOOL_CONFIG_REQUIREMENTS["weatherCurrent"] = {key: true, url: false, headers: false};
     const db = emptyPiDatabase();
     // 用错误 KEK 生成密文，装配时用正确 KEK 解密会失败。
     await setToolKey(

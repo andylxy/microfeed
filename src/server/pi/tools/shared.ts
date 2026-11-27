@@ -24,6 +24,7 @@
  * `LIKE '%x%'` 则只能全扫。
  */
 
+import type {ToolRegistration} from "@earendil-works/pi-durable";
 import type {PiDb, PiDbPreparedStatement} from "../types";
 import type {ProviderKeyEnv} from "../key-crypto";
 import {prepareUsage} from "../store";
@@ -38,6 +39,48 @@ export const TASK_DESCRIPTION_LIMIT = 1200;
 export const FACT_SUPERSEDED_GUARD_SQL =
   "EXISTS (SELECT 1 FROM pi_fact WHERE owner_user_id = ? AND id = ? AND superseded_by = ?)";
 
+/**
+ * 工具的连接配置声明（ADR-0106：三属性必填、布尔显式；取代 ADR-0105 的可选字段形态）。
+ *
+ * 三个键**都必须写**，用 `true` / `false` 明确表态，不用「有没有这个键」暗示语义——
+ * 可选字段下「漏写」与「显式关闭」不可区分，拼错键名也只是静默失效。
+ *
+ * | 声明 | 语义 | 存哪列 | 缺了 | 坏了 |
+ * |---|---|---|---|---|
+ * | `key: true` | 需要外部 API key | `api_key_cipher` + `api_key_hint` | 跳过该工具 | 跳过该工具 |
+ * | `key: false` | 不需要 key | 不读 | — | — |
+ * | `url: true` | 端点可外置，代码必须有 `const ENDPOINT` | `base_url`（明文，仅 https） | 照常，回落 `ENDPOINT` | 非 https → 跳过 |
+ * | `url: false` | 端点写死在代码里 | 不读 | — | — |
+ * | `headers: "optional"` | 自定义请求头，填不填都能跑 | `headers_cipher` | 照常，不发自定义头 | 跳过 |
+ * | `headers: "required"` | 自定义请求头是前提 | `headers_cipher` | 跳过该工具 | 跳过 |
+ * | `headers: false` | 不使用自定义头 | 不读 | — | — |
+ *
+ * `key: true` 的工具在装配期解密一次，明文进 {@link PiToolContext.resolvedKeys}；
+ * 声明 `true` 却没有 `resolvedKeys[` 消费点，由门禁 PITOOLCFG-004 报红。
+ *
+ * 声明物理挂在工具文件的 builder 上（见 {@link BuilderWithConfig}），
+ * `PI_TOOL_CONFIG_REQUIREMENTS` 从 builder 集合派生（ADR-0105 D2）。
+ */
+export interface PiToolConfigRequirement {
+  readonly key: boolean;
+  readonly url: boolean;
+  readonly headers: false | "optional" | "required";
+}
+
+/**
+ * 带配置声明的工具 builder（ADR-0105 D2）。
+ *
+ * `config` 必需且**三个键都要写**。类型拦截是间接的：`.config` 是函数属性赋值、无 `satisfies`，
+ * 漏挂或漏键不在此处报错，而在 `registry.ts` 的 `CONVERSATION_BUILDERS` 字面量处
+ * （经 `Record<PiToolName, BuilderWithConfig>` 约束）报「属性缺失」；经变量中转赋值时
+ * excess-property 检查失效，错键靠装载自检 + 门禁 009 兜。`defineTool` 的
+ * `ToolRegistration` 无自定义字段，故声明只能挂在 builder 函数对象上。
+ */
+export interface BuilderWithConfig {
+  (context: PiToolContext): ToolRegistration;
+  readonly config: PiToolConfigRequirement;
+}
+
 export interface PiToolContext {
   readonly db: PiDb;
   /** 闭包固化的账号 id；不来自模型参数。 */
@@ -47,6 +90,13 @@ export interface PiToolContext {
    * 解密的 KEK 从 `UPLOAD_SIGNING_KEY` 取。不参与工具参数、不下发给模型。
    */
   readonly env: ProviderKeyEnv;
+  /**
+   * 装配时解密好的明文 key（ADR-0105 D1），键 = 工具名。key 只解密一次。
+   * 仅在 `execute` 内读取：builder 定义期禁读，否则 dummy context 取元数据会异常。
+   * 缺失返回 `undefined`——execute 必须 fast-fail，禁把 `undefined` 拼进请求。
+   * 当前 0/22 工具把 key 声明为 `true`，故实际恒为 {}。
+   */
+  readonly resolvedKeys: Readonly<Partial<Record<string, string>>>;
 }
 
 export function text(value: string) {

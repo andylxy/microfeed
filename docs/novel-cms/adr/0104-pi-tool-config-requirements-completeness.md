@@ -2,6 +2,7 @@
 
 - **状态**：Accepted（2026-11-27）
 - **依赖**：ADR-0102（工具密钥加密存表）、ADR-0103（工具 url / header 外置）
+- **被 ADR-0106 修订**：`hasExternalToolConfig` 的判定从「键存不存在」改为「值开没开」（`key || url || headers !== false`）；清单形态也从「手写一行 `{}`」变为「builder 派生 + 三属性必填」
 - **相关**：`src/server/pi/tools/registry.ts`、`src/components/admin/pi/PiToolsTab.tsx`、`scripts/check-pi-tool-config.ts`
 
 ## 背景
@@ -18,13 +19,17 @@ ADR-0102 / ADR-0103 把工具的 key、url、header 三类外部连接配置外�
 
 ## 决策
 
-### D1 清单改为按工具名全集强制完整
+### D1 清单改为按工具名全集强制完整（Superseded by ADR-0105 D2）
+
+> **2026-11-27 废止声明**：本条「手写清单作为真源」已被 ADR-0105 D2 取代——配置声明改为挂在工具文件的 builder 上，`PI_TOOL_CONFIG_REQUIREMENTS` 从 builder 派生。保留本条正文供追溯。
 
 `PI_TOOL_CONFIG_REQUIREMENTS` 类型由 `Record<string, PiToolConfigRequirement>` 改为 `Record<PiToolName, PiToolConfigRequirement>`，其中 `PiToolName = (typeof PI_TOOL_NAMES)[number]`。每个对话工具必须占一行，无需外部配置的工具写 `{}`。少登记或登记了不存在的名字都由 tsc 直接报错。
 
 选类型系统做主力保障（脚本只做兜底）：编译期就能拦住，且新增工具时 IDE 会立刻提示漏登记，比等到跑脚本更早。
 
-### D2 装载期双向自检
+### D2 装载期双向自检（Superseded by ADR-0105 D2）
+
+> **2026-11-27 废止声明**：派生后本函数 `assertConfigRequirementsCoverAllTools()` 的 missing/unknown 恒为 0（检测力降级），保留作兜底；新的检测力由 `assertEveryBuilderHasConfig()`（22 次检查）+ PITOOLCFG-008 承担，详见 ADR-0105 D2。
 
 `assertConfigRequirementsCoverAllTools()` 与已有的 `assertCategoriesCoverAllTools()` 同款范式，在模块加载时校验清单与 `PI_TOOL_NAMES` 双向一致。类型系统已覆盖正常路径，本函数兜的是绕过类型的情形（`as any` 注入、模块被整体替换）。
 

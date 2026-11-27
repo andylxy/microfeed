@@ -5,6 +5,7 @@
 根因：用户要求在 `/admin/pi/tools` 页统一管理工具的 url 与 header，不在代码里写死。此前 ADR-0102 只外置了密钥一类，url/header 是自然延伸。
 
 - 状态：Accepted（2026-11-27 拍板，方案② 分两类 + 声明门控；分叉选 C——天气工具做 url 首个消费者 + url 回落默认；ext1-10 兜底槽并行落地）
+- 被 ADR-0106 修订：本文的声明形状 `{key?, url?, headers?}` 与 D10 的 `{url: true, headers: "optional"}` 已过时——现在三属性全部必填，天气工具写作 `{key: false, url: true, headers: "optional"}`。
 - 关联：ADR-0082（provider 密钥加密存表）、ADR-0102（工具密钥加密存表，本决策的照抄对象）、ADR-0091（执行器最小权限，不涉及）
 - 依据：`migrations/0205:192`（`pi_ai_provider.base_url` 明文列先例）、`src/shared/Pi.ts:1045`（`isSafePiProviderUrl` SSRF 校验）、`src/server/pi/key-crypto.ts`（`encryptProviderKey`/`decryptProviderKey`）、`src/server/pi/providers.ts:112`（`providerDefect` 双检查范式）
 

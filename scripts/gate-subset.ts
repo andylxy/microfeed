@@ -71,7 +71,7 @@ const MANUAL_FIX_HINTS: Record<string, string> = {
   ssrguard:
     "把违规组件的 client:load / client:idle / client:visible / client:media 改成 client:only=\"react\"，或给无指令的 .tsx 组件补上 client:only=\"react\"。",
   pitolcfg:
-    "在 src/server/pi/tools/registry.ts 的 PI_TOOL_CONFIG_REQUIREMENTS 补齐/删除登记行（无需外部配置写 {}），并确认声明了 key/url/headers 的工具源码真调用了对应读取函数。",
+    "在工具文件给 builder 挂 .config = {}（配置需求由 registry.ts 的派生表汇总），确认声明了 url/headers 的工具源码真调用了对应读取函数、声明了 key 的工具 execute 从 ctx.resolvedKeys[TOOL_NAME] 取明文。",
 };
 
 interface GateResult {

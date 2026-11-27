@@ -214,15 +214,16 @@ export async function listPiToolsHandler(db: PiDb) {
         // 库无行 = 从未切换过 = 默认启用，与装配过滤的回落口径一致。
         enabled: row?.enabled ?? true,
         sharedWithExecutor: tool.sharedWithExecutor,
-        // ADR-0102：是否需要 key（真源 PI_TOOL_CONFIG_REQUIREMENTS）+ 末四位 hint（不返密文/明文）。
-        needsKey: req?.key !== undefined,
+        // ADR-0102 / ADR-0106：三属性必填后，needsKey 取 `key === true`（false = 工具源码
+        // 不读 api_key_cipher）。apiKeyHint 只回末四位，密文/明文不进响应。
+        needsKey: req?.key === true,
         apiKeyHint: row?.apiKeyHint ?? "",
         // ADR-0103：url 外置（明文可回显）+ header 名字清单（值不返）。
-        // 只要声明了 headers（无论 optional / required）就开放填写入口——可选声明下
+        // 只要 headers 不是 false（optional / required）就开放填写入口——可选声明下
         // 「不填」是合法状态，门控只对「填了却解不开」fail-closed。
         needsUrl: req?.url === true,
         baseUrl: row?.baseUrl ?? "",
-        headersMode: req?.headers ?? null,
+        headersMode: req !== undefined && req.headers !== false ? req.headers : null,
         headersNames: row?.headersNames ?? [],
         // ADR-0104：前端据此决定渲染「连接配置」卡片还是「内置数据工具」说明。
         // 放在服务端算，避免三处 needsX 的 or 判断散落到组件里跟清单脱节。
