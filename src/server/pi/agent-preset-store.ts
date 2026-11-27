@@ -1,13 +1,14 @@
 /**
- * 全站共享的 agent 预设存储层（ADR-0096；ADR-0099 让默认助手也落成一条真实行）。
+ * 全站共享的 agent 预设存储层（ADR-0096；ADR-0099 让默认助手也落成一条真实行；
+ * ADR-0101 让默认助手纳入两级工具管理，与所有预设一样只看 tool_names 显式勾选）。
  *
  * 预设是配置数据：不带 owner_user_id，全站一份，只有超管能写；普通用户
  * 在对话页选用，会话侧存配置快照（pi.agent 文档），不回读本表，所以软删
  * 不产生悬垂引用。工具名白名单在 handler 层校验（名单在 server 层，shared
  * 不能向下依赖），本文件只负责读写与行形状还原。
  *
- * `tool_scope`：'all' = 忽略 `tool_names`，取 registry 当前全量名单（默认助手行）；
- * 'custom' = 用 `tool_names` 的显式数组，含 `'[]'` 零工具。见 ADR-0099。
+ * `tool_scope` 列由 0222 引入，原 'all' 特例已由 ADR-0101 废除；列保留为恒定
+ * 'custom'（免表重建），读侧只看 `tool_names`（含 `'[]'` 零工具）。
  */
 
 import {AppError} from "@/shared/errors";
@@ -16,7 +17,6 @@ import type {PiAgentOption, PiAgentPreset} from "@/shared/Pi";
 
 import {PI_ERRORS} from "./errors";
 import {nowIso} from "./store";
-import {PI_TOOL_NAMES} from "./tools/registry";
 import type {PiDb} from "./types";
 
 /** 管理页列表：所有未软删的行，默认行置顶、启用行优先，再按名称排序。 */
@@ -140,9 +140,8 @@ export async function updateAgentPreset(
   const instructions = patch.instructions ?? current.instructions;
   const enabled = patch.enabled ?? current.enabled;
   const now = nowIso();
-  // 未传 toolNames 就不碰工具列：默认助手行是 tool_scope='all'（跟随全量名单），
-  // 只改名字时若顺手写回 current.toolNames 会把它降级成一份快照，此后新增工具
-  // 它就拿不到了（ADR-0099）。
+  // 未传 toolNames 就不碰工具列：逐字段更新的基本语义。只改名字时若顺手写回
+  // current.toolNames，会把一次无意义的 UPDATE 变成对工具列的写入（ADR-0101）。
   if (patch.toolNames === undefined) {
     await db.prepare(
       "UPDATE pi_agent_preset SET name = ?, description = ?, instructions = ?, " +
@@ -185,11 +184,10 @@ export async function deleteAgentPreset(db: PiDb, id: string): Promise<boolean> 
 }
 
 function toPreset(row: Record<string, unknown>): PiAgentPreset {
-  // 'all' 忽略库里的 tool_names，直接取 registry 当前全量名单（ADR-0099）：
-  // 新增工具时默认助手自动获得，工具名真源仍只在 registry 一处。
-  const toolNames = String(row.tool_scope ?? "custom") === "all"
-    ? [...PI_TOOL_NAMES]
-    : parseToolNames(row.tool_names);
+  // 所有 agent（含默认助手）一律按 tool_names 显式勾选装配（ADR-0101）。
+  // ADR-0099 D2 的 tool_scope='all' 读分支已废除；存量默认行由迁移 0228
+  // 填成全量 21 名快照并转 'custom'，升级前后行为等价。
+  const toolNames = parseToolNames(row.tool_names);
   return {
     id: String(row.id),
     name: String(row.name),

@@ -16,9 +16,12 @@
 import {defineExtension, section} from "@earendil-works/pi-durable";
 import type {Registry} from "@earendil-works/pi-durable";
 import {PI_TIMEZONE} from "@/shared/PiSchedule";
+import {PI_TIME_TOOL_NAME, type PiToolCategory} from "@/shared/Pi";
 import {AppError} from "@/shared/errors";
 import type {PiDb} from "../types";
 import {PI_ERRORS} from "../errors";
+import {getBasePersona} from "../base-persona-store";
+import {getDisabledToolNames} from "../tool-registry-store";
 import type {PiToolContext} from "./shared";
 import {timeNowTool} from "./time/now";
 import {catalogSearchBooksTool} from "./catalog/search-books";
@@ -72,6 +75,76 @@ export const PI_TOOL_NAMES = [
 ] as const;
 
 /**
+ * 工具分类（用户 2026-11-26「分组树按分类加载」）：对话 21 工具按域分 5 组，供 `pi/tools`
+ * 管理页左栏 `AdminGroupTree` 分组导航。分类是**代码组织事实**（与 `catalog/` `memory/`
+ * `task/` `proposal/` `time/` 子目录一一对应），不是运行时数据——故与 `PI_TOOL_NAMES` 同层
+ * 用代码常量承载，不进 `pi_tool_registry`（该表只存启停位一个真源）。
+ *
+ * 只存 `key` + `names`：分类的展示名走 i18n（`pi.tools.category.<key>`，前端 `t()` 取），
+ * 与全站 UI 文案同一口径，不在此硬编码第二份标签。名单真源仍是 `PI_TOOL_NAMES`：本表把
+ * 21 个名字归组，装载即自检「不重不漏」（见 `assertCategoriesCoverAllTools`），分类清单与
+ * 工具清单漂移会在首次加载抛错，杜绝静默漏工具。
+ */
+export const PI_TOOL_CATEGORIES = [
+  {key: "time", names: ["timeNow"]},
+  {
+    key: "catalog",
+    names: [
+      "catalogSearchBooks",
+      "catalogGetBook",
+      "catalogListChapters",
+      "catalogGetReceipt",
+      "catalogGetFang",
+      "catalogGetFangBody",
+      "catalogGetYao",
+    ],
+  },
+  {
+    key: "memory",
+    names: [
+      "factSearch",
+      "factGet",
+      "noteSearch",
+      "noteGet",
+      "writeFact",
+      "writeFactCorrect",
+      "writeNote",
+    ],
+  },
+  {
+    key: "task",
+    names: ["taskList", "ruleList", "writeTask", "writeTaskComplete"],
+  },
+  {key: "proposal", names: ["proposeRuleChange", "proposeTaskComplete"]},
+] as const satisfies readonly {key: PiToolCategory; names: readonly string[]}[];
+
+/** 工具名 → 所属分类键（`piToolMeta` 逐工具标注分类用）。 */
+const CATEGORY_BY_TOOL_NAME: ReadonlyMap<string, PiToolCategory> = new Map(
+  PI_TOOL_CATEGORIES.flatMap((category) =>
+    category.names.map((name) => [name, category.key] as const),
+  ),
+);
+
+/** 装载即自检：每个对话工具恰好归一类（不重不漏），与 `PI_TOOL_NAMES` 对齐。 */
+function assertCategoriesCoverAllTools(): void {
+  const counts = new Map<string, number>();
+  for (const category of PI_TOOL_CATEGORIES) {
+    for (const name of category.names) {
+      counts.set(name, (counts.get(name) ?? 0) + 1);
+    }
+  }
+  const missing = PI_TOOL_NAMES.filter((name) => !counts.has(name));
+  const duplicated = [...counts].filter(([, count]) => count > 1).map(([name]) => name);
+  if (missing.length > 0 || duplicated.length > 0 || counts.size !== PI_TOOL_NAMES.length) {
+    throw new Error(
+      `PI_TOOL_CATEGORIES 与 PI_TOOL_NAMES 不一致：未归类 [${missing.join(", ")}]，` +
+        `重复归类 [${duplicated.join(", ")}]，归类数 ${counts.size} ≠ 工具数 ${PI_TOOL_NAMES.length}`,
+    );
+  }
+}
+assertCategoriesCoverAllTools();
+
+/**
  * 执行器白名单的名单（ADR-0090 D4）。`writeTaskUpdate` 只在这里出现——对话全量集不装它，
  * 人改任务内容走后台表单，不需要助手代劳。
  */
@@ -83,6 +156,12 @@ export const PI_EXECUTOR_TOOL_NAMES = [
   "writeTaskComplete",
 ] as const;
 
+/**
+ * 共享底座 section（ADR-0096 D3）：只放与具体 agent 人设无关的通用口径。
+ * 可用工具清单不写在这里——工具自带 description，且不同 agent 启用的子集不同；
+ * 写死名字会与切换后的工具集矛盾。人设在会话的 instructions 里，由 SDK 在本
+ * section 之后渲染（pi-durable types.d.ts:469）。
+ */
 export const SYSTEM_PROMPT = [
   "你是 microfeed 后台里的个人助手。可用工具由系统按各工具自身说明提供，以实际能调用到的为准；",
   "没有对应工具时如实说明做不到，不要假装已经做了。",
@@ -148,36 +227,99 @@ export function executorToolset(context: PiToolContext) {
 }
 
 /**
- * 装配 21 个工具 + 1 段 system prompt 到 registry。
+ * 装配 21 个对话工具 + 1 段 system prompt 到 registry。
  *
  * `ownerUserId` 由 DO 在首次 RPC 时传入并固化进闭包；同一 DO 实例上二次传入不同账号
  * 由 `PiAssistant.claimOwner()` 拒掉，工具层只负责「拿到的账号就是唯一账号」。
+ *
+ * **全局启停过滤**（用户 2026-11-26 拍板）：装配前读 `pi_tool_registry` 的禁用名单
+ * （`getDisabledToolNames`），禁用的工具不装进 registry，全站所有 agent（含默认助手）
+ * 都见不到。`timeNow` 强制保留——共享底座 `SYSTEM_PROMPT` 把时间口径锚在它上，禁了会让
+ * 底座文本自相矛盾（方案分叉③拍板）。库无行时禁用集为空 = 全部启用，存量站点升级后行为不变。
  */
-export function installPiTools(
+export async function installPiTools(
   registry: Registry,
   db: PiDb,
   ownerUserId: string,
-): void {
+): Promise<void> {
   if (ownerUserId.trim() === "") throw new AppError(PI_ERRORS.invalidInput, 400);
   const context: PiToolContext = {db, ownerUserId};
+  // ADR-0100：底座人设读库（管理员在线维护），库无行时回落代码常量 SYSTEM_PROMPT。
+  // 读一次存进闭包，section 回调仍是同步返回字符串。
+  const basePersona = (await getBasePersona(db)) ?? SYSTEM_PROMPT;
+  // 全局启停：读禁用名单（空集 = 全启用），装配前过滤掉禁用工具。
+  const disabled = await getDisabledToolNames(db);
+  const tools = buildConversationTools(context).filter(
+    (tool) => tool.name === TIME_NOW_TOOL_NAME || !disabled.has(tool.name),
+  );
   registry.install(defineExtension({
     name: PI_TOOL_EXTENSION,
-    tools: [
-      timeNowTool(),
-      ...[
-        catalogSearchBooksTool(context),
-        catalogGetBookTool(context),
-        catalogListChaptersTool(context),
-        catalogGetReceiptTool(context),
-        catalogGetFangTool(context),
-        catalogGetFangBodyTool(context),
-        catalogGetYaoTool(context),
-      ],
-      ...businessReadTools(context),
-      ...writeTools(context),
-      proposeRuleChangeTool(context),
-      proposeTaskCompleteTool(context),
+    tools,
+    sections: [section("pi-system", () => basePersona)],
+  }));
+}
+
+/** 底座时间口径根基的工具名（真源在 shared/Pi.ts 的 `PI_TIME_TOOL_NAME`）。 */
+const TIME_NOW_TOOL_NAME = PI_TIME_TOOL_NAME;
+
+/**
+ * 构建全量 21 个对话工具（未过滤）。装配（installPiTools）与元数据导出（piToolMeta）
+ * 共用这一份名单，避免两处各写一遍工具清单分叉。
+ */
+function buildConversationTools(context: PiToolContext) {
+  return [
+    timeNowTool(),
+    ...[
+      catalogSearchBooksTool(context),
+      catalogGetBookTool(context),
+      catalogListChaptersTool(context),
+      catalogGetReceiptTool(context),
+      catalogGetFangTool(context),
+      catalogGetFangBodyTool(context),
+      catalogGetYaoTool(context),
     ],
-    sections: [section("pi-system", () => SYSTEM_PROMPT)],
+    ...businessReadTools(context),
+    ...writeTools(context),
+    proposeRuleChangeTool(context),
+    proposeTaskCompleteTool(context),
+  ];
+}
+
+/** 管理页展示用的工具元数据：name + description + 分类 + 是否与执行器共享。description 跟代码走（不落库）。 */
+export interface PiToolMeta {
+  readonly name: string;
+  readonly description: string;
+  readonly category: PiToolCategory;
+  /**
+   * 该对话工具是否也在执行器白名单里（`PI_EXECUTOR_TOOL_NAMES ∩ PI_TOOL_NAMES`）。
+   * 执行器 `executorToolset` 不读禁用名单，禁用共享工具只让对话助手见不到、不影响 cron
+   * 自动执行——管理页靠这个标志提示超管，避免误以为禁了就全站生效。真源是两份名单的
+   * 交集（同文件已自检），不硬编码第二份名字。
+   */
+  readonly sharedWithExecutor: boolean;
+}
+
+/** 与执行器共享的对话工具名集合（`PI_EXECUTOR_TOOL_NAMES ∩ PI_TOOL_NAMES`）。 */
+const SHARED_WITH_EXECUTOR: ReadonlySet<string> = new Set(
+  PI_EXECUTOR_TOOL_NAMES.filter((name) => (PI_TOOL_NAMES as readonly string[]).includes(name)),
+);
+
+/**
+ * 导出 21 个对话工具的 name + description，供 `pi/tools` 管理页展示。
+ *
+ * 用 dummy context 逐个调 builder——builder 定义期只闭包捕获 `db`、**不触库**（首查在
+ * `execute()` 里），所以传空壳 context 取元数据是安全的。这样 name/description 直接从
+ * builder 真源流出，无需在管理页硬编码第二份名单造成双真源分叉。
+ *
+ * 与装配无关，纯粹读元数据，不读 `pi_tool_registry`（启停位由 handler 层 join 进去）。
+ */
+export function piToolMeta(): PiToolMeta[] {
+  const dummyContext: PiToolContext = {db: {} as PiDb, ownerUserId: ""};
+  return buildConversationTools(dummyContext).map((tool) => ({
+    name: tool.name,
+    description: tool.description,
+    // 分类从 PI_TOOL_CATEGORIES 派生（同文件已自检不重不漏），查表必命中。
+    category: CATEGORY_BY_TOOL_NAME.get(tool.name) as PiToolCategory,
+    sharedWithExecutor: SHARED_WITH_EXECUTOR.has(tool.name),
   }));
 }

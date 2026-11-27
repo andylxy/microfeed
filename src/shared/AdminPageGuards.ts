@@ -81,4 +81,10 @@ export const ADMIN_PAGE_GUARDS: Readonly<Record<string, PermissionCode>> = {
   'pi/providers': PERMISSION_CODES.CONTENT_PI_PROVIDERS_READ,
   'pi/usage': PERMISSION_CODES.CONTENT_PI_USAGE_READ,
   'pi/agents': PERMISSION_CODES.CONTENT_PI_AGENTS_READ,
+  // 底座人设独立页（拆页）：复用 agents 的 read 码（底座与预设同属配置域、授权边界
+  // 一致均只授超管），不新增权限码。漏登此行会被 covers-every-guarded-page 测试锁红。
+  'pi/base-persona': PERMISSION_CODES.CONTENT_PI_AGENTS_READ,
+  // 工具管理独立页（全局启停）：同上复用 agents 的 read 码（工具与预设/底座同属配置域），
+  // 不新增权限码。漏登此行会被 covers-every-guarded-page 测试锁红。
+  'pi/tools': PERMISSION_CODES.CONTENT_PI_AGENTS_READ,
 };

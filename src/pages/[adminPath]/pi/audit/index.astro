@@ -7,7 +7,8 @@ import {translate} from "@/shared/i18n";
 import {requirePagePermission} from "@/server/rbac/page-guard";
 import {PiAuditTab} from "@/components/admin/pi/PiAuditTab";
 
-// Pi 审计子页（ADR-0078）：专属码 content:pi-audit:read 守卫，activeNavItem=pi_audit。
+// Pi 审计子页（ADR-0077 D3 / ADR-0095）：只读追溯记录，专属码 content:pi-audit:read 守卫。
+// 该码只授超管，所以页面直接展示全量视图（不按账号过滤）。无写操作——回滚已随 ADR-0095 D1 退役。
 const adminLanguage = adminLanguageFromRequest(Astro.request);
 const {feedContent, onboardingResult} = Astro.locals;
 if (!feedContent || !onboardingResult) {

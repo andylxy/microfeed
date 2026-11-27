@@ -206,8 +206,17 @@ const accountSidebar: AdminAccountSidebarData | undefined = accountNavigation
       </section>
     </div>
 
+    {/*
+      Toaster 是纯客户端组件（useState + MutationObserver + document），SSR 产出的初始
+      HTML 会在水合时被覆盖，没有价值。它同时也是「Invalid hook call」的来源：SSR 时
+      本地组件的 react import 走 node_modules 源码，而 react-dom/server 走
+      .vite/deps_ssr 预打包副本，两份实例并存会让 ReactCurrentDispatcher 为 null，报
+      「Cannot read properties of null (reading 'useState')」。实测 client:load 时该岛
+      的 SSR 输出是一段 152 字节的 <section aria-label="Notifications">，
+      client:only 后 SSR 内容为 0 字节、这条代码路径整个不存在，与 AdminSidebar 同款。
+    */}
     <Toaster
-      client:load
+      client:only="react"
       closeButton
       offset={{top: 80, right: 24}}
       position="top-right"

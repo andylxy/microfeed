@@ -7,8 +7,9 @@
  *   3. check-server-layout.ts         src/server/ 顶层白名单
  *   4. check-endpoint-registration.ts 端点登记
  *   5. check-d1-scan.ts               D1 全表扫描（发现即 FAIL；取证后按量化理由豁免）
+ *   6. check-react-ssr-guard.ts       React 组件禁走 SSR 预渲染（只许 client:only）
  *
- *   编排器只覆盖上述 #1–5（快速 / 只读治理项）。技能范围另含「增补三检」
+ *   编排器只覆盖上述 #1–6（快速 / 只读治理项）。技能范围另含「增补三检」
  *   （i18n 镜像 / typecheck / 组件测试，见 SKILL.md「增补三检运行方式与环境前提」），
  *   因较重或有环境前提，在编排器之后手动运行，未并入本文件以避免破坏快速只读前提。
  *
@@ -49,6 +50,9 @@ const GATES: GateDef[] = [
   {key: "layout", name: "布局门禁", script: "check-server-layout.ts", hard: true},
   {key: "endpoints", name: "端点门禁", script: "check-endpoint-registration.ts", hard: true},
   {key: "d1scan", name: "D1 全表扫描", script: "check-d1-scan.ts", hard: true},
+  // React 组件禁走 SSR 预渲染（2026-11-26 加）：`client:load` 等指令会触发 SSR，
+  // 与 .vite/deps_ssr 的 react-dom/server 混用两份 react 实例（Invalid hook call）。
+  {key: "ssrguard", name: "SSR 预渲染", script: "check-react-ssr-guard.ts", hard: true},
 ];
 
 /** 需人工处理的硬门禁：key → 处理要点。自动修复只覆盖 layout（确定性低风险）。 */
@@ -59,6 +63,8 @@ const MANUAL_FIX_HINTS: Record<string, string> = {
   endpoints: "将未登记 handler 归入 access.ts 登记表（区分豁免类与 AppBookRequest 两类）。",
   d1scan:
     "按 d1-full-scan-audit 流程取证：建索引迁移、改写查询，或给出量化依据后在 SQL 上方挂 // d1scan:ignore <理由>。",
+  ssrguard:
+    "把违规组件的 client:load / client:idle / client:visible / client:media 改成 client:only=\"react\"，或给无指令的 .tsx 组件补上 client:only=\"react\"。",
 };
 
 interface GateResult {

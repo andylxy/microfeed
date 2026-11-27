@@ -538,8 +538,6 @@ export const ADMIN_URLS = {
   ajaxPiNotification: (id: string) =>
     adminUrl(`ajax/pi/notifications/${id}`, browserAdminPath()),
   ajaxPiAudit: () => adminUrl("ajax/pi/audit", browserAdminPath()),
-  ajaxPiAuditRollback: (id: string) =>
-    adminUrl(`ajax/pi/audit/${id}/rollback`, browserAdminPath()),
   ajaxPiActions: () => adminUrl("ajax/pi/actions", browserAdminPath()),
   ajaxPiActionConfirm: (id: string) =>
     adminUrl(`ajax/pi/actions/${id}/confirm`, browserAdminPath()),
@@ -562,6 +560,12 @@ export const ADMIN_URLS = {
   // ADR-0098：把某条预设设为全局默认（新建会话首条消息前套用）。
   ajaxPiAgentDefault: (id: string) =>
     adminUrl(`ajax/pi/agents/${id}/default`, browserAdminPath()),
+  // ADR-0100：共享底座人设更新（PATCH，叠加给全站所有 agent，在线维护免部署）。
+  ajaxPiBasePersona: () => adminUrl("ajax/pi/base-persona", browserAdminPath()),
+  // Pi 工具全局启停（用户 2026-11-26）：列表 GET + 单工具启停 PATCH（name 走路径）。
+  ajaxPiTools: () => adminUrl("ajax/pi/tools", browserAdminPath()),
+  ajaxPiToolToggle: (name: string) =>
+    adminUrl(`ajax/pi/tools/${encodeURIComponent(name)}/toggle`, browserAdminPath()),
   ajaxPiSessionAgent: (sessionId: string) =>
     adminUrl(`ajax/pi/${sessionId}/agent`, browserAdminPath()),
   // 对话页模型下拉数据源（Workers AI 默认 + 启用的第三方，全站共享）。

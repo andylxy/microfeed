@@ -11,7 +11,7 @@
 
 1. **D1 数据载体**：对话留 Pi DO（Pi harness 天然承载 transcript/inbox/tasks，会话级隔离）；记忆 / 任务 / 笔记 / 定时提醒放 D1 账号级共享表（`pi_*`）。理由：per-session DO 无法跨会话共享 + 提醒需全局扫描；规避「单 DO 装全部 → 快照 0 条 + 多用户隔离破裂」。
 2. **D2 提醒触发**：复用现有 1 条每小时 cron + `maintenance.ts` 新增分支扫描 `pi_rule.next_run_at`；0 新增 DO/alarm；最坏延迟 3599 秒；错过 <24h 补 1 次，否则排下一次。（2026-11-21 修订：cron 改为每分钟，最坏延迟 59 秒，见文末「修订记录」）
-3. **D3 写库策略（低频审核场景拍板）**：5 个自动写工具直写目标表，同 `db.batch` 记 `pi_action_log`（before_json / after_json / source / flag 5 值含 rollback）+ `bumpUsage`；按 log id 回滚（先比对 `after_json` 防覆盖后续修改）；异常 flag 供审核员筛选。唯一特例：`proposeRuleChange`（提醒规则变更）走 `pi_pending_action` 人工确认（target_version SHA-256 + 14 天 TTL + 条件认领 + 未决互斥 + exactly-once）。原「0 直接写库 + 24h 人工确认」在该场景期望错误状态时长 = T × 100%，改为 C 后 = T × 误写率 p（p<100% 时严格更优），代价是 3 补偿机制缺一不可。
+3. **D3 写库策略（低频审核场景拍板）**：5 个自动写工具直写目标表，同 `db.batch` 记 `pi_action_log`（before_json / after_json / source / flag 5 值含 rollback）+ `bumpUsage`；按 log id 回滚（先比对 `after_json` 防覆盖后续修改）；异常 flag 供审核员筛选。唯一特例：`proposeRuleChange`（提醒规则变更）走 `pi_pending_action` 人工确认（target_version SHA-256 + 14 天 TTL + 条件认领 + 未决互斥 + exactly-once）。原「0 直接写库 + 24h 人工确认」在该场景期望错误状态时长 = T × 100%，改为 C 后 = T × 误写率 p（p<100% 时严格更优），代价是 3 补偿机制缺一不可。（2026-11-23 部分取代：其中「按 log id 回滚」一项由 ADR-0095 D1 退役，改为只读记录 + 照记录人工纠正；同批审计与异常 flag 两项不变。见文末「修订记录」）
 4. **D4 记忆检索**：FTS5 派生索引（`pi_fact_fts` / `pi_note_fts`，6 触发器，进 `ItemSearchSql` 前缀+DROP、不进快照）；语义召回 bge-m3 二期默认关。FTS 命中强制 `status='active' AND deleted_at IS NULL`，supersede 链回溯硬上限 50 跳+已访问集合判环。
 5. **D5 分期**：一期对话（已有）+ 记忆 + 笔记；二期任务 + 定时提醒 + 审计 + 规则特例 + AI 提供商。
 6. **D6 方案去留**：五功能并入 Pi；独立 assistant 方案归档不再执行；权限复用 Pi 既有 2 码（`content:pi:read` / `content:pi:manage`），本模块新增 2 码（`CONTENT_PI_READ` / `CONTENT_PI_MANAGE`）。
@@ -36,6 +36,14 @@
 - **未验证项**：PiHarness 兼容自建 provider model（缺数据④，需 `wrangler dev --remote` 实测）、名录外实连、真实模型调用、cron 实触间隔、Pi 1.5 流式丢失窗口、afterFailedRun 排队行为。本 ADR 给出数字来源，不宣称已实测。
 
 ## 修订记录
+
+### 2026-11-23 修订 D3（回滚原语退役，转 ADR-0095）
+
+**触发原因**：D3 的「按 log id 回滚」上线 6 天真实使用 0 次（本地实例 19 条流水里唯一一次 `rolled_back_at` 非空是 E2E 测试数据），而它占着 180 行并发正确性代码；逐点核对 9 个写审计入口后确认，回滚能救的场景都能人工修回。决策正文与量化对比见 ADR-0095。
+
+**改动**：删除 `rollbackAction` 等 6 个导出、端点 `ajax/pi/audit/[id]/rollback`、handler、`content:pi-audit:manage` 权限码与 `PI_ERRORS.actionRollbackFailed`；页面改管理员全量只读追溯视图（筛选 2 维 → 6 维 + 操作人）。`action-log.ts` 401 → 268 行。D3 的另外两项（同批审计、异常 flag）原样保留。
+
+**状态**：D3 其余部分仍为 Accepted；被取代的那一句以上方括号内标注为准。
 
 ### 2026-11-21 修订 D2（提醒触发粒度）
 

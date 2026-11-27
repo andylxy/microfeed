@@ -20,5 +20,12 @@
 -- ## 幂等
 -- 无操作，重跑无副作用。
 --
+-- ## 空迁移也要有语句
+-- `applyD1Migrations`（worker 测试 harness）对「解析后没有任何语句」的文件抛
+-- D1_ERROR「SQL code did not contain a statement」，wrangler CLI 则直接放行。
+-- 下面这条 `SELECT 1` 零副作用，让两侧行为一致。
+--
 -- rollback:
 --   无。本迁移不做任何变更，无需回滚。
+
+SELECT 1;

@@ -1,0 +1,38 @@
+---
+import AdminPageFallback from "@/components/admin/AdminPageFallback.astro";
+import AdminShell from "@/layouts/AdminShell.astro";
+import {ADMIN_MENU_CODES, PERMISSION_CODES} from "@/shared/Constants";
+import {adminLanguageFromRequest} from "@/shared/AdminLanguage";
+import {translate} from "@/shared/i18n";
+import {requirePagePermission} from "@/server/rbac/page-guard";
+import {hasPermission} from "@/server/rbac/guard";
+import {PiBasePersonaTab} from "@/components/admin/pi/PiBasePersonaTab";
+
+// Pi 共享底座人设子页（ADR-0100 D5 拆页）：第 11 个 Pi 页。底座是全局系统级配置，
+// 从 agents 页迁出独立管理。复用 agents 码（底座与预设同属配置域、授权边界一致）：
+// read 码打开、manage 码解锁 Textarea 写操作。
+const adminLanguage = adminLanguageFromRequest(Astro.request);
+const {feedContent, onboardingResult} = Astro.locals;
+if (!feedContent || !onboardingResult) {
+  throw new Error(translate("errors.general.adminContextUninitialized", adminLanguage));
+}
+
+const denied = requirePagePermission(Astro.locals, PERMISSION_CODES.CONTENT_PI_AGENTS_READ, adminLanguage);
+if (denied) {
+  return denied;
+}
+
+const canManage = hasPermission(Astro.locals, PERMISSION_CODES.CONTENT_PI_AGENTS_MANAGE);
+---
+
+<AdminShell
+  activeNavItem={ADMIN_MENU_CODES.PI_BASE_PERSONA}
+  documentTitle={translate("pageDocumentTitle.piBasePersona", adminLanguage)}
+  {feedContent}
+  {onboardingResult}
+  pageTitle={translate("pageTitle.piBasePersona", adminLanguage)}
+>
+  <PiBasePersonaTab client:only="react" {canManage}>
+    <AdminPageFallback slot="fallback" kind="list" />
+  </PiBasePersonaTab>
+</AdminShell>

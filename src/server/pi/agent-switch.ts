@@ -50,18 +50,39 @@ export async function readAgentIdentity(
   };
 }
 
-/** 把预设的工具名映射成 SDK 要的 ToolRegistration 对象；找不到就抛，不静默丢。 */
+/**
+ * 把预设的工具名映射成 SDK 要的 ToolRegistration 对象。
+ *
+ * 两类「映射不到」分开处理（用户 2026-11-26 全局启停分叉①拍板）：
+ * - **名字在 `disabledNames` 里** = 该工具被全局禁用。静默跳过，不进 `modelTools`
+ *   ——这正是「禁用后 agent 见不到」的预期，不是错误。
+ * - **名字既不在 `registered` 也不在禁用名单** = 未知/退役名（多为拼错或 ADR 删掉的旧工具）。
+ *   仍然 fast-fail 抛 400，不静默丢——保留 ADR-0096 立此规的初衷（防坏数据静默变「工具全失」）。
+ *
+ * **禁用判定必须排在 registry 查找之前**：`registered` 是 DO 装配时（`installPiTools`）
+ * 的快照，禁用名单则是本函数调用时现读的。管理员在 DO 长驻期间新禁用的工具，此刻
+ * 仍留在旧快照里；先查 registry 就会把它照旧装回去，禁用对该会话无效。
+ *
+ * `disabledNames` 缺省为空集：调用方没接全局启停时退化为原 fast-fail 行为。
+ */
 export function resolveToolRegistrations(
   registered: readonly ToolRegistration[],
   toolNames: readonly string[],
+  disabledNames: ReadonlySet<string> = new Set(),
 ): ToolRegistration[] {
   const byName = new Map<string, ToolRegistration>();
   for (const tool of registered) byName.set(tool.name, tool);
-  return toolNames.map((name) => {
+  const resolved: ToolRegistration[] = [];
+  for (const name of toolNames) {
+    if (disabledNames.has(name)) continue;
     const tool = byName.get(name);
-    if (!tool) throw new AppError(PI_ERRORS.invalidInput, 400);
-    return tool;
-  });
+    if (tool) {
+      resolved.push(tool);
+      continue;
+    }
+    throw new AppError(PI_ERRORS.invalidInput, 400);
+  }
+  return resolved;
 }
 
 /** SDK 先渲染 extension sections 再渲染 instructions；此后缀专门压住跨 agent 的历史污染风险。 */

@@ -15,7 +15,6 @@
 import {createRegistry} from "@earendil-works/pi-durable";
 import {describe, expect, it} from "vitest";
 
-import {AppError} from "@/shared/errors";
 import {
   executorToolset,
   installPiTools,
@@ -52,8 +51,10 @@ const OWNER = "u1";
 
 function install() {
   const registry = createRegistry();
-  installPiTools(registry, emptyPiDatabase(), OWNER);
-  return registry.snapshot();
+  // installPiTools 改 async（读库底座人设 + 全局启停禁用名单），这里 await。
+  return Promise.resolve(installPiTools(registry, emptyPiDatabase(), OWNER)).then(() =>
+    registry.snapshot(),
+  );
 }
 
 function executorContext(): PiToolContext {
@@ -67,8 +68,8 @@ function writableKeys(parameters: unknown): string[] {
 }
 
 describe("installPiTools", () => {
-  it("装齐 PI_TOOL_NAMES 全部工具，名字集合一致", () => {
-    const snapshot = install();
+  it("装齐 PI_TOOL_NAMES 全部工具，名字集合一致", async () => {
+    const snapshot = await install();
     const names = snapshot.tools().map(({tool}) => tool.name);
 
     expect(names).toHaveLength(PI_TOOL_NAMES.length);
@@ -77,8 +78,8 @@ describe("installPiTools", () => {
     expect(snapshot.sections()).toHaveLength(1);
   });
 
-  it("参数 schema 里没有 ownerUserId（账号不可由模型指定）", () => {
-    const snapshot = install();
+  it("参数 schema 里没有 ownerUserId（账号不可由模型指定）", async () => {
+    const snapshot = await install();
 
     for (const {tool} of snapshot.tools()) {
       expect(
@@ -88,20 +89,16 @@ describe("installPiTools", () => {
     }
   });
 
-  it("每个工具都有非空 description（模型靠它选工具）", () => {
-    for (const {tool} of install().tools()) {
+  it("每个工具都有非空 description（模型靠它选工具）", async () => {
+    for (const {tool} of (await install()).tools()) {
       expect(tool.description?.length ?? 0).toBeGreaterThan(8);
     }
   });
 
-  it("空账号直接拒", () => {
-    try {
-      installPiTools(createRegistry(), emptyPiDatabase(), "   ");
-    } catch (error) {
-      expect((error as AppError).i18nKey).toBe("errors.pi.invalidInput");
-      return;
-    }
-    throw new Error("空账号没有被拒");
+  it("空账号直接拒", async () => {
+    await expect(
+      installPiTools(createRegistry(), emptyPiDatabase(), "   "),
+    ).rejects.toMatchObject({i18nKey: "errors.pi.invalidInput"});
   });
 
   it("每工具一文件：22 个 builder 产出的 name 集合 = 两份名单并集去重（22 个）", () => {

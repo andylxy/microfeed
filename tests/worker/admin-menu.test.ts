@@ -316,8 +316,10 @@ describe("readAdminMenu", () => {
       ADMIN_MENU_CODES.BOOK_CHAPTER,
       ADMIN_MENU_CODES.YAO_ALIA,
       ADMIN_MENU_CODES.FANG_YAO,
-      // ADR-0078 Pi 模块拆为 9 个独立权限页（0206：page_pi 降级为 group_pi 分组，
-      // 9 个 page 节点挂其下 sort 1-9；group_pi 沿用旧 sort=118）。
+      // ADR-0078 Pi 模块拆为独立权限页（0206：page_pi 降级为 group_pi 分组，9 个 page
+      // 节点挂其下 sort 1-9；group_pi 沿用旧 sort=118）。后续 0219 加 agents（sort 10，
+      // ADR-0096）、0224 加 basepersona（sort 11，底座人设拆独立页）、0226 加 tools
+      // （sort 12，工具全局启停独立页），现共 12 个子页。
       "group_pi",
       ADMIN_MENU_CODES.PI_CHAT,
       ADMIN_MENU_CODES.PI_MEMORY,
@@ -328,6 +330,9 @@ describe("readAdminMenu", () => {
       ADMIN_MENU_CODES.PI_PENDING,
       ADMIN_MENU_CODES.PI_PROVIDERS,
       ADMIN_MENU_CODES.PI_USAGE,
+      ADMIN_MENU_CODES.PI_AGENTS,
+      ADMIN_MENU_CODES.PI_BASE_PERSONA,
+      ADMIN_MENU_CODES.PI_TOOLS,
       "group_review",
       ADMIN_MENU_CODES.REVIEW,
       ADMIN_MENU_CODES.AUDIT,

@@ -244,7 +244,13 @@ describe("pi projects over the real D1", () => {
 
 describe("pi tasks over the real D1", () => {
   it("建 → 完成 → 重复完成不覆盖 completed_at", async () => {
-    const task = await createPiTaskHandler(db, OWNER, {title: "整理药方", priority: "medium"});
+    // ADR-0094：create schema 要求 startAt / dueAt 必填。
+    const task = await createPiTaskHandler(db, OWNER, {
+      title: "整理药方",
+      priority: "medium",
+      startAt: "2026-11-22 00:00:00",
+      dueAt: "2026-11-23 23:59:59",
+    });
     expect(task.status).toBe("todo");
 
     const done = await completePiTaskHandler(db, OWNER, task.id);
@@ -287,7 +293,7 @@ describe("pi rules + pending actions over the real D1", () => {
     const updatedRule = await getPiRuleHandler(db, OWNER, rule.id);
     expect(updatedRule.message).toBe("早报 v2");
 
-    const logs = await listPiActionLogsHandler(db, OWNER, {});
+    const logs = await listPiActionLogsHandler(db, {ownerUserId: OWNER});
     expect(logs.entries.length).toBeGreaterThanOrEqual(1);
 
     const usage = await getPiUsageHandler(db, OWNER);

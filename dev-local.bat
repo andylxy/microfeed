@@ -113,6 +113,11 @@ if defined RUN_PID (exit /b 0) else (exit /b 1)
 
 REM ============================================================
 :clean_stale
+REM clear stale astro dev lock: .astro/dev.json records the previous dev
+REM pid, which the OS may recycle to an unrelated process; astro then
+REM refuses to start ("Another astro dev server is already running") with
+REM nothing actually listening. Safe to delete: regenerable lock file.
+if exist ".astro\dev.json" del /f /q ".astro\dev.json" >nul 2>&1
 REM kill leftover astro dev servers (fallback ports) that would
 REM otherwise make astro refuse to start ("already running")
 for %%p in (4322 4323) do (
@@ -140,6 +145,7 @@ call :is_running && (
 )
 echo [*] 正在前台启动服务...
 echo [*] DEBUG 打印已启用: 服务端 [pi-debug ...] 会输出到本窗口
+call :clean_stale
 call .\node_modules\.bin\yarn.cmd manage dev --local --instance %INSTANCE%
 exit /b 0
 

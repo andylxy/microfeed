@@ -32,10 +32,14 @@ const MIGRATIONS = [
   "0219_schema_pi_agent_preset.sql",
   // 0221 建默认标记唯一索引（ADR-0098）；同文件的 7 条 ALTER 在 emptyPiDatabase() 里补。
   "0221_schema_pi_agent_default.sql",
+  // 0223 建共享底座人设单行表（ADR-0100）；纯 CREATE TABLE，无 ALTER/INSERT。
+  "0223_schema_pi_agent_base_persona.sql",
+  // 0225 建工具全局启停表（用户 2026-11-26）；纯 CREATE TABLE，无 ALTER/INSERT。
+  "0225_schema_pi_tool_registry.sql",
 ];
 
-/** 从迁移文件里抽出 `pi_*` 的建表/建索引语句（跳过虚拟表与触发器）。 */
-function piDdl(): string[] {
+/** 从迁移文件里抽出 `pi_*` 的建表语句（跳过虚拟表与触发器）。 */
+function piTableDdl(): string[] {
   const statements: string[] = [];
   for (const name of MIGRATIONS) {
     const sql = readFileSync(join(repositoryRoot, "migrations", name), "utf8")
@@ -43,6 +47,24 @@ function piDdl(): string[] {
     for (const match of sql.matchAll(/CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(pi_\w+)[\s\S]*?\);/gu)) {
       statements.push(match[0]);
     }
+  }
+  return statements;
+}
+
+/**
+ * 抽出建索引语句，**必须排在全部 `ALTER TABLE ... ADD COLUMN` 之后执行**。
+ *
+ * 真实迁移是按文件号顺序逐条跑 `ALTER` 再建索引的，而这里是把所有文件的 DDL 摊平后
+ * 一次性执行，摊平会丢掉「ALTER 加列在前」这个先后关系。0221 就是反例：它的
+ * `CREATE UNIQUE INDEX pi_agent_preset_default_key ON pi_agent_preset (default_key)`
+ * 引用的 `default_key` 由同一文件第 29 行的 ALTER 添加，摊平后索引先跑就会
+ * `no such column: default_key`，连带所有用 `emptyPiDatabase()` 的用例开局即挂。
+ */
+function piIndexDdl(): string[] {
+  const statements: string[] = [];
+  for (const name of MIGRATIONS) {
+    const sql = readFileSync(join(repositoryRoot, "migrations", name), "utf8")
+      .replaceAll(/--[^\n]*/gu, " ");
     for (const match of sql.matchAll(/CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?(\w+)\s+ON\s+(pi_\w+)[\s\S]*?;/gu)) {
       statements.push(match[0]);
     }
@@ -123,7 +145,7 @@ export class PiSqliteDb implements PiDb {
 /** 建好 0204 / 0205 / 0211 全部 `pi_*` 表与索引，并叠加 0208 两列 + 0211 一列的空库。 */
 export function emptyPiDatabase(): PiSqliteDb {
   const db = new PiSqliteDb();
-  for (const statement of piDdl()) db.database.exec(statement);
+  for (const statement of piTableDdl()) db.database.exec(statement);
   // 审计列表 LEFT JOIN auth_user 取操作人（ADR-0095 D2）。真实表在上游 0001 建，
   // 这里只补取名字用到的三列，够验 name → email → id 的回落链。
   db.database.exec(
@@ -151,5 +173,8 @@ export function emptyPiDatabase(): PiSqliteDb {
   db.database.exec(
     "ALTER TABLE pi_agent_preset ADD COLUMN tool_scope TEXT NOT NULL DEFAULT 'custom'",
   );
+  // 建索引统一放最后：索引可能引用上面 ALTER 才加出来的列（0221 的
+  // pi_agent_preset_default_key 依赖 default_key），先建会 no such column。
+  for (const statement of piIndexDdl()) db.database.exec(statement);
   return db;
 }

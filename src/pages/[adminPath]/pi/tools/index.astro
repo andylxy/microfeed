@@ -1,0 +1,38 @@
+---
+import AdminPageFallback from "@/components/admin/AdminPageFallback.astro";
+import AdminShell from "@/layouts/AdminShell.astro";
+import {ADMIN_MENU_CODES, PERMISSION_CODES} from "@/shared/Constants";
+import {adminLanguageFromRequest} from "@/shared/AdminLanguage";
+import {translate} from "@/shared/i18n";
+import {requirePagePermission} from "@/server/rbac/page-guard";
+import {hasPermission} from "@/server/rbac/guard";
+import {PiToolsTab} from "@/components/admin/pi/PiToolsTab";
+
+// Pi 工具管理子页（用户 2026-11-26 全局启停）：第 12 个 Pi 页。工具是全站系统级配置
+// （禁用后所有 agent 都见不到），从 agents 页迁出独立管理。复用 agents 码（工具与预设/
+// 底座同属配置域、授权边界一致）：read 码打开、manage 码解锁启停开关写操作。
+const adminLanguage = adminLanguageFromRequest(Astro.request);
+const {feedContent, onboardingResult} = Astro.locals;
+if (!feedContent || !onboardingResult) {
+  throw new Error(translate("errors.general.adminContextUninitialized", adminLanguage));
+}
+
+const denied = requirePagePermission(Astro.locals, PERMISSION_CODES.CONTENT_PI_AGENTS_READ, adminLanguage);
+if (denied) {
+  return denied;
+}
+
+const canManage = hasPermission(Astro.locals, PERMISSION_CODES.CONTENT_PI_AGENTS_MANAGE);
+---
+
+<AdminShell
+  activeNavItem={ADMIN_MENU_CODES.PI_TOOLS}
+  documentTitle={translate("pageDocumentTitle.piTools", adminLanguage)}
+  {feedContent}
+  {onboardingResult}
+  pageTitle={translate("pageTitle.piTools", adminLanguage)}
+>
+  <PiToolsTab client:only="react" {canManage}>
+    <AdminPageFallback slot="fallback" kind="list" />
+  </PiToolsTab>
+</AdminShell>

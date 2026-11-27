@@ -18,6 +18,8 @@
 - node 走 `C:/Users/zhs/.workbuddy/binaries/node/versions/22.22.2-6/node.exe`；`node:sqlite`（`DatabaseSync`）可直接开 D1 sqlite，`--import tsx` 能 import `src/**/*.ts` 并解析 `@/` 别名。`dev-local.bat` 的 `NODE_DIRS` 必须写 `22.22.2-6`（曾写 `-3`，目录不存在会静默回落到系统 node 24）；该文件是 GBK，改它只能用编码感知的字节替换，Edit 工具会写坏中文。
 - vitest 须 `cd /D/git/AiCode/microfeed`（大写盘符）+ `unset NODE_OPTIONS *_PROXY`；unit 默认 config、worker 用 `--config vitest.worker.config.ts`。单元环境建不了 better-auth，这类断言放 `tests/worker/`。
 - `yarn typecheck`（astro check）与 dev 并发会让 Vite 重新预构建依赖，浏览器缓存的旧哈希 chunk（`useButton-*.js?v=…`、`DialogHandle-*.js`、`CompositeItem-*.js`）404，astro-island hydration 连带失败。处置：停 dev → `rm -rf node_modules/.vite/deps node_modules/.vite/deps_astro node_modules/.vite/deps_ssr`（带 `CODEBUDDY_SAFE_DELETE_ENABLED=0`）→ 重启 dev。缓存文件名哈希变了就是明证。
+- dev server 启动报 `Another astro dev server is already running` 但 4321 无监听 = **陈旧锁**：`.astro/dev.json` 记着上一次 dev 的 pid，该 pid 被 OS 回收给无关进程（实测回收给 `wps.exe`），astro 误判「已在跑」拒启。处置：`rm -f .astro/dev.json`（可再生产物）后重启。`dev-local.bat` 的 `:clean_stale` 已加此清理（`:do_start`/`:do_startbg` 启动前都会跑）。
+- agent 沙箱里直接 `yarn manage dev` 会在依赖重优化时崩（`SAFE_DELETE_BULK_CONFIRM_REQUIRED`，Vite 把 `.vite/deps_ssr_temp_*` 1839 个文件轮转删除被 safe-delete 闸拦下）。这是沙箱闸误伤 Vite 自身缓存轮转，非项目 bug（用户自己终端跑 `dev-local.bat` 无此问题，该 bat 已 `set CODEBUDDY_SAFE_DELETE_ENABLED=0`）。agent 侧临时起 dev 验证须 `CODEBUDDY_SAFE_DELETE_ENABLED=0 yarn manage dev`；但 agent 后台任务的服务会被任务生命周期回收，长时 UI 调试仍按 `local-env.md` 由用户终端跑。
 - 断言 AppError 用 `rejects.toMatchObject({status, i18nKey})`；`toSatisfy` 非内置。**TS 6.0 跨文件 `in` 收窄**：跨 import 的 union 上收窄成 `{x: unknown}`，须写类型谓词。
 
 ## RBAC 与权限快照

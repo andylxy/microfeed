@@ -30,9 +30,14 @@ const adminLanguage = adminLanguageFromRequest(Astro.request);
     <AdminThemeScript />
   </head>
   <body>
+    {/*
+      两个菜单都是纯客户端组件（读 localStorage / document、用 effect 同步状态），
+      SSR 产出无意义且会与 .vite/deps_ssr 的 react-dom/server 混用两份 react 实例
+      （见 AdminShell 里 Toaster 的说明），故跳过 SSR。
+    */}
     <div class="fixed top-4 right-4 z-20 flex gap-2">
-      <AdminThemeMenu client:load />
-      <AdminLanguageMenu client:load />
+      <AdminThemeMenu client:only="react" />
+      <AdminLanguageMenu client:only="react" />
     </div>
     <slot />
   </body>

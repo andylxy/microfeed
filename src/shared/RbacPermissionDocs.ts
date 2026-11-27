@@ -608,7 +608,7 @@ export const RBAC_PERMISSION_DOCS: Readonly<Record<string, RbacPermissionDoc>> =
   "content:pi-memory:manage": {
     summary: "在 Pi 记忆子页执行写操作：新建 / 编辑 / 删除记忆、复核纠正。没有这个码时读可用、写被拒（403）。",
     gates: ["写类 ajax（facts CRUD / correct / reviews 处理）"],
-    caveats: ["只授 super_admin（走通配 *）。", "写留 pi_action_log 可回滚。"],
+    caveats: ["只授 super_admin（走通配 *）。", "写留 pi_action_log 可事后追溯（ADR-0095 起无回滚）。"],
   },
   "content:pi-notes:read": {
     summary: "打开 Pi 笔记子页并读取笔记列表 / 搜索。没有这个码，pi/notes 被拒（403）。",
@@ -618,7 +618,7 @@ export const RBAC_PERMISSION_DOCS: Readonly<Record<string, RbacPermissionDoc>> =
   "content:pi-notes:manage": {
     summary: "在 Pi 笔记子页执行写操作：新建 / 编辑 / 删除 / 清除笔记。没有这个码时读可用、写被拒（403）。",
     gates: ["写类 ajax（notes CRUD / purge）"],
-    caveats: ["只授 super_admin（走通配 *）。", "写留 pi_action_log 可回滚。"],
+    caveats: ["只授 super_admin（走通配 *）。", "写留 pi_action_log 可事后追溯（ADR-0095 起无回滚）。"],
   },
   "content:pi-projects:read": {
     summary: "读取 Pi 笔记页的项目列表（ADR-0085）。没有这个码，projects 列表被拒（403）。",
@@ -628,7 +628,7 @@ export const RBAC_PERMISSION_DOCS: Readonly<Record<string, RbacPermissionDoc>> =
   "content:pi-projects:manage": {
     summary: "在 Pi 笔记页新建 / 改名 / 改状态 / 删除项目（ADR-0085）。删项目只取消笔记归类、不删笔记。",
     gates: ["写类 ajax（projects CRUD）"],
-    caveats: ["只授 super_admin（走通配 *）。", "写留 pi_action_log 可回滚。"],
+    caveats: ["只授 super_admin（走通配 *）。", "写留 pi_action_log 可事后追溯（ADR-0095 起无回滚）。"],
   },
   "content:pi-tasks:read": {
     summary: "打开 Pi 任务子页并读取任务列表。没有这个码，pi/tasks 被拒（403）。",
@@ -638,7 +638,7 @@ export const RBAC_PERMISSION_DOCS: Readonly<Record<string, RbacPermissionDoc>> =
   "content:pi-tasks:manage": {
     summary: "在 Pi 任务子页执行写操作：新建 / 编辑 / 删除 / 完成任务。没有这个码时读可用、写被拒（403）。",
     gates: ["写类 ajax（tasks CRUD / complete）"],
-    caveats: ["只授 super_admin（走通配 *）。", "写留 pi_action_log 可回滚。"],
+    caveats: ["只授 super_admin（走通配 *）。", "写留 pi_action_log 可事后追溯（ADR-0095 起无回滚）。"],
   },
   "content:pi-rules:read": {
     summary: "打开 Pi 提醒规则子页并读取规则列表 / 运行历史。没有这个码，pi/rules 被拒（403）。",
@@ -654,14 +654,13 @@ export const RBAC_PERMISSION_DOCS: Readonly<Record<string, RbacPermissionDoc>> =
     ],
   },
   "content:pi-audit:read": {
-    summary: "打开 Pi 审计子页并查询 pi_action_log。没有这个码，pi/audit 被拒（403）。",
+    summary: "打开 Pi 审计子页并按六维条件查询 pi_action_log。没有这个码，pi/audit 被拒（403）。页面是只读追溯视图，无任何写操作。",
     gates: ["页面 pi/audit", "读类 ajax（audit 查询）"],
-    caveats: ["只授 super_admin（走通配 *）。", "与 content:pi-audit:manage 分开授权。"],
-  },
-  "content:pi-audit:manage": {
-    summary: "在 Pi 审计子页按 log id 回滚（先比对 after_json 防覆盖后续修改）。没有这个码时读可用、回滚被拒（403）。",
-    gates: ["写类 ajax（audit rollback）"],
-    caveats: ["只授 super_admin（走通配 *）。", "回滚是不可逆写操作，授予需谨慎。"],
+    caveats: [
+      "只授 super_admin（走通配 *）。",
+      "ADR-0095 D2：全量视图不做账号过滤，持此码能看到所有账号的 Pi 数据快照（笔记正文、任务说明、事实内容）。",
+      "回滚能力已于 ADR-0095 D1 退役，本码不再配 manage 码。",
+    ],
   },
   "content:pi-pending:read": {
     summary: "打开 Pi 规则待确认子页并读取 pi_pending_action 队列。没有这个码，pi/pending 被拒（403）。",
@@ -693,7 +692,6 @@ export const RBAC_PERMISSION_DOCS: Readonly<Record<string, RbacPermissionDoc>> =
     gates: ["（预留）当前无写端点"],
     caveats: ["只授 super_admin（走通配 *）。", "与其他 8 页的 :manage 码对称保留，避免角色编辑器里用量页只有读没有写。"],
   },
-
   "content:pi-agents:read": {
     summary: "打开 Pi Agent 管理页并读取全站 agent 预设的完整字段（含人设 instructions 与工具清单）。没有这个码，pi/agents 被拒（403）。",
     gates: ["页面 pi/agents", "读类 ajax（agents 全量列表 + availableTools）"],
@@ -705,7 +703,7 @@ export const RBAC_PERMISSION_DOCS: Readonly<Record<string, RbacPermissionDoc>> =
   },
   "content:pi-agents:manage": {
     summary: "Pi Agent 预设的新建 / 编辑 / 启停 / 删除。没有这个码，写端点返回 403，普通用户在 chat 页仍可选用已有预设。",
-    gates: ["接口 /ajax/pi/agents（POST）— 新建预设", "接口 /ajax/pi/agents/[id]（PATCH/DELETE）— 编辑 / 删除", "接口 /ajax/pi/agents/[id]/toggle（POST）— 启停"],
+    gates: ["接口 /ajax/pi/agents（POST）— 新建预设", "接口 /ajax/pi/agents/[id]（PATCH/DELETE）— 编辑 / 删除", "接口 /ajax/pi/agents/[id]/toggle（POST）— 启停", "接口 /ajax/pi/base-persona（PATCH）— 维护共享底座人设（ADR-0100）"],
     caveats: ["只授 super_admin（走通配 *）。", "与 read 码分开授权：能看不等于能改。", "ADR-0096：工具名在 handler 做 22 名白名单校验，退役工具名直接 400。"],
   },
 

@@ -106,7 +106,6 @@ export const RBAC_PERMISSIONS: RbacPermissionDef[] = [
   {code: "content:pi-rules:read", name: "Pi 提醒规则查看"},
   {code: "content:pi-rules:manage", name: "Pi 提醒规则维护"},
   {code: "content:pi-audit:read", name: "Pi 审计查看"},
-  {code: "content:pi-audit:manage", name: "Pi 审计维护"},
   {code: "content:pi-pending:read", name: "Pi 规则待确认查看"},
   {code: "content:pi-pending:manage", name: "Pi 规则待确认维护"},
   {code: "content:pi-providers:read", name: "Pi AI 提供商查看"},

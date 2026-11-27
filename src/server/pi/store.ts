@@ -1555,6 +1555,7 @@ export async function listRuleRuns(
  * 会在一天内被这条吵闹的规则挤掉。分规则配额让吵闹规则只挤自己。
  */
 export async function pruneRuleRuns(db: PiDb): Promise<void> {
+  // d1scan:ignore 双窗口裁剪：SCAN 已走 pi_rule_run_started，两个 ROW_NUMBER() OVER 的排序是窗口函数固有计划，任何索引都无法消除；本地 pi_rule_run 26 行实测中位数 0.07ms，cron 每分钟跑一次。
   await db.prepare(
     "DELETE FROM pi_rule_run WHERE id IN (" +
       "SELECT id FROM (" +
@@ -1701,6 +1702,7 @@ export async function deleteNotification(
 
 /** 每账号保留最近 500 条通知（一条语句覆盖所有账号，不按账号循环查）。 */
 export async function pruneNotifications(db: PiDb): Promise<void> {
+  // d1scan:ignore 分区窗口裁剪：SCAN 已走 covering index pi_notification_list，ROW_NUMBER() OVER 的排序无法由索引消除；本地 pi_notification 19 行实测中位数 0.04ms，cron 每分钟跑一次。
   await db.prepare(
     "DELETE FROM pi_notification WHERE id IN (" +
       "SELECT id FROM (" +
@@ -1740,6 +1742,7 @@ export async function listDigestTasks(
   range: {from: string; to: string},
   limit: number,
 ): Promise<PiDigestTask[]> {
+  // d1scan:ignore COUNT(*) OVER () 全窗口计数：SEARCH 已走 pi_task_owner (owner_user_id, status, due_at) 范围，TEMP B-TREE 只排该匹配集，无法由索引消除；本地 pi_task 17 行实测中位数 0.15ms。
   const result = await db.prepare(
     "SELECT id, title, due_at, priority, COUNT(*) OVER () AS total FROM pi_task " +
       "WHERE owner_user_id = ? AND status IN ('todo', 'in_progress') " +

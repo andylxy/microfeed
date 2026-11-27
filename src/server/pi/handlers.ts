@@ -11,10 +11,12 @@ import {randomShortUUID} from "@/shared/StringUtils";
 import {
   PI_ACTION_FLAGS,
   PI_ACTION_SOURCES,
+  PI_AUDIT_FILTER_TEXT_MAX,
   PI_NOTIFICATION_PAGE_SIZE,
   PI_NOTIFICATION_PAGE_SIZE_MAX,
   PI_PENDING_ACTION_STATUSES,
   PI_USAGE_WINDOW_DAYS,
+  isPiAuditTargetTable,
   piAiProviderCreateSchema,
   piAiProviderToggleSchema,
   piAiProviderUpdateSchema,
@@ -110,7 +112,7 @@ import {
 } from "./store";
 import {listModelChoices, providerDefect} from "./providers";
 import {encryptProviderKey, type ProviderKeyEnv} from "./key-crypto";
-import {listActionLogs, rollbackAction, type PiRollbackResult} from "./action-log";
+import {listActionLogs} from "./action-log";
 import {
   cancelPendingAction,
   confirmPendingAction,
@@ -863,36 +865,68 @@ function pickSource(raw: string | undefined): string | undefined {
   return raw;
 }
 
+/** 有界文本筛选：trim 后空串当未传，超长截到上限（关键词/工具名/账号 id）。 */
+function pickBounded(raw: string | undefined, max: number): string | undefined {
+  const value = (raw ?? "").trim();
+  return value === "" ? undefined : value.slice(0, max);
+}
+
+/** 目标表筛选：只收白名单 4 张，别的一律 400（不接受任意表名进 SQL）。 */
+function pickTargetTable(raw: string | undefined): string | undefined {
+  if (raw === undefined || raw === "") return undefined;
+  if (!isPiAuditTargetTable(raw)) {
+    throw new AppError(PI_ERRORS.invalidInput, 400);
+  }
+  return raw;
+}
+
+/**
+ * 日期边界：`YYYY-MM-DD` 或 `YYYY-MM-DD HH:MM(:SS)`，`T` 分隔归一成空格（库内 T19 用空格）。
+ * 分钟精度补 `:00`，终点值长度统一到 19 位，字典序比较才和库内值同形态。别的形态一律 400。
+ */
+function pickDayBoundary(raw: string | undefined): string | undefined {
+  if (raw === undefined || raw === "") return undefined;
+  const match = /^(\d{4}-\d{2}-\d{2})(?: (\d{2}:\d{2})(:\d{2})?)?$/.exec(raw.replace("T", " "));
+  if (!match) throw new AppError(PI_ERRORS.invalidInput, 400);
+  const [, day, hourMinute, second] = match;
+  return hourMinute === undefined ? (day as string) : `${day} ${hourMinute}${second ?? ":00"}`;
+}
+
+/**
+ * 审计流水（ADR-0095 D2）：管理员全量视图，不按 owner 过滤。
+ * 六个筛选维度 + 操作人收窄都在 store 层拼参数，这里只校验形态。
+ */
 export async function listPiActionLogsHandler(
   db: PiDb,
-  ownerUserId: string,
   query: {
     flag?: string;
     source?: string;
+    tool?: string;
+    targetTable?: string;
+    ownerUserId?: string;
+    from?: string;
+    to?: string;
+    keyword?: string;
     cursorWrittenAt?: string;
     cursorId?: string;
     limit?: string;
   },
 ): Promise<{entries: PiActionLog[]}> {
   return {
-    entries: await listActionLogs(db, ownerUserId, {
+    entries: await listActionLogs(db, {
       flag: pickFlag(query.flag),
       source: pickSource(query.source),
+      tool: pickBounded(query.tool, PI_AUDIT_FILTER_TEXT_MAX),
+      targetTable: pickTargetTable(query.targetTable),
+      ownerUserId: pickBounded(query.ownerUserId, PI_AUDIT_FILTER_TEXT_MAX),
+      from: pickDayBoundary(query.from),
+      to: pickDayBoundary(query.to),
+      keyword: pickBounded(query.keyword, PI_AUDIT_FILTER_TEXT_MAX),
       cursorWrittenAt: query.cursorWrittenAt || undefined,
       cursorId: query.cursorId || undefined,
       limit: clampLimit(query.limit, 50),
     }),
   };
-}
-
-/** 回滚一次自动写；目标行已被改过则 409 `actionRollbackFailed`，重复调用回放首次结果。 */
-export async function rollbackPiActionHandler(
-  db: PiDb,
-  ownerUserId: string,
-  id: string,
-): Promise<PiRollbackResult> {
-  if (!id) throw new AppError(PI_ERRORS.invalidInput, 400);
-  return rollbackAction(db, ownerUserId, id);
 }
 
 // ── 规则特例审批（pi_pending_action）──────────────────────────

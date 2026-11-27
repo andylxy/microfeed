@@ -87,14 +87,22 @@ describe("invalidInput（400）", () => {
     );
   });
 
-  it("审计查询的非法 flag / source 按 400 拒（不静默当成不筛）", async () => {
+  it("审计查询的非法 flag / source / targetTable / 日期按 400 拒（不静默当成不筛）", async () => {
     const db = emptyPiDatabase();
     await expectPiError(
-      () => listPiActionLogsHandler(db, OWNER, {flag: "not-a-flag"}),
+      () => listPiActionLogsHandler(db, {flag: "not-a-flag"}),
       PI_ERRORS.invalidInput, 400,
     );
     await expectPiError(
-      () => listPiActionLogsHandler(db, OWNER, {source: "robot"}),
+      () => listPiActionLogsHandler(db, {source: "robot"}),
+      PI_ERRORS.invalidInput, 400,
+    );
+    await expectPiError(
+      () => listPiActionLogsHandler(db, {targetTable: "auth_user"}),
+      PI_ERRORS.invalidInput, 400,
+    );
+    await expectPiError(
+      () => listPiActionLogsHandler(db, {from: "2026/11/17"}),
       PI_ERRORS.invalidInput, 400,
     );
   });

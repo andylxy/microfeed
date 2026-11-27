@@ -76,6 +76,10 @@ interface AdminGroupTreeProps {
 import {AdminGroupTree} from "@/components/admin/shared/AdminGroupTree";
 ```
 
+> **纯分类形态不复用本组件**：需要「左栏只列分类、成员在右栏批量勾选」时用同目录的
+> `AdminGroupCategoryNav`（见 §11）。它属于另一个控件，与 `AdminGroupTree` 并列——
+> 共享组件被 9 个文件 import（基线 7 个），给它加分支会同时改动这些文件的渲染路径。
+
 ## 3. 数据整理：从页面数据到 `AdminTreeGroup[]`
 
 以用户页为例。页面原始数据是账号板 `board.users`（`RbacUser[]`，每个含 `id / name / email / banned / signup_source / roles`）和注册来源配置 `signupSources`（`SignupSourceOption[]`）。整理分三步：
@@ -230,7 +234,8 @@ expandedKeys={
 5. **展开规则**：手风琴 = 传单键数组；需要多分组同时展开（如搜索）= 传多键数组；`onToggleGroup` 里自己写「再点已展开 = 全收起」。
 6. **点分组是否联动选中**：页面语义（用户页是「换组自动选中该组第一个成员」），写在 `onToggleGroup` 里。
 7. **空态文案**：两级空态按 §6 区分，文案走 i18n；多层树给不同层的节点传各自的 `emptyText`。
-8. **不往组件里加业务分支**：层级深度靠 `subgroups` 数据表达，不要按页面名做 if。需要别的新形态（第三行叶子、行内按钮、多选……）时，先回到契约层面讨论。
+8. **不往组件里加业务分支**：层级深度靠 `subgroups` 数据表达，不要按页面名做 if。需要别的新形态（第三行叶子、行内按钮、只列分类……）时，先回到契约层面讨论。
+9. **需要批量勾选时用 `AdminGroupCategoryNav`**（§11），成员列表与全选动作留在页面；不要给 `AdminGroupTree` 加勾选状态。
 
 ## 8. 文件与提交
 
@@ -434,3 +439,104 @@ const toggleGroup = (key: string) => {
 
 > 布局壳侧「原两层方案为何不用改、`nav` 槽如何同时容纳两种树」见
 > `docs/zh/admin-tree-nav-layout.md` §11。
+
+## 11. 纯分类形态：`AdminGroupCategoryNav`（左栏分类骨架 + 右栏按选中分类加载）
+
+### 11.1 为什么是另一个控件，不是本组件的一个模式
+
+这个形态的诉求是**左栏只列分类、成员放到右栏**。它与分组树的形态差异远超「少展开一层」：
+
+| 维度 | `AdminGroupTree` | `AdminGroupCategoryNav` |
+|---|---|---|
+| 层级 | 两层 / 三层递归 | 单层，无嵌套 |
+| 展开箭头 | 每行一个 `PermissionBranchToggle` | 分类行无箭头（行首 `size-6` 空占位保持列位一致）；`root` 总览行有一颗朝下的静态 `ChevronRightIcon`，只作视觉标识、不可点 |
+| 成员行 | 展开后渲染 `leaves` / `subgroups` | 完全不渲染，成员由右栏承载 |
+| 右栏加载 | —（成员在树上展开） | 默认空，点选分类才加载该分类成员 |
+| 行尾徽章 | 分组计数（顶层隐藏） | 可选 `badgeOf`，如「已选 3 / 5」 |
+| 展开态 prop | `expandedKeys` | 无此概念 |
+| 空态 | `emptyLeafText` / `emptyTreeText` | 无内置空态，由调用方兜。`PiAgentsTab` 在「可用工具为 0」时整块换成 `pi.agents.toolsEmpty`，所以左栏不会出现空白列表。将来若启用搜索框，关键词命中为空时左栏只剩总览行，调用方需另加空态文案 |
+| 搜索 | 页面配 `AdminTreeSearchInput` | 页面自行决定是否渲染 |
+
+把它做成 `AdminGroupTree` 的一个 prop 分支在语义上可行，但代价是**同时改动 9 个 import 它的文件的渲染路径**——这些文件共用同一个组件，任何分支插入都落在它们的运行时。独立成组件后，那些文件根本不 import 本文件，隔离由 import 图保证，无需依赖「默认值不变」的约定。这是本项目处理「共享控件被单个消费者的新形态污染」的做法。
+
+### 11.2 Props 契约
+
+```tsx
+// src/components/admin/shared/AdminGroupCategoryNav.tsx
+
+/** 一个分类行。`key` 由调用方保证在本次渲染内唯一。 */
+export interface AdminCategoryNavItem {
+  key: string;
+  label: string;
+}
+
+interface AdminGroupCategoryNavProps {
+  items: readonly AdminCategoryNavItem[];       // 按给定顺序渲染，不排序不分组
+  activeKey: string | null;                     // 当前高亮；null = 不高亮
+  onSelect: (key: string) => void;              // 点分类行；组件不做滚动
+  badgeOf?: (key: string) => ReactNode;         // 行尾徽章内容，不传不渲染
+  root?: {label: string; count: number};        // 总览行，与 AdminGroupTree 同视觉
+}
+```
+
+**组件不做滚动定位**：它只回调「点了哪个分类」，滚动与否、滚到哪里都由调用方决定。当前唯一消费者（`PiAgentsTab` 单分组视图）右栏只渲染一个分组，没有可滚的锚点，因此调用方也不滚动；将来接多分节布局时再在页面侧加。
+
+行样式全部从 `PermissionTreeNode` 具名导入（`TREE_ROW_CLASS` / `TREE_ROW_SELECTED_CLASS` / `TreeBadge`），不复制常量——与分组树逐像素一致，样式仍只维护一处。
+
+### 11.3 接入示例：`PiAgentsTab` 工具勾选区
+
+唯一消费者 `src/components/admin/pi/PiAgentsTab.tsx`（agent 编辑弹层的工具区）。这个区的形态是唯一形态，没有模式开关，右栏默认不加载。接线分四处：
+
+**(1) 状态**
+
+```tsx
+// null = 用户还没点任何分类，右栏保持空态（默认不加载）
+const [activeCategory, setActiveCategory] = useState<string | null>(null);
+```
+
+**(2) 搜索框隐藏、逻辑保留**（用户口径：隐藏，代码不删）
+
+```tsx
+const TOOL_SEARCH_VISIBLE: boolean = false;
+const searchActive = toolSearch.trim().length > 0;   // 关键词恒空 → 恒 false
+```
+
+`matchesSearch` / `treeGroups` 仍按 `searchActive` 走，把开关翻回 `true` 即渲染出搜索框并恢复关键词过滤，无需改动这两处。关键词失效的两处限制要知道：`treeGroups` 会剔掉命中为空的分组，提示徽章的分母取过滤后的 `leaves.length`（显示「n / 命中数」）。
+
+**(3) 左栏只有一个控件**
+
+```tsx
+{TOOL_SEARCH_VISIBLE && (<AdminTreeSearchInput … />)}   {/* 隐藏，逻辑保留 */}
+<AdminGroupCategoryNav
+  activeKey={activeCategory}
+  badgeOf={(key) => /* 「已选 N / M」*/}
+  items={treeGroups.map((g) => ({key: g.key, label: g.label}))}
+  onSelect={selectCategory}
+  root={{label: t("pi.tools.rootLabel"), count: availableTools.length}}
+/>
+```
+
+**(4) 右栏只渲染选中分类**
+
+```tsx
+const selectCategory = (key: string) => {
+  setActiveCategory(key);
+};
+
+/** 默认 null → 右栏空态；点选后才解析出具体分组。 */
+const activeGroup = useMemo(
+  () => treeGroups.find((group) => group.key === activeCategory) ?? null,
+  [treeGroups, activeCategory],
+);
+```
+
+右栏由 `ToolPickerGroup` 渲染：只有一个分组，节标题 = 分类名 + `groupSelected` 计数 + 全选/取消全选，下面跟着成员 checkbox（成员行由 `ToolMemberRow` 渲染，样式只维护一处）。`group` 为 `null` 时出 `pi.agents.selectCategory` 引导，分组存在但成员为空时出 `pi.tools.emptyCategory`。
+
+### 11.4 注意事项
+
+1. **这里没有展开态**：`expandedKeys` / `emptyLeafText` / `emptyTreeText` / `onToggleGroup` / `onSelectLeaf` 全部不参与，别指望手风琴。
+2. **成员口径由页面给**：`items` 只给分类骨架，右栏列哪些成员、按什么顺序，全在页面侧（与 `AdminGroupTree` 的「组件不过滤」同一条原则）。
+3. **右栏默认空，不预加载**：`activeCategory` 初值 `null`，`resetToolNav` 也复位为 `null`。五个分类二十来个工具一次全铺会让右栏变成一长条，用户还得滚动找自己关心的那一段；点选加载把右栏长度压到单个分类。
+4. **只渲染一个分组，所以没有锚点滚动**：多分节时代用 `sectionRefs` + `scrollIntoView` 定位，收敛为单分组后这套机制整体下线，别再往回加。
+5. **全选粒度必须是「按分组」**：一次给满全部分类等于给 agent 全量权限，按分组把风险限制在单个分类内。
+6. **左栏高亮不持久化**：刻意留在内存，关掉弹层由 `resetToolNav` 复位到「未选中」。

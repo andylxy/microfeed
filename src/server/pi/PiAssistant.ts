@@ -46,6 +46,7 @@ import {
 import {buildStreamEvent, extractPartialParts, type PiLiveForStream} from "./piStream";
 import {getAiProvider, nowIso} from "./store";
 import {installPiTools} from "./tools";
+import {getDisabledToolNames} from "./tool-registry-store";
 import type {PiDb} from "./types";
 import type {
   PiAgentPreset,
@@ -101,7 +102,8 @@ export class PiAssistant extends DurableObject<Env> implements LifecycleObject<E
         this.toolRegistry = registry;
         const db = this.env.FEED_DB as unknown as PiDb;
         // 21 个工具在这里装配：ownerUserId 来自 claimOwner() 固化的闭包，不来自模型参数。
-        installPiTools(registry, db, this.ownerUserId);
+        // ADR-0100：installPiTools 改 async（读库底座人设），这里 await。
+        await installPiTools(registry, db, this.ownerUserId);
         // D7：Workers AI 第 1 顺位 + 启用的第三方（全站共享配置，不按账号过滤）。
         const models = await buildModels(db, this.env);
         return Harness.open(storage, {models, registry, onWake}, context);
@@ -288,8 +290,11 @@ export class PiAssistant extends DurableObject<Env> implements LifecycleObject<E
     this.claimOwner(ownerUserId);
     await this.ensureStarted();
     const registered = this.registeredTools();
-    const tools = resolveToolRegistrations(registered, preset.toolNames);
     const db = this.env.FEED_DB as unknown as PiDb;
+    // 全局启停（用户 2026-11-26 分叉①）：读禁用名单传入 resolve，禁用的工具从预设
+    // toolNames 里静默剔除（其余照常），而不是 fast-fail 报错。
+    const disabled = await getDisabledToolNames(db);
+    const tools = resolveToolRegistrations(registered, preset.toolNames, disabled);
     const previous = await readAgentIdentity(db, ownerUserId, sessionId);
     await this.configureConversation(buildAgentChange(preset, tools));
     await writeAgentIdentity(db, ownerUserId, sessionId, {

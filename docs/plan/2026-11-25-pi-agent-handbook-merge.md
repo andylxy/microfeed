@@ -32,6 +32,7 @@
 - [x] `astro check --root docs`：8 files，0 errors / 0 warnings（1 个 `PageTitle.astro` `execCommand` deprecation hint 属 docs 模板既有，与本合并无关）
 
 ### 完成记录
+- **commit**：`47afcb6`（`docs(pi): Pi agent 三册合一为 agent-handbook.md`，7 files changed, +427/−520）
 - **实际改动 7 文件**（全部文档域，无源码 / 测试 / 迁移 / 权限码 / 端点）：
   - 新增 `docs/pi/agent-handbook.md`（合一册，5 篇 + 易混淆口径速查表）
   - 删除 `docs/pi/architecture.md`、`docs/pi/add-tools-and-extensions.md`、`docs/pi/development-spec.md`（`git rm`）

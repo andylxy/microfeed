@@ -274,6 +274,14 @@ export const ADMIN_MENU_CODES = {
   PI_PROVIDERS: 'pi_providers',
   PI_USAGE: 'pi_usage',
   PI_AGENTS: 'pi_agents',
+  // 独立「共享底座人设」页（ADR-0100 D5 拆页）：底座是全局系统级配置，从 agents 页
+  // 迁出自成第 11 个 Pi 子页。菜单码仅用于 activeNavItem 高亮，非权限；授权复用
+  // agents 的 content:pi-agents:read|manage（底座与预设同属配置域，边界一致）。
+  PI_BASE_PERSONA: 'pi_basepersona',
+  // 独立「工具管理」页（用户 2026-11-26 全局启停）：工具是全站系统级配置（禁用后所有
+  // agent 都见不到），从 agents 页迁出自成第 12 个 Pi 子页。菜单码仅用于 activeNavItem
+  // 高亮，非权限；授权复用 agents 的 content:pi-agents:read|manage（同属配置域）。
+  PI_TOOLS: 'pi_tools',
 } as const;
 
 /**
@@ -363,7 +371,6 @@ export const PERMISSION_CODES = {
   CONTENT_PI_RULES_READ: 'content:pi-rules:read',
   CONTENT_PI_RULES_MANAGE: 'content:pi-rules:manage',
   CONTENT_PI_AUDIT_READ: 'content:pi-audit:read',
-  CONTENT_PI_AUDIT_MANAGE: 'content:pi-audit:manage',
   CONTENT_PI_PENDING_READ: 'content:pi-pending:read',
   CONTENT_PI_PENDING_MANAGE: 'content:pi-pending:manage',
   CONTENT_PI_PROVIDERS_READ: 'content:pi-providers:read',

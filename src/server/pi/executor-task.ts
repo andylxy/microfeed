@@ -114,8 +114,8 @@ export async function completeTaskByRule(
       targetTable: "pi_task",
       targetId: taskId,
       beforeJson: snapshotFullRow(fullRow),
-      // **整行**快照（列白名单子集不够）：回滚时的等值比较要逐列对上，
-      // 只写 status/completed_at 会让其余列对成 null，回滚守卫恒不成立（ADR-0080）。
+      // **整行**快照：这条自动完成没有人在场，事后只能靠记录核对，
+      // 只写 status/completed_at 会丢掉任务正文与归属，看不出来到底改了什么。
       afterJson: snapshotFullRow({...fullRow, status: "done", completed_at: nowText, updated_at: nowText}),
       source: "rule",
       flag: "normal",

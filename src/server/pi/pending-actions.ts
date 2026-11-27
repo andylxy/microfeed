@@ -432,7 +432,7 @@ export async function confirmPendingAction(
 
   if (proposal.op === "delete") {
     // ADR-0080：确认删除 = 物理删除规则；执行记录一并清掉。`before_json` 存整行
-    // （readRuleRow 只有快照列子集，这里单独取 SELECT *），供回滚按整行 INSERT 重建。
+    // （readRuleRow 只有快照列子集，这里单独取 SELECT *），供人照 JSON 手工重建被删的规则。
     const fullRow = await db.prepare(
       "SELECT * FROM pi_rule WHERE owner_user_id = ? AND id = ?",
     ).bind(ownerUserId, ruleId).first();
@@ -562,7 +562,7 @@ async function confirmTaskComplete(
   const guard = {sql: claimGuard, binds: [id, ownerUserId, resultJson]};
 
   // 提议者看到的那一版必须仍是当前版本（状态 + 完成时间逐列比对），与认领同事务求值。
-  let claimSql =
+  const claimSql =
     "UPDATE pi_pending_action SET status = 'confirmed', resolved_at = ?, result = ?, updated_at = ? " +
     "WHERE owner_user_id = ? AND id = ? AND status = 'pending' AND expires_at > ?" +
     " AND EXISTS (SELECT 1 FROM pi_task WHERE owner_user_id = ? AND id = ? AND status IS ? AND completed_at IS ?)";

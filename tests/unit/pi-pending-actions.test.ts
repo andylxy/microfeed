@@ -5,7 +5,8 @@
  * 同一批次、重复确认只回放。另外钉住两条只有跑起来才看得见的性质：
  *
  * - 并发确认同一条待确认动作时，用量只加一次（守卫让第二条 `prepareUsage` 落空）；
- * - 回滚一条 `flag=delete` 的审计能按整行快照把规则**重建**（ADR-0080 物理删除）。
+ * - `flag=delete` 的审计 `before_json` 是整行快照，字段齐全到能手工重建被删的规则
+ *   （ADR-0080 物理删除 / ADR-0095 起没有一键回滚）。
  */
 
 import {describe, expect, it} from "vitest";
@@ -18,7 +19,6 @@ import {
   fieldsFromRuleRow,
   proposeRuleChange,
 } from "@/server/pi/pending-actions";
-import {rollbackAction} from "@/server/pi/action-log";
 import {getUsageDay} from "@/server/pi/store";
 import {expectPiError} from "./support/pi-errors";
 import {emptyPiDatabase, type PiSqliteDb} from "./support/pi-sqlite-db";
@@ -195,7 +195,7 @@ describe("confirmPendingAction", () => {
     ).get()).toEqual({status: "failed"});
   });
 
-  it("确认删除后行消失；回滚那条 delete 审计能把规则整行重建", async () => {
+  it("确认删除后行消失；那条 delete 审计的 before 是整行快照，照它能把规则重建", async () => {
     const db = emptyPiDatabase();
     seedRule(db);
     await proposeRuleChange(db, OWNER, "p1", {
@@ -206,10 +206,31 @@ describe("confirmPendingAction", () => {
     await confirmPendingAction(db, OWNER, "p1");
     expect(hasRuleRow(db)).toBe(false);
 
-    const log = db.database.prepare(
-      "SELECT id FROM pi_action_log WHERE flag = 'delete'",
-    ).get() as {id: string};
-    await rollbackAction(db, OWNER, log.id);
+    const snapshot = db.database.prepare(
+      "SELECT before_json FROM pi_action_log WHERE flag = 'delete'",
+    ).get() as {before_json: string};
+    const row = JSON.parse(snapshot.before_json) as Record<string, string | number | null>;
+    const tableColumns = db.database.prepare("SELECT count(*) c FROM pragma_table_info('pi_rule')")
+      .get() as {c: number};
+    expect(Object.keys(row)).toHaveLength(tableColumns.c);
+    expect(Object.keys(row)).toEqual(expect.arrayContaining([
+      "id", "owner_user_id", "name", "kind", "message", "schedule_spec", "timezone",
+      "enabled", "next_run_at", "run_count", "created_at", "updated_at",
+    ]));
+
+    // ADR-0095 D1：没有一键回滚，重建靠人照这份 JSON 补一行；这里钉住快照字段够用。
+    const column = (key: string): string | number | null => {
+      const value = row[key];
+      if (value === undefined) throw new Error(`pi_rule 快照缺列 ${key}`);
+      return value;
+    };
+    db.database.prepare(
+      `INSERT INTO pi_rule (${RULE_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      column("id"), column("owner_user_id"), column("name"), column("kind"), column("message"),
+      column("schedule_spec"), column("timezone"), column("enabled"), column("next_run_at"),
+      column("run_count"), column("created_at"), column("updated_at"),
+    );
 
     expect(hasRuleRow(db)).toBe(true);
     expect(ruleRow(db).enabled).toBe(1);
