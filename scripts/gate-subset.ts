@@ -8,8 +8,9 @@
  *   4. check-endpoint-registration.ts 端点登记
  *   5. check-d1-scan.ts               D1 全表扫描（发现即 FAIL；取证后按量化理由豁免）
  *   6. check-react-ssr-guard.ts       React 组件禁走 SSR 预渲染（只许 client:only）
+ *   7. check-pi-tool-config.ts        Pi 工具连接配置清单与工具集、消费端三方一致
  *
- *   编排器只覆盖上述 #1–6（快速 / 只读治理项）。技能范围另含「增补三检」
+ *   编排器只覆盖上述 #1–7（快速 / 只读治理项）。技能范围另含「增补三检」
  *   （i18n 镜像 / typecheck / 组件测试，见 SKILL.md「增补三检运行方式与环境前提」），
  *   因较重或有环境前提，在编排器之后手动运行，未并入本文件以避免破坏快速只读前提。
  *
@@ -53,6 +54,10 @@ const GATES: GateDef[] = [
   // React 组件禁走 SSR 预渲染（2026-11-26 加）：`client:load` 等指令会触发 SSR，
   // 与 .vite/deps_ssr 的 react-dom/server 混用两份 react 实例（Invalid hook call）。
   {key: "ssrguard", name: "SSR 预渲染", script: "check-react-ssr-guard.ts", hard: true},
+  // Pi 工具连接配置清单（2026-11-27 加，ADR-0104）：清单与 PI_TOOL_NAMES、builder 全集、
+  // 工具源码里的消费调用三方一致。上一版清单只写有需求的工具，22 个工具里 21 个在管理页
+  // 空白且新增工具不登记也不报错，靠这条门禁钉住。
+  {key: "pitolcfg", name: "Pi 工具配置清单", script: "check-pi-tool-config.ts", hard: true},
 ];
 
 /** 需人工处理的硬门禁：key → 处理要点。自动修复只覆盖 layout（确定性低风险）。 */
@@ -65,6 +70,8 @@ const MANUAL_FIX_HINTS: Record<string, string> = {
     "按 d1-full-scan-audit 流程取证：建索引迁移、改写查询，或给出量化依据后在 SQL 上方挂 // d1scan:ignore <理由>。",
   ssrguard:
     "把违规组件的 client:load / client:idle / client:visible / client:media 改成 client:only=\"react\"，或给无指令的 .tsx 组件补上 client:only=\"react\"。",
+  pitolcfg:
+    "在 src/server/pi/tools/registry.ts 的 PI_TOOL_CONFIG_REQUIREMENTS 补齐/删除登记行（无需外部配置写 {}），并确认声明了 key/url/headers 的工具源码真调用了对应读取函数。",
 };
 
 interface GateResult {

@@ -7,6 +7,7 @@
 | AGENTS.md 分册化 | done | 2026-10-26 | 2026-10-26 | 2026-10-26 | `.scratch/agents-md-opt/` |
 | 单测 D1 端口替身收成一份 | evaluating | 2026-11-05 | 2026-11-05 | — | `.scratch/sqlite-test-double/` |
 | 独立方剂模块（ADR-0065） | implementing | 2026-11-05 | 2026-11-05 | — | `.scratch/fang-yao-module/` |
+| Pi 工具外部配置（key/url/headers，ADR-0102~0104；22/22 结构统一 + dev 补齐 DB + PITOOLCFG-005） | done | 2026-11-27 | 2026-11-27 | 2026-11-27 | `docs/plan/2026-11-27-pi-tool-config-unified.md` |
 
 ## 维护说明
 

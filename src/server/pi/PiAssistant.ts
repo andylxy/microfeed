@@ -101,9 +101,10 @@ export class PiAssistant extends DurableObject<Env> implements LifecycleObject<E
         const registry = createRegistry();
         this.toolRegistry = registry;
         const db = this.env.FEED_DB as unknown as PiDb;
-        // 21 个工具在这里装配：ownerUserId 来自 claimOwner() 固化的闭包，不来自模型参数。
+        // 22 个工具在这里装配：ownerUserId 来自 claimOwner() 固化的闭包，不来自模型参数。
         // ADR-0100：installPiTools 改 async（读库底座人设），这里 await。
-        await installPiTools(registry, db, this.ownerUserId);
+        // ADR-0102：传 env 供密钥门控解密（KEK=UPLOAD_SIGNING_KEY，DO 构造已持有）。
+        await installPiTools(registry, db, this.ownerUserId, this.env);
         // D7：Workers AI 第 1 顺位 + 启用的第三方（全站共享配置，不按账号过滤）。
         const models = await buildModels(db, this.env);
         return Harness.open(storage, {models, registry, onWake}, context);

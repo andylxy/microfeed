@@ -104,15 +104,15 @@ describe("agent 预设 CRUD", () => {
     expect((await getAgentPreset(db, created.id))?.instructions).toBe(VALID_BODY.instructions);
   });
 
-  it("22 个唯一工具名全部可勾选", async () => {
+  it("23 个唯一工具名全部可勾选", async () => {
     const db = emptyPiDatabase();
     const all = [...new Set([...PI_TOOL_NAMES, ...PI_EXECUTOR_TOOL_NAMES])];
-    expect(all).toHaveLength(22);
+    expect(all).toHaveLength(23);
     const created = await createAgentPresetHandler(db, {
       ...VALID_BODY,
       toolNames: all,
     });
-    expect(created.toolNames).toHaveLength(22);
+    expect(created.toolNames).toHaveLength(23);
   });
 
   it("软删后列表与读取都不返回，行仍在库里", async () => {

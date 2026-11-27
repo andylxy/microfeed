@@ -3,10 +3,10 @@
  *
  * 两份名单 + SYSTEM_PROMPT + 两个聚合器（businessReadTools / writeTools）+ 两个装配器
  * （installPiTools / executorToolset）都聚在本文件。工具实现分散在 `catalog/` `memory/`
- * `task/` `proposal/` `time/` 各文件，本文件 import 全部 22 个 builder 组装。
+ * `task/` `proposal/` `time/` `weather/` 各文件，本文件 import 全部 23 个 builder 组装。
  *
  * 三条硬约束（与拆分前一致）：
- * 1. **账号隔离靠闭包**——`ownerUserId` 由 DO 在装配时传入并固化，21 个对话工具的参数
+ * 1. **账号隔离靠闭包**——`ownerUserId` 由 DO 在装配时传入并固化，22 个对话工具的参数
  *    schema 里**没有** ownerUserId 字段，模型无法通过参数越权读写别的账号。
  * 2. **自动写不单独成事务**——目标表写 + `prepareActionLog` + `prepareUsage` 塞进同一个
  *    `db.batch`，任一步失败整批回滚。
@@ -16,12 +16,19 @@
 import {defineExtension, section} from "@earendil-works/pi-durable";
 import type {Registry} from "@earendil-works/pi-durable";
 import {PI_TIMEZONE} from "@/shared/PiSchedule";
-import {PI_TIME_TOOL_NAME, type PiToolCategory} from "@/shared/Pi";
+import {PI_TIME_TOOL_NAME, isSafePiProviderUrl, type PiToolCategory} from "@/shared/Pi";
 import {AppError} from "@/shared/errors";
 import type {PiDb} from "../types";
 import {PI_ERRORS} from "../errors";
 import {getBasePersona} from "../base-persona-store";
-import {getDisabledToolNames} from "../tool-registry-store";
+import {
+  getDisabledToolNames,
+  readToolKeyCipher,
+  readToolBaseUrl,
+  readToolHeadersCipher,
+  decryptToolHeaders,
+} from "../tool-registry-store";
+import {decryptProviderKey, type ProviderKeyEnv} from "../key-crypto";
 import type {PiToolContext} from "./shared";
 import {timeNowTool} from "./time/now";
 import {catalogSearchBooksTool} from "./catalog/search-books";
@@ -45,11 +52,12 @@ import {writeTaskCompleteTool} from "./task/write-task-complete";
 import {writeTaskUpdateTool} from "./task/write-task-update";
 import {proposeRuleChangeTool} from "./proposal/propose-rule-change";
 import {proposeTaskCompleteTool} from "./proposal/propose-task-complete";
+import {weatherCurrentTool} from "./weather/current";
 
 /** 扩展名：registry 内唯一；`HarnessSettings.extensions` 缺省时「已安装即选中」。 */
 export const PI_TOOL_EXTENSION = "pi.tools";
 
-/** 21 个工具的名单（对话全量集的单一真源）。ADR-0089 新增 proposeTaskComplete。 */
+/** 22 个工具的名单（对话全量集的单一真源）。ADR-0089 新增 proposeTaskComplete。 */
 export const PI_TOOL_NAMES = [
   "timeNow",
   "catalogSearchBooks",
@@ -72,17 +80,118 @@ export const PI_TOOL_NAMES = [
   "writeTaskComplete",
   "proposeRuleChange",
   "proposeTaskComplete",
+  "weatherCurrent",
 ] as const;
 
+/** 工具名联合类型（`PI_TOOL_NAMES` 的 `as const` 元素），配置清单按它做完整性约束。 */
+export type PiToolName = (typeof PI_TOOL_NAMES)[number];
+
 /**
- * 工具分类（用户 2026-11-26「分组树按分类加载」）：对话 21 工具按域分 5 组，供 `pi/tools`
+ * 单个工具的连接配置需求（ADR-0102 / ADR-0103）。三类：
+ * - `key`：需要外部 API key（密文存 `api_key_cipher`，缺/坏 → 跳过注册，严）。
+ * - `url`：请求端点可外置（明文存 `base_url`，空 → 工具内回落代码默认，宽）；
+ *   非空但非 https 仍跳过（SSRF 红线，不回落）。
+ * - `headers`：允许自定义请求头（值密文存 `headers_cipher`）。`"required"` 缺或坏 → 跳过；
+ *   `"optional"` 缺 → 照常注册、坏 → 跳过（语义详见 `unusableConfigToolNames`）。
+ */
+export interface PiToolConfigRequirement {
+  readonly key?: true;
+  readonly url?: true;
+  readonly headers?: "optional" | "required";
+}
+
+/**
+ * 全量对话工具 → 连接配置需求（ADR-0104）。**每个工具必须占一行**，内部数据工具写 `{}`。
+ *
+ * `defineTool` 的 ToolRegistration 无自定义字段，故「哪些工具需要什么配置」只能在外围
+ * 建这份单一真源。上一版用 `Record<string, …>` 只写有需求的工具，结果 22 个工具里只有
+ * 天气工具在管理页有配置区、其余 21 个全空白，且新增工具不登记也不报错——清单与工具集
+ * 静默漂移。改为 `Record<PiToolName, …>` 后：
+ * - 少登记一个工具 → tsc 报「属性缺失」；
+ * - 登记了不存在的名字 → tsc 报「对象字面量只能指定已知属性」；
+ * - 运行时另有 `assertConfigRequirementsCoverAllTools()` 兜底（`as any` 绕过也炸）。
+ *
+ * 现状：只有 `weatherCurrent` 发外部请求（Open-Meteo，免密钥），故仅它声明 url + headers；
+ * 其余 21 个工具走内部 D1，一律 `{}`。加带 key 的工具时把它那行的 `{}` 改成 `{key: true}`。
+ */
+export const PI_TOOL_CONFIG_REQUIREMENTS: Record<PiToolName, PiToolConfigRequirement> = {
+  timeNow: {},
+  catalogSearchBooks: {},
+  catalogGetBook: {},
+  catalogListChapters: {},
+  catalogGetReceipt: {},
+  catalogGetFang: {},
+  catalogGetFangBody: {},
+  catalogGetYao: {},
+  factSearch: {},
+  factGet: {},
+  noteSearch: {},
+  noteGet: {},
+  taskList: {},
+  ruleList: {},
+  writeFact: {},
+  writeFactCorrect: {},
+  writeNote: {},
+  writeTask: {},
+  writeTaskComplete: {},
+  proposeRuleChange: {},
+  proposeTaskComplete: {},
+  weatherCurrent: {url: true, headers: "optional"},
+};
+
+/**
+ * 读单个工具的配置需求。走 `Object.hasOwn` 判断键存在：调用方可能拿到库里的陌生名字
+ * （例如旧版本残留行），返回 `undefined` 表示「未登记、按无需配置处理」，不抛错。
+ */
+export function piToolConfigRequirement(name: string): PiToolConfigRequirement | undefined {
+  return Object.hasOwn(PI_TOOL_CONFIG_REQUIREMENTS, name)
+    ? PI_TOOL_CONFIG_REQUIREMENTS[name as PiToolName]
+    : undefined;
+}
+
+/**
+ * 「该工具是否需要任一类外部连接配置」的唯一判定（ADR-0104）。
+ *
+ * 装配门控（{@link unusableConfigToolNames} 的前置筛选）、管理页列表（`hasExternalConfig`）
+ * 与配置清单门禁脚本三处共用本函数，避免三处各写一遍 `key || url || headers` 的 or 判断
+ * 而慢慢漂移。未登记的工具返回 `false`（库里旧版本残留行按内部工具处理）。
+ */
+export function hasExternalToolConfig(requirement: PiToolConfigRequirement | undefined): boolean {
+  if (requirement === undefined) return false;
+  return requirement.key !== undefined ||
+    requirement.url === true ||
+    requirement.headers !== undefined;
+}
+
+/**
+ * 配置清单与工具名清单的双向一致性自检（ADR-0104），装载即跑。
+ *
+ * 类型系统已能拦住漏登记与多登记；本函数兜的是绕过类型的情形（`as any` 注入、import
+ * 顺序异常、清单被整体替换）。照 `assertCategoriesCoverAllTools` 的范式——宁可装载期
+ * 抛错，也不让管理页静默少一个配置区。
+ */
+function assertConfigRequirementsCoverAllTools(): void {
+  const declared = Object.keys(PI_TOOL_CONFIG_REQUIREMENTS);
+  const known = new Set<string>(PI_TOOL_NAMES);
+  const missing = PI_TOOL_NAMES.filter((name) => !Object.hasOwn(PI_TOOL_CONFIG_REQUIREMENTS, name));
+  const unknown = declared.filter((name) => !known.has(name));
+  if (missing.length > 0 || unknown.length > 0) {
+    throw new Error(
+      `PI_TOOL_CONFIG_REQUIREMENTS 与 PI_TOOL_NAMES 不一致：未登记 [${missing.join(", ")}]，` +
+        `多余登记 [${unknown.join(", ")}]`,
+    );
+  }
+}
+
+/**
+ * 工具分类（用户 2026-11-26「分组树按分类加载」）：对话 22 工具按域分 6 组，供 `pi/tools`
  * 管理页左栏 `AdminGroupTree` 分组导航。分类是**代码组织事实**（与 `catalog/` `memory/`
  * `task/` `proposal/` `time/` 子目录一一对应），不是运行时数据——故与 `PI_TOOL_NAMES` 同层
  * 用代码常量承载，不进 `pi_tool_registry`（该表只存启停位一个真源）。
  *
  * 只存 `key` + `names`：分类的展示名走 i18n（`pi.tools.category.<key>`，前端 `t()` 取），
  * 与全站 UI 文案同一口径，不在此硬编码第二份标签。名单真源仍是 `PI_TOOL_NAMES`：本表把
- * 21 个名字归组，装载即自检「不重不漏」（见 `assertCategoriesCoverAllTools`），分类清单与
+ * 22 个名字归组，装载即自检「不重不漏」（见 `assertCategoriesCoverAllTools`），分类清单与
  * 工具清单漂移会在首次加载抛错，杜绝静默漏工具。
  */
 export const PI_TOOL_CATEGORIES = [
@@ -116,6 +225,7 @@ export const PI_TOOL_CATEGORIES = [
     names: ["taskList", "ruleList", "writeTask", "writeTaskComplete"],
   },
   {key: "proposal", names: ["proposeRuleChange", "proposeTaskComplete"]},
+  {key: "weather", names: ["weatherCurrent"]},
 ] as const satisfies readonly {key: PiToolCategory; names: readonly string[]}[];
 
 /** 工具名 → 所属分类键（`piToolMeta` 逐工具标注分类用）。 */
@@ -143,6 +253,7 @@ function assertCategoriesCoverAllTools(): void {
   }
 }
 assertCategoriesCoverAllTools();
+assertConfigRequirementsCoverAllTools();
 
 /**
  * 执行器白名单的名单（ADR-0090 D4）。`writeTaskUpdate` 只在这里出现——对话全量集不装它，
@@ -227,30 +338,110 @@ export function executorToolset(context: PiToolContext) {
 }
 
 /**
- * 装配 21 个对话工具 + 1 段 system prompt 到 registry。
+ * 配置门控（ADR-0102 / ADR-0103）：算出「声明需要某配置但配置不可用」的工具名集合。
+ *
+ * 按配置敏感度分流（ADR-0103 D5 + 补充修订「headers 声明强度二分」）：
+ * - **key 严**：声明了但密文缺失或不可解 → 该工具名进集合（跳过注册）。
+ * - **headers `"required"` 严**：缺密文或不可解 → 跳过（工具没这份配置跑不起来）。
+ * - **headers `"optional"` 宽在「缺」、严在「坏」**：没有密文 → **照常注册**（工具照常发
+ *   请求，execute 拿到的 header 集合为空）；有密文但解不开（KEK 变了/密文坏）→ 跳过。
+ *   只看「缺」不看「坏」会让配错的 header 静默变成空头，请求照发、只收到 401，故坏配置
+ *   fail-closed。
+ * - **url 宽**：声明了但 `base_url` 为空 → **不进集合**（工具照常注册，execute 读库回落
+ *   代码默认值）；`base_url` 非空但非 https → 进集合（SSRF 红线，不回落）。
+ *
+ * 与 provider 的 `assertProviderUsable` 抛错不同——装配语境下跳过单个工具、其余照常
+ * 装配（一个工具配错不拖垮全部助手）。清单里全是 `{}`（无任何外部配置需求）时直接返回
+ * 空集，零数据库查询、零行为变化。
+ */
+async function unusableConfigToolNames(db: PiDb, env: ProviderKeyEnv): Promise<Set<string>> {
+  // 遍历前先筛掉 21 个 `{}` 内部数据工具，只对真声明了配置的工具跑门控。
+  const names = (Object.keys(PI_TOOL_CONFIG_REQUIREMENTS) as PiToolName[])
+    .filter((name) => hasExternalToolConfig(PI_TOOL_CONFIG_REQUIREMENTS[name]));
+  if (names.length === 0) return new Set();
+  const unusable = new Set<string>();
+  await Promise.all(names.map(async (name) => {
+    const req = PI_TOOL_CONFIG_REQUIREMENTS[name];
+    // key 严：缺密文 / 解密失败 → 跳过。
+    if (req.key !== undefined) {
+      const cipher = await readToolKeyCipher(db, name);
+      if (cipher === null || cipher === "") {
+        unusable.add(name);
+        return;
+      }
+      try {
+        await decryptProviderKey(env, cipher);
+      } catch {
+        unusable.add(name);
+        return;
+      }
+    }
+    // headers：`"required"` 缺或坏 → 跳过；`"optional"` 缺 → 照常，坏 → 跳过。
+    // 注意此处只在「判定要跳过」时 return——早退会顺带跳过后面的 url 校验。
+    if (req.headers !== undefined) {
+      const cipher = await readToolHeadersCipher(db, name);
+      const missing = cipher === null || cipher === "";
+      if (missing) {
+        if (req.headers === "required") {
+          unusable.add(name);
+          return;
+        }
+      } else {
+        try {
+          // 密文是 `{header名: 单值密文}` JSON，逐值解密验证（任一失败即视为不可解）。
+          await decryptToolHeaders(env, cipher);
+        } catch {
+          unusable.add(name);
+          return;
+        }
+      }
+    }
+    // url 宽：空 → 照常注册（工具内回落默认）；非空但非 https → 跳过（SSRF 红线）。
+    if (req.url === true) {
+      const url = await readToolBaseUrl(db, name);
+      if (url !== null && url !== "" && !isSafePiProviderUrl(url)) {
+        unusable.add(name);
+      }
+    }
+  }));
+  return unusable;
+}
+
+/**
+ * 装配 22 个对话工具 + 1 段 system prompt 到 registry。
  *
  * `ownerUserId` 由 DO 在首次 RPC 时传入并固化进闭包；同一 DO 实例上二次传入不同账号
  * 由 `PiAssistant.claimOwner()` 拒掉，工具层只负责「拿到的账号就是唯一账号」。
  *
- * **全局启停过滤**（用户 2026-11-26 拍板）：装配前读 `pi_tool_registry` 的禁用名单
- * （`getDisabledToolNames`），禁用的工具不装进 registry，全站所有 agent（含默认助手）
- * 都见不到。`timeNow` 强制保留——共享底座 `SYSTEM_PROMPT` 把时间口径锚在它上，禁了会让
- * 底座文本自相矛盾（方案分叉③拍板）。库无行时禁用集为空 = 全部启用，存量站点升级后行为不变。
+ * **两道装配前过滤**：
+ * 1. 全局启停（2026-11-26 拍板）：读 `pi_tool_registry` 禁用名单，禁用工具不装进
+ *    registry。`timeNow` 强制保留——底座 `SYSTEM_PROMPT` 把时间口径锚在它上。库无行时
+ *    禁用集为空 = 全部启用。
+ * 2. 配置门控（ADR-0102 / ADR-0103）：声明在 `PI_TOOL_CONFIG_REQUIREMENTS` 的工具按
+ *    敏感度分流——key 缺或坏 → 跳过；headers `"required"` 缺或坏 → 跳过、`"optional"` 缺 →
+ *    照常、坏 → 跳过；url 空 → 照常（工具内回落默认）、非 https → 跳过。当前只有天气工具
+ *    声明 url + optional headers，两者默认都空 → 照常注册、回落 Open-Meteo、不发自定义头。
  */
 export async function installPiTools(
   registry: Registry,
   db: PiDb,
   ownerUserId: string,
+  env: ProviderKeyEnv,
 ): Promise<void> {
   if (ownerUserId.trim() === "") throw new AppError(PI_ERRORS.invalidInput, 400);
-  const context: PiToolContext = {db, ownerUserId};
+  // env 进 context（ADR-0103）：工具 execute 读自定义 header 时按需解密，密钥来自 KEK。
+  const context: PiToolContext = {db, ownerUserId, env};
   // ADR-0100：底座人设读库（管理员在线维护），库无行时回落代码常量 SYSTEM_PROMPT。
   // 读一次存进闭包，section 回调仍是同步返回字符串。
   const basePersona = (await getBasePersona(db)) ?? SYSTEM_PROMPT;
-  // 全局启停：读禁用名单（空集 = 全启用），装配前过滤掉禁用工具。
+  // 过滤 1：全局启停（空集 = 全启用）。
   const disabled = await getDisabledToolNames(db);
+  // 过滤 2：配置门控（key/header 缺坏跳过、url 非 https 跳过；url 空不跳过）。
+  const unusableTools = await unusableConfigToolNames(db, env);
   const tools = buildConversationTools(context).filter(
-    (tool) => tool.name === TIME_NOW_TOOL_NAME || !disabled.has(tool.name),
+    (tool) =>
+      (tool.name === TIME_NOW_TOOL_NAME || !disabled.has(tool.name)) &&
+      !unusableTools.has(tool.name),
   );
   registry.install(defineExtension({
     name: PI_TOOL_EXTENSION,
@@ -263,7 +454,7 @@ export async function installPiTools(
 const TIME_NOW_TOOL_NAME = PI_TIME_TOOL_NAME;
 
 /**
- * 构建全量 21 个对话工具（未过滤）。装配（installPiTools）与元数据导出（piToolMeta）
+ * 构建全量 22 个对话工具（未过滤）。装配（installPiTools）与元数据导出（piToolMeta）
  * 共用这一份名单，避免两处各写一遍工具清单分叉。
  */
 function buildConversationTools(context: PiToolContext) {
@@ -282,6 +473,7 @@ function buildConversationTools(context: PiToolContext) {
     ...writeTools(context),
     proposeRuleChangeTool(context),
     proposeTaskCompleteTool(context),
+    weatherCurrentTool(context),
   ];
 }
 
@@ -305,7 +497,7 @@ const SHARED_WITH_EXECUTOR: ReadonlySet<string> = new Set(
 );
 
 /**
- * 导出 21 个对话工具的 name + description，供 `pi/tools` 管理页展示。
+ * 导出 22 个对话工具的 name + description，供 `pi/tools` 管理页展示。
  *
  * 用 dummy context 逐个调 builder——builder 定义期只闭包捕获 `db`、**不触库**（首查在
  * `execute()` 里），所以传空壳 context 取元数据是安全的。这样 name/description 直接从
@@ -314,7 +506,12 @@ const SHARED_WITH_EXECUTOR: ReadonlySet<string> = new Set(
  * 与装配无关，纯粹读元数据，不读 `pi_tool_registry`（启停位由 handler 层 join 进去）。
  */
 export function piToolMeta(): PiToolMeta[] {
-  const dummyContext: PiToolContext = {db: {} as PiDb, ownerUserId: ""};
+  // env 传空 KEK：元数据路径只取 name/description，builder 不碰它。
+  const dummyContext: PiToolContext = {
+    db: {} as PiDb,
+    ownerUserId: "",
+    env: {UPLOAD_SIGNING_KEY: ""},
+  };
   return buildConversationTools(dummyContext).map((tool) => ({
     name: tool.name,
     description: tool.description,

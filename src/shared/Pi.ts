@@ -983,7 +983,7 @@ export const PI_AGENT_TOOLS_MAX = 64;
  * 放在 shared 让 server handler 与两个管理页共用同一类型；server 的 `PI_TOOL_CATEGORIES`
  * 用 `satisfies` 约束它，新增分类必须同步这里，否则 tsc 报错。
  */
-export type PiToolCategory = "time" | "catalog" | "memory" | "task" | "proposal";
+export type PiToolCategory = "time" | "catalog" | "memory" | "task" | "proposal" | "weather";
 
 /** 当前时间工具名：底座时间口径根基，锁定常开（不可禁）。 */
 export const PI_TIME_TOOL_NAME = "timeNow";
@@ -1089,7 +1089,7 @@ export const piAiProviderToggleSchema = z.object({enabled: z.boolean()}).strict(
 /**
  * agent 预设的载荷形状（ADR-0096）。工具名白名单**不在这里校验**——
  * `PI_TOOL_NAMES` 在 server 层，shared 不能向下依赖；白名单由 server handler
- * 对 22 个唯一名做正面清单校验后拒 400。schema 只挡空串与超长数组。
+ * 对 23 个唯一名做正面清单校验后拒 400。schema 只挡空串与超长数组。
  */
 export const piAgentPresetCreateSchema = z.object({
   name: z.string().trim().min(1).max(PI_AGENT_NAME_MAX),

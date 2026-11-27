@@ -1,7 +1,7 @@
 /**
  * Pi 工具全局启停（用户 2026-11-26 拍板「先做工具」）。
  *
- * 钉住四件只能靠实跑才看得见的事：
+ * 覆盖四件只能靠实跑才看得见的事：
  * 1. **store 读写**：`pi_tool_registry` 库无行 = 全部启用（getDisabledToolNames 空集），
  *    切换后 enabled 位正确落库、可重复 UPSERT 覆盖；
  * 2. **装配过滤**：`installPiTools` 装配前按禁用名单过滤，禁用的工具不进 registry
@@ -32,6 +32,10 @@ import {
 import {resolveToolRegistrations} from "@/server/pi/agent-switch";
 import type {ToolRegistration} from "@earendil-works/pi-durable";
 import {emptyPiDatabase} from "./support/pi-sqlite-db";
+import {restoreToolConfigAfterEach, testProviderKeyEnv} from "./support/pi-tool-config-fixture";
+
+// 钩子只能在测试文件顶层注册（理由见夹具注释）：每个用例结束后把配置清单还原。
+restoreToolConfigAfterEach();
 
 describe("tool-registry-store", () => {
   it("库无行 = 全部启用：getDisabledToolNames 返回空集、listToolRegistry 空数组", async () => {
@@ -70,9 +74,9 @@ describe("tool-registry-store", () => {
 });
 
 describe("installPiTools 全局启停过滤", () => {
-  it("无禁用行时装配全量 21 个工具", async () => {
+  it("无禁用行时装配全量 22 个工具", async () => {
     const registry = createRegistry();
-    await installPiTools(registry, emptyPiDatabase(), "u1");
+    await installPiTools(registry, emptyPiDatabase(), "u1", testProviderKeyEnv());
     const names = registry.snapshot().tools().map(({tool}) => tool.name);
 
     expect(names).toHaveLength(PI_TOOL_NAMES.length);
@@ -84,7 +88,7 @@ describe("installPiTools 全局启停过滤", () => {
     await setToolEnabled(db, "catalogGetBook", false);
 
     const registry = createRegistry();
-    await installPiTools(registry, db, "u1");
+    await installPiTools(registry, db, "u1", testProviderKeyEnv());
     const names = registry.snapshot().tools().map(({tool}) => tool.name);
 
     expect(names).not.toContain("catalogGetBook");
@@ -97,7 +101,7 @@ describe("installPiTools 全局启停过滤", () => {
     await setToolEnabled(db, "timeNow", false);
 
     const registry = createRegistry();
-    await installPiTools(registry, db, "u1");
+    await installPiTools(registry, db, "u1", testProviderKeyEnv());
     const names = registry.snapshot().tools().map(({tool}) => tool.name);
 
     expect(names).toContain("timeNow");

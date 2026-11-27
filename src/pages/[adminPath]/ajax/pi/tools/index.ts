@@ -8,7 +8,7 @@ import {requireRbac} from "@/server/rbac/guard";
 import {PERMISSION_CODES} from "@/shared/Constants";
 
 /**
- * Pi 工具管理页列表（GET，用户 2026-11-26 全局启停）：返回 21 个对话工具的
+ * Pi 工具管理页列表（GET，用户 2026-11-26 全局启停）：返回 22 个对话工具的
  * name + description + 启停位。
  *
  * 守 `content:pi-agents:read`（仅超管），与写同码——工具与 agent 预设/底座同属配置域，

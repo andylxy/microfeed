@@ -22,7 +22,7 @@
     "theme-kit:build": "tsx packages/theme-kit/scripts/build.ts",
     "theme-kit:test": "yarn theme-kit:build && node --import tsx scripts/check-bundled-themes.ts --build --test && yarn theme:release-check && node packages/theme-kit/dist/cli.js test packages/theme-kit/assets/starter --json",
     "theme-kit:pack-check": "node --import tsx scripts/check-theme-kit-package.ts",
-    "dev": "yarn manage dev",
+    "dev": "yarn pi:config-check && yarn manage dev",
     "dev:astro": "astro dev --host 0.0.0.0",
     "cache:clear": "node scripts/clear-local-cache.mjs",
     "migrate:local": "wrangler d1 migrations apply FEED_DB --local --config wrangler.jsonc",
@@ -30,6 +30,8 @@
     "typecheck": "yarn types && astro check && tsc --noEmit",
     "cli:check": "yarn workspace @microfeed/cli build && node --import tsx scripts/check-cli-package.ts",
     "i18n:check": "node --import tsx scripts/check-i18n.ts",
+    "pi:config-check": "node --import tsx scripts/check-pi-tool-config.ts",
+    "pi:config-db-sync": "node --import tsx scripts/sync-pi-tool-config-db.ts",
     "adr:check": "node --import tsx scripts/check-adr.ts",
     "migrations:check": "node --import tsx scripts/check-migrations.ts",
     "rbac:gen": "node --import tsx scripts/rbac-catalog.ts",
@@ -53,7 +55,7 @@
     "docs:check": "astro check --root docs && yarn docs:build && node docs/scripts/check-build.mjs",
     "docs:upload-preview": "yarn docs:check && wrangler deploy --strict --env preview --config docs/wrangler.jsonc",
     "docs:deploy": "yarn docs:check && wrangler deploy --strict --env=\"\" --config docs/wrangler.jsonc",
-    "check": "yarn theme-kit:test && yarn theme-kit:pack-check && yarn lint && yarn i18n:check && yarn adr:check && yarn migrations:check && yarn rbac:check && yarn layout:check && yarn endpoints:check && yarn typecheck && yarn cli:check && yarn test && yarn build && wrangler deploy --dry-run --strict --config dist/server/wrangler.json && yarn docs:check"
+    "check": "yarn theme-kit:test && yarn theme-kit:pack-check && yarn lint && yarn i18n:check && yarn adr:check && yarn migrations:check && yarn rbac:check && yarn layout:check && yarn endpoints:check && yarn pi:config-check && yarn typecheck && yarn cli:check && yarn test && yarn build && wrangler deploy --dry-run --strict --config dist/server/wrangler.json && yarn docs:check"
   },
   "dependencies": {
     "@astrojs/cloudflare": "^14.1.7",

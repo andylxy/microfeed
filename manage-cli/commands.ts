@@ -19,6 +19,10 @@ import {
 
 
 import {accessApplicationDashboardUrl} from "@/shared/CloudflareDashboard";
+import {
+  findBusinessDbPath,
+  syncPiToolRegistry,
+} from "../scripts/sync-pi-tool-config-db";
 import type {Account, CommandRunner, MicrofeedConfig} from "./types";
 import {
   clearPasswordSetupSql,
@@ -5036,6 +5040,17 @@ export async function devCommand(
       );
     }
     await context.cloudflare.applyLocalMigrations(config);
+    // 结构统一后的数据补齐：迁移生成表之后、dev 启动之前，把 22 个工具的配置行补齐。
+    // 同步幂等：行数已齐、字段无 NULL 时补行 0 / 补字段 0。
+    const piToolDbPath = findBusinessDbPath(localPersistencePath(config));
+    if (piToolDbPath === null) {
+      throw new Error(`找不到本地 D1 业务库：${localPersistencePath(config)}`);
+    }
+    const syncResult = syncPiToolRegistry(piToolDbPath);
+    prompts.log.info(
+      `Pi 工具配置行：${syncResult.rowsBefore} -> ${syncResult.rowsAfter} / 22，` +
+        `补行 ${syncResult.inserted}，补字段 ${syncResult.cellsFilled}。`,
+    );
     await prepareItemSearch(context.cloudflare, config, {
       local: true,
       persistTo: localPersistencePath(config),

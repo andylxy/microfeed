@@ -475,7 +475,8 @@ export function createExecutorRunner(db: PiDb, env: Env): PiExecutorRunner {
       models,
       targets,
       invoke: async (model) => {
-        const context = {db, ownerUserId};
+        // env 进 context（ADR-0103）：工具 execute 读自定义 header 时按需解密。
+        const context = {db, ownerUserId, env};
         // 工具定义复用既有 ToolRegistration（禁造轮子），装配一次、两处共用：
         // `tools` 收敛成 pi-ai 的 Tool 形状传给模型（只需 name/description/parameters），
         // `toolMap` 保留完整注册（含 execute）供循环里按名调用。

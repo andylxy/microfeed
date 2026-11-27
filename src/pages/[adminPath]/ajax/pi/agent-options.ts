@@ -12,7 +12,7 @@ import {PERMISSION_CODES} from "@/shared/Constants";
  *
  * 为什么不复用 `/ajax/pi/agents`：那个端点返全量预设（含人设 instructions 与
  * 工具清单），由 `content:pi-agents:read` 守；为了一个下拉把那个码下发给编辑角色，
- * 会连带把全站 agent 的人设文本与 22 个工具名一起开放。本端点只返三字段。
+ * 会连带把全站 agent 的人设文本与 23 个工具名一起开放。本端点只返三字段。
  */
 export const GET: APIRoute = async ({locals, request}) => {
   const guard = await requireRbac(

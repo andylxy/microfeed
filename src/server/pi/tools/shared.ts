@@ -25,6 +25,7 @@
  */
 
 import type {PiDb, PiDbPreparedStatement} from "../types";
+import type {ProviderKeyEnv} from "../key-crypto";
 import {prepareUsage} from "../store";
 import {prepareActionLog, resolveFlag, snapshotRow} from "../action-log";
 
@@ -41,6 +42,11 @@ export interface PiToolContext {
   readonly db: PiDb;
   /** 闭包固化的账号 id；不来自模型参数。 */
   readonly ownerUserId: string;
+  /**
+   * 运行时环境（ADR-0103）：工具 execute 读自定义 header 时按需解密，
+   * 解密的 KEK 从 `UPLOAD_SIGNING_KEY` 取。不参与工具参数、不下发给模型。
+   */
+  readonly env: ProviderKeyEnv;
 }
 
 export function text(value: string) {

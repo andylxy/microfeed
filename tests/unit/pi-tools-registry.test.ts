@@ -1,7 +1,7 @@
 /**
  * 工具层装配（T05b）。
  *
- * 钉住三件只能靠装配一次才看得见的事：
+ * 覆盖三件只能靠装配一次才看得见的事：
  * 1. 装进去的工具数与 `PI_TOOL_NAMES` 完全一致（少一个 = 模型少一条路，多一个 = 白名单泄漏）；
  * 2. 全部工具的**参数 schema 里没有 `ownerUserId`**——账号只能来自闭包，
  *    模型无法通过参数读写别的账号；
@@ -45,20 +45,27 @@ import {writeTaskCompleteTool} from "@/server/pi/tools/task/write-task-complete"
 import {writeTaskUpdateTool} from "@/server/pi/tools/task/write-task-update";
 import {proposeRuleChangeTool} from "@/server/pi/tools/proposal/propose-rule-change";
 import {proposeTaskCompleteTool} from "@/server/pi/tools/proposal/propose-task-complete";
+import {weatherCurrentTool} from "@/server/pi/tools/weather/current";
 import {emptyPiDatabase} from "./support/pi-sqlite-db";
+import {restoreToolConfigAfterEach, testProviderKeyEnv} from "./support/pi-tool-config-fixture";
+
+// 钩子只能在测试文件顶层注册（理由见夹具注释）：每个用例结束后把配置清单还原。
+restoreToolConfigAfterEach();
 
 const OWNER = "u1";
 
 function install() {
   const registry = createRegistry();
-  // installPiTools 改 async（读库底座人设 + 全局启停禁用名单），这里 await。
-  return Promise.resolve(installPiTools(registry, emptyPiDatabase(), OWNER)).then(() =>
+  // installPiTools 改 async（读库底座人设 + 全局启停禁用名单 + 配置门控），这里 await。
+  return Promise.resolve(
+    installPiTools(registry, emptyPiDatabase(), OWNER, testProviderKeyEnv()),
+  ).then(() =>
     registry.snapshot(),
   );
 }
 
 function executorContext(): PiToolContext {
-  return {db: emptyPiDatabase(), ownerUserId: OWNER};
+  return {db: emptyPiDatabase(), ownerUserId: OWNER, env: testProviderKeyEnv()};
 }
 
 /** `obj()` 产出的 JSON Schema；取 `properties` 的键名集合即工具的可写面。 */
@@ -97,13 +104,13 @@ describe("installPiTools", () => {
 
   it("空账号直接拒", async () => {
     await expect(
-      installPiTools(createRegistry(), emptyPiDatabase(), "   "),
+      installPiTools(createRegistry(), emptyPiDatabase(), "   ", testProviderKeyEnv()),
     ).rejects.toMatchObject({i18nKey: "errors.pi.invalidInput"});
   });
 
-  it("每工具一文件：22 个 builder 产出的 name 集合 = 两份名单并集去重（22 个）", () => {
-    // 21 个接 context 的工具 builder 各调一次，取 name。
-    const context: PiToolContext = {db: emptyPiDatabase(), ownerUserId: OWNER};
+  it("每工具一文件：23 个 builder 产出的 name 集合 = 两份名单并集去重（23 个）", () => {
+    // 22 个接 context 的工具 builder 各调一次，取 name。
+    const context: PiToolContext = {db: emptyPiDatabase(), ownerUserId: OWNER, env: testProviderKeyEnv()};
     const builtNames = [
       catalogSearchBooksTool(context),
       catalogGetBookTool(context),
@@ -126,12 +133,13 @@ describe("installPiTools", () => {
       writeTaskUpdateTool(context),
       proposeRuleChangeTool(context),
       proposeTaskCompleteTool(context),
+      weatherCurrentTool(context),
     ].map(({name}) => name);
     // timeNowTool 是唯一不接 context 的工具，单独调用。
     const timeNowName = timeNowTool().name;
 
     const expected = new Set<string>([...PI_TOOL_NAMES, ...PI_EXECUTOR_TOOL_NAMES]);
-    expect(expected.size).toBe(22);
+    expect(expected.size).toBe(23);
     expect([...builtNames, timeNowName].sort()).toEqual([...expected].sort());
   });
 });

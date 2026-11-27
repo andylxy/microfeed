@@ -173,6 +173,22 @@ export function emptyPiDatabase(): PiSqliteDb {
   db.database.exec(
     "ALTER TABLE pi_agent_preset ADD COLUMN tool_scope TEXT NOT NULL DEFAULT 'custom'",
   );
+  // 0229 的 ALTER（ADR-0102）：工具表的密钥密文 + 末四位 hint。
+  db.database.exec("ALTER TABLE pi_tool_registry ADD COLUMN api_key_cipher TEXT");
+  db.database.exec("ALTER TABLE pi_tool_registry ADD COLUMN api_key_hint TEXT");
+  // 0230 的 ALTER（ADR-0103）：工具表 url + header 值密文 + ext1-10 兜底槽。
+  db.database.exec("ALTER TABLE pi_tool_registry ADD COLUMN base_url TEXT");
+  db.database.exec("ALTER TABLE pi_tool_registry ADD COLUMN headers_cipher TEXT");
+  db.database.exec("ALTER TABLE pi_tool_registry ADD COLUMN ext1 TEXT");
+  db.database.exec("ALTER TABLE pi_tool_registry ADD COLUMN ext2 TEXT");
+  db.database.exec("ALTER TABLE pi_tool_registry ADD COLUMN ext3 TEXT");
+  db.database.exec("ALTER TABLE pi_tool_registry ADD COLUMN ext4 TEXT");
+  db.database.exec("ALTER TABLE pi_tool_registry ADD COLUMN ext5 TEXT");
+  db.database.exec("ALTER TABLE pi_tool_registry ADD COLUMN ext6 TEXT");
+  db.database.exec("ALTER TABLE pi_tool_registry ADD COLUMN ext7 TEXT");
+  db.database.exec("ALTER TABLE pi_tool_registry ADD COLUMN ext8 TEXT");
+  db.database.exec("ALTER TABLE pi_tool_registry ADD COLUMN ext9 TEXT");
+  db.database.exec("ALTER TABLE pi_tool_registry ADD COLUMN ext10 TEXT");
   // 建索引统一放最后：索引可能引用上面 ALTER 才加出来的列（0221 的
   // pi_agent_preset_default_key 依赖 default_key），先建会 no such column。
   for (const statement of piIndexDdl()) db.database.exec(statement);

@@ -566,6 +566,14 @@ export const ADMIN_URLS = {
   ajaxPiTools: () => adminUrl("ajax/pi/tools", browserAdminPath()),
   ajaxPiToolToggle: (name: string) =>
     adminUrl(`ajax/pi/tools/${encodeURIComponent(name)}/toggle`, browserAdminPath()),
+  // Pi 工具密钥写入（ADR-0102）：单工具 POST（name 走路径）。
+  ajaxPiToolKey: (name: string) =>
+    adminUrl(`ajax/pi/tools/${encodeURIComponent(name)}/key`, browserAdminPath()),
+  // Pi 工具 url / 自定义 header 写入（ADR-0103）：单工具 POST（name 走路径）。
+  ajaxPiToolUrl: (name: string) =>
+    adminUrl(`ajax/pi/tools/${encodeURIComponent(name)}/url`, browserAdminPath()),
+  ajaxPiToolHeaders: (name: string) =>
+    adminUrl(`ajax/pi/tools/${encodeURIComponent(name)}/headers`, browserAdminPath()),
   ajaxPiSessionAgent: (sessionId: string) =>
     adminUrl(`ajax/pi/${sessionId}/agent`, browserAdminPath()),
   // 对话页模型下拉数据源（Workers AI 默认 + 启用的第三方，全站共享）。
